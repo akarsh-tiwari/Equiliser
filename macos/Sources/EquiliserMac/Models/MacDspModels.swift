@@ -93,6 +93,7 @@ public enum VisualizerStyle: String, Codable, CaseIterable, Identifiable {
 }
 
 public enum VisualizerPalette: String, Codable, CaseIterable, Identifiable {
+    case MATCH_THEME
     case CYAN_EMERALD
     case NEON_PURPLE_PINK
     case FIRE_GOLD
@@ -102,10 +103,55 @@ public enum VisualizerPalette: String, Codable, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
+        case .MATCH_THEME: return "Match Background Theme"
         case .CYAN_EMERALD: return "Safari Cyan / Mint"
         case .NEON_PURPLE_PINK: return "Ultraviolet / Rose"
         case .FIRE_GOLD: return "Solar Gold"
         case .ADAPTIVE_ACCENT: return "macOS Accent"
+        }
+    }
+}
+
+public enum AppBackgroundTheme: String, Codable, CaseIterable, Identifiable {
+    case AMOLED_PITCH_BLACK
+    case FROSTED_TRANSLUCENT_GLASS
+    case MIDNIGHT_CYBERPUNK_NEON
+    case WARM_STUDIO_AMBER
+    case MINIMALIST_LIGHT_SILVER
+    case CUSTOM_GRADIENT
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .AMOLED_PITCH_BLACK: return "Pure AMOLED Pitch Black"
+        case .FROSTED_TRANSLUCENT_GLASS: return "Frosted macOS Translucent Glass"
+        case .MIDNIGHT_CYBERPUNK_NEON: return "Midnight Cyberpunk Neon"
+        case .WARM_STUDIO_AMBER: return "Warm Studio Amber / Vinyl"
+        case .MINIMALIST_LIGHT_SILVER: return "Minimalist Light / Clean Silver"
+        case .CUSTOM_GRADIENT: return "Custom Gradient & Solid"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .AMOLED_PITCH_BLACK: return "AMOLED #000"
+        case .FROSTED_TRANSLUCENT_GLASS: return "Frosted Glass"
+        case .MIDNIGHT_CYBERPUNK_NEON: return "Cyberpunk"
+        case .WARM_STUDIO_AMBER: return "Studio Amber"
+        case .MINIMALIST_LIGHT_SILVER: return "Clean Silver"
+        case .CUSTOM_GRADIENT: return "Custom"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .AMOLED_PITCH_BLACK: return "True #000000 zero-glow battery saver"
+        case .FROSTED_TRANSLUCENT_GLASS: return "Native NSVisualEffectView glassmorphism"
+        case .MIDNIGHT_CYBERPUNK_NEON: return "Deep neon magenta-cyan dark gradient"
+        case .WARM_STUDIO_AMBER: return "Analog vacuum-tube gold & vinyl walnut"
+        case .MINIMALIST_LIGHT_SILVER: return "Crisp Apple daylight studio silver"
+        case .CUSTOM_GRADIENT: return "Custom gradient or solid background + accent"
         }
     }
 }
@@ -127,6 +173,7 @@ public enum EdgeTriggerMode: String, Codable, CaseIterable, Identifiable {
 }
 
 public enum EdgeColorTheme: String, Codable, CaseIterable, Identifiable {
+    case ADAPTIVE_THEME
     case CYBER_CYAN
     case RGB_SPECTRUM
     case BASS_RED_GOLD
@@ -137,6 +184,7 @@ public enum EdgeColorTheme: String, Codable, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
+        case .ADAPTIVE_THEME: return "Match Theme"
         case .CYBER_CYAN: return "Safari Cyan"
         case .RGB_SPECTRUM: return "Liquid Spectrum"
         case .BASS_RED_GOLD: return "Warm Amber-Crimson"
@@ -313,7 +361,13 @@ public struct PersistedDspConfig: Codable, Equatable {
     public var mbcEnabled: Bool
     public var stageMode: EqStageMode
     public var permanentBackgroundMode: Bool
+    public var launchAtLogin: Bool
     public var stealthNotificationMode: Bool
+    public var backgroundTheme: AppBackgroundTheme
+    public var customBackgroundPrimaryArgb: Int64
+    public var customBackgroundSecondaryArgb: Int64
+    public var customBackgroundSolidOnly: Bool
+    public var customThemeAccentArgb: Int64
     public var visualizerEnabled: Bool
     public var visualizerStyle: VisualizerStyle
     public var visualizerPalette: VisualizerPalette
@@ -351,11 +405,17 @@ public struct PersistedDspConfig: Codable, Equatable {
         limiterEnabled: Bool = true,
         mbcEnabled: Bool = true,
         stageMode: EqStageMode = .DUAL_PRE_POST,
-        permanentBackgroundMode: Bool = false,
+        permanentBackgroundMode: Bool = true,
+        launchAtLogin: Bool = false,
         stealthNotificationMode: Bool = true,
+        backgroundTheme: AppBackgroundTheme = .FROSTED_TRANSLUCENT_GLASS,
+        customBackgroundPrimaryArgb: Int64 = 0xFF0A101D,
+        customBackgroundSecondaryArgb: Int64 = 0xFF1A0B2E,
+        customBackgroundSolidOnly: Bool = false,
+        customThemeAccentArgb: Int64 = 0xFF00E5FF,
         visualizerEnabled: Bool = true,
         visualizerStyle: VisualizerStyle = .BEZIER_FLUID_WAVE,
-        visualizerPalette: VisualizerPalette = .CYAN_EMERALD,
+        visualizerPalette: VisualizerPalette = .MATCH_THEME,
         visualizerSensitivity: Double = 1.15,
         visualizerSmoothing: Double = 0.58,
         edgeLightingEnabled: Bool = false,
@@ -365,7 +425,7 @@ public struct PersistedDspConfig: Codable, Equatable {
         edgeGlowBlurDp: Double = 12.0,
         edgeOpacity: Double = 0.85,
         edgeSpeed: Double = 1.0,
-        edgeColorTheme: EdgeColorTheme = .CYBER_CYAN,
+        edgeColorTheme: EdgeColorTheme = .ADAPTIVE_THEME,
         edgeCustomColorArgb: Int64 = 0xFF00E5FF,
         autoDeviceSwitch: Bool = true,
         devicePresetMap: [String: String] = [
@@ -389,7 +449,13 @@ public struct PersistedDspConfig: Codable, Equatable {
         self.mbcEnabled = mbcEnabled
         self.stageMode = stageMode
         self.permanentBackgroundMode = permanentBackgroundMode
+        self.launchAtLogin = launchAtLogin
         self.stealthNotificationMode = stealthNotificationMode
+        self.backgroundTheme = backgroundTheme
+        self.customBackgroundPrimaryArgb = customBackgroundPrimaryArgb
+        self.customBackgroundSecondaryArgb = customBackgroundSecondaryArgb
+        self.customBackgroundSolidOnly = customBackgroundSolidOnly
+        self.customThemeAccentArgb = customThemeAccentArgb
         self.visualizerEnabled = visualizerEnabled
         self.visualizerStyle = visualizerStyle
         self.visualizerPalette = visualizerPalette
@@ -424,8 +490,14 @@ public struct PersistedDspConfig: Codable, Equatable {
         limiterEnabled = try c.decodeIfPresent(Bool.self, forKey: .limiterEnabled) ?? def.limiterEnabled
         mbcEnabled = try c.decodeIfPresent(Bool.self, forKey: .mbcEnabled) ?? def.mbcEnabled
         stageMode = try c.decodeIfPresent(EqStageMode.self, forKey: .stageMode) ?? def.stageMode
-        permanentBackgroundMode = try c.decodeIfPresent(Bool.self, forKey: .permanentBackgroundMode) ?? false
+        permanentBackgroundMode = try c.decodeIfPresent(Bool.self, forKey: .permanentBackgroundMode) ?? true
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         stealthNotificationMode = try c.decodeIfPresent(Bool.self, forKey: .stealthNotificationMode) ?? true
+        backgroundTheme = try c.decodeIfPresent(AppBackgroundTheme.self, forKey: .backgroundTheme) ?? def.backgroundTheme
+        customBackgroundPrimaryArgb = try c.decodeIfPresent(Int64.self, forKey: .customBackgroundPrimaryArgb) ?? def.customBackgroundPrimaryArgb
+        customBackgroundSecondaryArgb = try c.decodeIfPresent(Int64.self, forKey: .customBackgroundSecondaryArgb) ?? def.customBackgroundSecondaryArgb
+        customBackgroundSolidOnly = try c.decodeIfPresent(Bool.self, forKey: .customBackgroundSolidOnly) ?? def.customBackgroundSolidOnly
+        customThemeAccentArgb = try c.decodeIfPresent(Int64.self, forKey: .customThemeAccentArgb) ?? def.customThemeAccentArgb
         visualizerEnabled = try c.decodeIfPresent(Bool.self, forKey: .visualizerEnabled) ?? def.visualizerEnabled
         visualizerStyle = try c.decodeIfPresent(VisualizerStyle.self, forKey: .visualizerStyle) ?? def.visualizerStyle
         visualizerPalette = try c.decodeIfPresent(VisualizerPalette.self, forKey: .visualizerPalette) ?? def.visualizerPalette

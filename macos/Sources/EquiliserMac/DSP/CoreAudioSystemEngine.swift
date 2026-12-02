@@ -215,10 +215,25 @@ public final class CoreAudioSystemEngine {
             if engine.isRunning {
                 engine.pause()
             }
-            if let token = activityToken {
-                ProcessInfo.processInfo.endActivity(token)
-                activityToken = nil
-            }
+            releaseActivityToken()
+        }
+    }
+
+    public func releaseActivityToken() {
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
+    }
+
+    public func enforceStrictAppNapWhenSilent(isAudioSignalActive: Bool) {
+        if !isPlayingFile && !isLoopbackRunning {
+            endActivityIfIdle()
+        } else if isAudioSignalActive {
+            beginLowLatencyActivityIfNeeded()
+        } else {
+            // Audio stream attached but silent: release latency-critical assertion so macOS enters App Nap at 0.0% CPU
+            releaseActivityToken()
         }
     }
 

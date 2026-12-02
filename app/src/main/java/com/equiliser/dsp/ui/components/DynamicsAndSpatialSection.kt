@@ -35,15 +35,8 @@ import androidx.compose.ui.unit.dp
 import com.equiliser.dsp.model.ActiveSessionInfo
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.ui.theme.AccentAmber
-import com.equiliser.dsp.ui.theme.AccentCyan
-import com.equiliser.dsp.ui.theme.AccentEmerald
-import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
-import com.equiliser.dsp.ui.theme.AmoledCardSurface
-import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
 import com.equiliser.dsp.ui.theme.AppIcons
-import com.equiliser.dsp.ui.theme.TextMuted
-import com.equiliser.dsp.ui.theme.TextPrimary
-import com.equiliser.dsp.ui.theme.TextSecondary
+import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -59,6 +52,7 @@ fun DynamicsAndSpatialSection(
     virtualizerPercent: Float,
     attachGlobalMix: Boolean,
     permanentBackgroundMode: Boolean,
+    ultraLowBatteryMode: Boolean,
     isBatteryUnrestricted: Boolean,
     activeSessions: List<ActiveSessionInfo>,
     engineStatus: String,
@@ -70,9 +64,12 @@ fun DynamicsAndSpatialSection(
     onVirtualizerChange: (Float) -> Unit,
     onAttachGlobalMixChange: (Boolean) -> Unit,
     onPermanentBackgroundChange: (Boolean) -> Unit,
+    onUltraLowBatteryChange: (Boolean) -> Unit,
     onRequestBatteryWhitelist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalEquiliserTokens.current
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -80,9 +77,9 @@ fun DynamicsAndSpatialSection(
         // 1. Anti-Clipping Preamp, 4-Band MBC & Brickwall Limiter
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = AmoledCardSurface,
+            color = tokens.cardSurface,
             shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, AmoledBorderSubtle)
+            border = BorderStroke(1.dp, tokens.borderSubtle)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
@@ -94,14 +91,14 @@ fun DynamicsAndSpatialSection(
                         Icon(
                             imageVector = AppIcons.Shield,
                             contentDescription = null,
-                            tint = AccentEmerald,
+                            tint = tokens.accentSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "ANTI-CLIPPING PREAMP, MBC & LIMITER",
                             style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary,
+                            color = tokens.textPrimary,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -109,7 +106,7 @@ fun DynamicsAndSpatialSection(
                         Text(
                             text = "Reset 0 dB",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
+                            color = tokens.textSecondary
                         )
                     }
                 }
@@ -122,12 +119,12 @@ fun DynamicsAndSpatialSection(
                     Text(
                         text = String.format(Locale.US, "Manual Trim: %+.1f dB", preampDb),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+                        color = tokens.textSecondary
                     )
                     Text(
                         text = String.format(Locale.US, "Net Input Gain: %+.1f dB", effectivePreampDb),
                         style = MaterialTheme.typography.labelMedium,
-                        color = AccentEmerald,
+                        color = tokens.accentSecondary,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -140,9 +137,9 @@ fun DynamicsAndSpatialSection(
                     },
                     valueRange = DspConstants.MIN_PREAMP_DB..DspConstants.MAX_PREAMP_DB,
                     colors = SliderDefaults.colors(
-                        thumbColor = AccentEmerald,
-                        activeTrackColor = AccentEmerald,
-                        inactiveTrackColor = AmoledBorderSubtle
+                        thumbColor = tokens.accentSecondary,
+                        activeTrackColor = tokens.accentSecondary,
+                        inactiveTrackColor = tokens.borderSubtle
                     )
                 )
 
@@ -151,7 +148,7 @@ fun DynamicsAndSpatialSection(
                     subtitle = "Automatically lowers input gain by maximum boosted band to prevent digital clipping",
                     checked = autoPreamp,
                     onCheckedChange = onAutoPreampChange,
-                    accent = AccentEmerald
+                    accent = tokens.accentSecondary
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -161,7 +158,7 @@ fun DynamicsAndSpatialSection(
                     subtitle = "Tightens sub-bass (< 120 Hz) transients & preserves vocal clarity across 4 stereo bands",
                     checked = mbcEnabled,
                     onCheckedChange = onMbcChange,
-                    accent = AccentCyan
+                    accent = tokens.accentPrimary
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -171,7 +168,7 @@ fun DynamicsAndSpatialSection(
                     subtitle = "Fast 1 ms attack • Smooth 60 ms release • 10:1 punchy distortion-free ceiling",
                     checked = limiterEnabled,
                     onCheckedChange = onLimiterChange,
-                    accent = AccentEmerald
+                    accent = tokens.accentSecondary
                 )
             }
         }
@@ -179,23 +176,23 @@ fun DynamicsAndSpatialSection(
         // 2. Sub-Bass Shelf & Stereo Widener
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = AmoledCardSurface,
+            color = tokens.cardSurface,
             shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, AmoledBorderSubtle)
+            border = BorderStroke(1.dp, tokens.borderSubtle)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = AppIcons.GraphicEq,
                         contentDescription = null,
-                        tint = AccentCyan,
+                        tint = tokens.accentPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "SUB-BASS SHELF & STEREO SOUNDSTAGE",
                         style = MaterialTheme.typography.labelMedium,
-                        color = TextPrimary,
+                        color = tokens.textPrimary,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -209,7 +206,7 @@ fun DynamicsAndSpatialSection(
                     Text(
                         text = "Sub-Bass Low-Shelf (< 90 Hz)",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary
+                        color = tokens.textPrimary
                     )
                     Text(
                         text = String.format(
@@ -219,7 +216,7 @@ fun DynamicsAndSpatialSection(
                             (bassBoostPercent / 100f) * 7.5f
                         ),
                         style = MaterialTheme.typography.labelMedium,
-                        color = AccentCyan
+                        color = tokens.accentPrimary
                     )
                 }
                 Slider(
@@ -227,9 +224,9 @@ fun DynamicsAndSpatialSection(
                     onValueChange = onBassBoostChange,
                     valueRange = 0f..100f,
                     colors = SliderDefaults.colors(
-                        thumbColor = AccentCyan,
-                        activeTrackColor = AccentCyan,
-                        inactiveTrackColor = AmoledBorderSubtle
+                        thumbColor = tokens.accentPrimary,
+                        activeTrackColor = tokens.accentPrimary,
+                        inactiveTrackColor = tokens.borderSubtle
                     )
                 )
 
@@ -242,12 +239,12 @@ fun DynamicsAndSpatialSection(
                     Text(
                         text = "Virtualizer / Stereo Widener",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary
+                        color = tokens.textPrimary
                     )
                     Text(
                         text = "${virtualizerPercent.roundToInt()}%",
                         style = MaterialTheme.typography.labelMedium,
-                        color = AccentEmerald
+                        color = tokens.accentSecondary
                     )
                 }
                 Slider(
@@ -255,20 +252,20 @@ fun DynamicsAndSpatialSection(
                     onValueChange = onVirtualizerChange,
                     valueRange = 0f..100f,
                     colors = SliderDefaults.colors(
-                        thumbColor = AccentEmerald,
-                        activeTrackColor = AccentEmerald,
-                        inactiveTrackColor = AmoledBorderSubtle
+                        thumbColor = tokens.accentSecondary,
+                        activeTrackColor = tokens.accentSecondary,
+                        inactiveTrackColor = tokens.borderSubtle
                     )
                 )
             }
         }
 
-        // 3. Background Lifecycle & Opt-In Permanent Background Mode
+        // 3. Silent Background Persistence & Ultra-Low Battery Idle Suspend
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = AmoledCardSurface,
+            color = tokens.cardSurface,
             shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, AmoledBorderSubtle)
+            border = BorderStroke(1.dp, tokens.borderSubtle)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
@@ -280,21 +277,25 @@ fun DynamicsAndSpatialSection(
                         Icon(
                             imageVector = AppIcons.VisibilityOff,
                             contentDescription = null,
-                            tint = AccentCyan,
+                            tint = tokens.accentPrimary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "BACKGROUND LIFECYCLE & ZERO-NOTIF MODE",
+                            text = "SILENT BACKGROUND & ULTRA-LOW BATTERY",
                             style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary,
+                            color = tokens.textPrimary,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
-                        text = if (permanentBackgroundMode) "PERMANENT 24/7" else "STOP ON SWIPE",
+                        text = when {
+                            permanentBackgroundMode && ultraLowBatteryMode -> "SILENT • 0% IDLE"
+                            permanentBackgroundMode -> "SILENT BG ON"
+                            else -> "STOP ON SWIPE"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (permanentBackgroundMode) AccentEmerald else AccentCyan,
+                        color = if (permanentBackgroundMode) tokens.accentSecondary else tokens.accentPrimary,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -302,25 +303,35 @@ fun DynamicsAndSpatialSection(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 ToggleSettingRow(
-                    title = "Permanent Background Mode",
+                    title = "Keep EQ Active After Closing from Recents",
                     subtitle = if (permanentBackgroundMode) {
-                        "ON: Keeps DSP running 24/7 even after removing Equiliser from Recents"
+                        "ON: Silently keeps DynamicsProcessing attached in background with 0 status bar/shade notifications"
                     } else {
-                        "OFF: Zero notifications • Removing Equiliser from Recents completely stops app & DSP"
+                        "OFF: Removing Equiliser from Recents stops DSP engine • Zero notifications"
                     },
                     checked = permanentBackgroundMode,
                     onCheckedChange = onPermanentBackgroundChange,
-                    accent = AccentEmerald
+                    accent = tokens.accentSecondary
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                ToggleSettingRow(
+                    title = "Ultra-Low Battery Idle Suspend (0.0%)",
+                    subtitle = "Event-driven AudioPlaybackCallback instantly suspends DSP, visualizers & edge overlays when audio pauses",
+                    checked = ultraLowBatteryMode,
+                    onCheckedChange = onUltraLowBatteryChange,
+                    accent = tokens.accentSecondary
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
                 ToggleSettingRow(
                     title = "Global Output Mix (Session ID 0)",
-                    subtitle = "Processes YouTube, JioHotstar, Chrome & system media alongside private player sessions",
+                    subtitle = "Processes YouTube, Spotify, Chrome & system media alongside private player sessions",
                     checked = attachGlobalMix,
                     onCheckedChange = onAttachGlobalMixChange,
-                    accent = AccentCyan
+                    accent = tokens.accentPrimary
                 )
 
                 if (permanentBackgroundMode && !isBatteryUnrestricted) {
@@ -340,15 +351,15 @@ fun DynamicsAndSpatialSection(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = "Grant Permanent Background Permission",
+                                    text = "Grant Unrestricted Background Permission",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AccentAmber,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Allow unrestricted background battery usage on Moto G82 so 24/7 DSP stays alive",
+                                    text = "Allow unrestricted background usage so silent persistent DSP stays alive across Doze",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary
+                                    color = Color(0xFFE0C890)
                                 )
                             }
                             Button(
@@ -376,21 +387,25 @@ fun DynamicsAndSpatialSection(
                     Text(
                         text = "ACTIVE ATTACHED AUDIO STREAMS (${activeSessions.size})",
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
+                        color = tokens.textMuted
                     )
                     Text(
                         text = engineStatus,
                         style = MaterialTheme.typography.labelSmall,
-                        color = AccentEmerald
+                        color = tokens.accentSecondary
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
 
                 if (activeSessions.isEmpty()) {
                     Text(
-                        text = "No active DSP sessions attached right now.",
+                        text = if (ultraLowBatteryMode) {
+                            "Idle sleep active (0.0% DSP draw until playback starts)"
+                        } else {
+                            "No active DSP sessions attached right now."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextMuted
+                        color = tokens.textMuted
                     )
                 } else {
                     FlowRow(
@@ -401,7 +416,7 @@ fun DynamicsAndSpatialSection(
                             Box(
                                 modifier = Modifier
                                     .background(
-                                        color = AmoledElevatedSurface,
+                                        color = tokens.elevatedSurface,
                                         shape = RoundedCornerShape(8.dp)
                                     )
                                     .padding(horizontal = 9.dp, vertical = 5.dp)
@@ -413,7 +428,7 @@ fun DynamicsAndSpatialSection(
                                         "Session ${session.sessionId} • ${session.packageName}"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (session.isGlobalMix) AccentCyan else AccentEmerald
+                                    color = if (session.isGlobalMix) tokens.accentPrimary else tokens.accentSecondary
                                 )
                             }
                         }
@@ -432,6 +447,7 @@ private fun ToggleSettingRow(
     onCheckedChange: (Boolean) -> Unit,
     accent: Color
 ) {
+    val tokens = LocalEquiliserTokens.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -441,24 +457,24 @@ private fun ToggleSettingRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary,
+                color = tokens.textPrimary,
                 fontWeight = FontWeight.Medium
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted
+                color = tokens.textMuted
             )
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.Black,
+                checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
                 checkedTrackColor = accent,
-                uncheckedThumbColor = TextSecondary,
-                uncheckedTrackColor = AmoledElevatedSurface,
-                uncheckedBorderColor = AmoledBorderSubtle
+                uncheckedThumbColor = tokens.textSecondary,
+                uncheckedTrackColor = tokens.elevatedSurface,
+                uncheckedBorderColor = tokens.borderSubtle
             )
         )
     }

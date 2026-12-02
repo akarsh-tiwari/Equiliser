@@ -12,12 +12,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.equiliser.dsp.service.EquiliserDspService
 import com.equiliser.dsp.ui.EquiliserScreen
 import com.equiliser.dsp.ui.theme.EquiliserTheme
+import com.equiliser.dsp.ui.theme.resolveThemeTokens
 import com.equiliser.dsp.viewmodel.EquiliserViewModel
 
 class MainActivity : ComponentActivity() {
@@ -54,10 +56,26 @@ class MainActivity : ComponentActivity() {
         requestStartupAudioPermissionIfNeeded()
 
         setContent {
-            EquiliserTheme {
-                val state by viewModel.uiState.collectAsStateWithLifecycle()
-                val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+            val isLightTheme = resolveThemeTokens(state.config).isLight
 
+            LaunchedEffect(isLightTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isLightTheme) {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isLightTheme) {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    }
+                )
+            }
+
+            EquiliserTheme(config = state.config) {
                 val pickAutoEqLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
                 ) { uri ->

@@ -1,9 +1,11 @@
 import {
   BUILT_IN_PRESETS,
+  BACKGROUND_THEMES,
   ISO_SHORT_LABELS,
   ISO_FULL_LABELS,
   defaultConfig,
   sanitizeConfig,
+  resolveThemePalette,
   compositeResponseCurve,
   effectivePreampDb,
   parseAutoEqText,
@@ -22,6 +24,10 @@ const els = {
   statusPill: document.getElementById("statusPill"),
   subtitle: document.getElementById("activePresetSubtitle"),
   presetSelect: document.getElementById("presetSelect"),
+  themeSelect: document.getElementById("themeSelect"),
+  customThemePickers: document.getElementById("customThemePickers"),
+  customBgInput: document.getElementById("customBgInput"),
+  customAccentInput: document.getElementById("customAccentInput"),
   resetFlatBtn: document.getElementById("resetFlatBtn"),
   saveCustomBtn: document.getElementById("saveCustomBtn"),
   preampReadout: document.getElementById("preampReadout"),
@@ -87,6 +93,33 @@ function rebuildPresetDropdown() {
   }
 }
 
+function rebuildThemeDropdown() {
+  els.themeSelect.innerHTML = "";
+  for (const t of BACKGROUND_THEMES) {
+    const opt = document.createElement("option");
+    opt.value = t.key;
+    opt.textContent = t.title;
+    if (t.key === state.backgroundTheme) opt.selected = true;
+    els.themeSelect.appendChild(opt);
+  }
+}
+
+function applyThemeTokens() {
+  const pal = resolveThemePalette(state);
+  const root = document.documentElement;
+  root.style.setProperty("--bg-glass", pal.bgGlass);
+  root.style.setProperty("--card-bg", pal.cardBg);
+  root.style.setProperty("--card-border", pal.border);
+  root.style.setProperty("--cyan", pal.accent);
+  root.style.setProperty("--mint", pal.accent2);
+  root.style.setProperty("--text-main", pal.textMain);
+  root.style.setProperty("--text-dim", pal.textDim);
+  root.style.colorScheme = pal.isLight ? "light" : "dark";
+  document.body.style.background = `linear-gradient(180deg, ${pal.bgTop}, ${pal.bgBottom})`;
+  els.customThemePickers.hidden = state.backgroundTheme !== "CUSTOM_GRADIENT";
+  return pal;
+}
+
 function rebuildFaders() {
   els.fadersGrid.innerHTML = "";
   state.bands.forEach((band, idx) => {
@@ -133,6 +166,7 @@ function rebuildFaders() {
 }
 
 function drawGraph() {
+  const pal = resolveThemePalette(state);
   const ctx = els.canvas.getContext("2d");
   const w = els.canvas.width;
   const h = els.canvas.height;
@@ -143,7 +177,7 @@ function drawGraph() {
   for (let i = 0; i < 32; i++) {
     const bh = liveBins[i] * (h - 14);
     if (bh > 1) {
-      ctx.fillStyle = "rgba(0, 230, 153, 0.22)";
+      ctx.fillStyle = pal.accent2 + "44";
       ctx.fillRect(i * barW + 1, h - bh, Math.max(2, barW - 2), bh);
     }
   }
@@ -168,14 +202,15 @@ function drawGraph() {
   });
 
   const grad = ctx.createLinearGradient(0, 0, w, 0);
-  grad.addColorStop(0, "#00e5ff");
-  grad.addColorStop(1, "#00e699");
+  grad.addColorStop(0, pal.accent);
+  grad.addColorStop(1, pal.accent2);
   ctx.strokeStyle = grad;
   ctx.lineWidth = 2.4;
   ctx.stroke();
 }
 
 function renderUI() {
+  applyThemeTokens();
   els.powerBtn.classList.toggle("active", state.dspEnabled);
   els.statusPill.classList.toggle("active", state.dspEnabled);
   els.statusPill.textContent = state.dspEnabled ? "SAFARI vDSP ON" : "BYPASSED";
@@ -200,9 +235,32 @@ function renderUI() {
   els.edgeGlowChk.checked = Boolean(state.edgeLightingEnabled);
 
   rebuildPresetDropdown();
+  rebuildThemeDropdown();
   rebuildFaders();
   drawGraph();
 }
+
+function hexToArgbNum(hex) {
+  const clean = String(hex || "#00e5ff").replace("#", "");
+  return (0xff000000 | parseInt(clean, 16)) >>> 0;
+}
+
+els.themeSelect.addEventListener("change", (e) => {
+  state.backgroundTheme = e.target.value;
+  persistState();
+});
+
+els.customBgInput.addEventListener("input", (e) => {
+  state.backgroundTheme = "CUSTOM_GRADIENT";
+  state.customBackgroundPrimaryArgb = hexToArgbNum(e.target.value);
+  persistState();
+});
+
+els.customAccentInput.addEventListener("input", (e) => {
+  state.backgroundTheme = "CUSTOM_GRADIENT";
+  state.customThemeAccentArgb = hexToArgbNum(e.target.value);
+  persistState();
+});
 
 // Wire Events
 els.powerBtn.addEventListener("click", () => {

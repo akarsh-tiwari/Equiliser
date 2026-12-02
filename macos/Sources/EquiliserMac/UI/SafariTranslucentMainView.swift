@@ -58,20 +58,31 @@ public struct SafariTranslucentMainView: View {
     }
 
     public var body: some View {
+        let tokens = store.themeTokens
         ZStack {
-            SafariVibrancyBackground(material: .underWindowBackground, blendingMode: .behindWindow)
+            if tokens.isFrostedGlass {
+                SafariVibrancyBackground(material: .underWindowBackground, blendingMode: .behindWindow)
+                    .ignoresSafeArea()
+            } else {
+                LinearGradient(
+                    colors: [tokens.bgTop, tokens.bgBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
                 .ignoresSafeArea()
+            }
 
             NavigationSplitView {
-                presetSidebar
+                presetSidebar(tokens: tokens)
                     .navigationSplitViewColumnWidth(min: 245, ideal: 270, max: 320)
             } detail: {
                 ScrollView {
                     VStack(spacing: 14) {
-                        safariUnifiedHeaderBar
+                        safariUnifiedHeaderBar(tokens: tokens)
                         if let banner = store.bannerMessage {
-                            statusBanner(banner)
+                            statusBanner(banner, tokens: tokens)
                         }
+                        backgroundThemeSection(tokens: tokens)
                         MacFrequencyResponseGraphView(
                             bands: store.config.bands,
                             bassBoostPercent: store.config.bassBoostPercent,
@@ -80,11 +91,12 @@ public struct SafariTranslucentMainView: View {
                             limiterEnabled: store.config.limiterEnabled,
                             dspEnabled: store.config.dspEnabled,
                             selectedBandIndex: store.selectedBandIndex,
+                            tokens: tokens,
                             onSelectBand: { store.selectedBandIndex = $0 }
                         )
-                        parametricChannelStripSection
-                        visualizerAndAuditionDeck
-                        dynamicsSpatialAndLifecycleGrid
+                        parametricChannelStripSection(tokens: tokens)
+                        visualizerAndAuditionDeck(tokens: tokens)
+                        dynamicsSpatialAndLifecycleGrid(tokens: tokens)
                     }
                     .padding(18)
                 }
@@ -99,25 +111,27 @@ public struct SafariTranslucentMainView: View {
                 .ignoresSafeArea()
             }
         }
-        .preferredColorScheme(.dark)
+        .tint(tokens.accentPrimary)
+        .preferredColorScheme(tokens.isLight ? .light : .dark)
     }
 
     // MARK: - Left Safari Vibrancy Preset Sidebar
 
-    private var presetSidebar: some View {
+    private func presetSidebar(tokens: MacThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "cpu")
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(tokens.accentPrimary)
                 Text("M-Series Presets (\(store.allPresets.count))")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(tokens.textPrimary)
                 Spacer()
                 Button {
                     newPresetName = (store.activePreset?.name ?? "M4 Curve") + " Custom"
                     showSavePopover = true
                 } label: {
                     Image(systemName: "plus.circle.fill")
-                        .foregroundStyle(.mint)
+                        .foregroundStyle(tokens.accentSecondary)
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showSavePopover) {
@@ -158,9 +172,9 @@ public struct SafariTranslucentMainView: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule().fill(selectedCategory == cat ? Color.cyan.opacity(0.24) : Color.white.opacity(0.06))
+                                    Capsule().fill(selectedCategory == cat ? tokens.accentPrimary.opacity(0.24) : tokens.elevatedSurface)
                                 )
-                                .foregroundStyle(selectedCategory == cat ? Color.cyan : Color.secondary)
+                                .foregroundStyle(selectedCategory == cat ? tokens.accentPrimary : tokens.textSecondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -175,16 +189,16 @@ public struct SafariTranslucentMainView: View {
                 } label: {
                     HStack(alignment: .top, spacing: 8) {
                         Circle()
-                            .fill(isSelected ? Color.mint : Color.white.opacity(0.15))
+                            .fill(isSelected ? tokens.accentSecondary : tokens.borderSubtle)
                             .frame(width: 7, height: 7)
                             .padding(.top, 5)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(preset.name)
                                 .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
-                                .foregroundStyle(isSelected ? .white : .primary)
+                                .foregroundStyle(isSelected ? tokens.accentPrimary : tokens.textPrimary)
                             Text(preset.subtitle)
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(tokens.textSecondary)
                                 .lineLimit(2)
                         }
                         Spacer()
@@ -194,7 +208,7 @@ public struct SafariTranslucentMainView: View {
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(tokens.textSecondary)
                             }
                             .buttonStyle(.plain)
                         }
@@ -243,20 +257,29 @@ public struct SafariTranslucentMainView: View {
 
     // MARK: - Top Safari Unified Capsule Toolbar
 
-    private var safariUnifiedHeaderBar: some View {
+    private func safariUnifiedHeaderBar(tokens: MacThemeTokens) -> some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text("EQUILISER")
                         .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundStyle(tokens.textPrimary)
                     Text(store.config.dspEnabled ? "M-SERIES vDSP ACTIVE" : "BYPASSED")
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(
-                            Capsule().fill(store.config.dspEnabled ? Color.mint.opacity(0.20) : Color.white.opacity(0.08))
+                            Capsule().fill(store.config.dspEnabled ? tokens.accentSecondary.opacity(0.20) : tokens.elevatedSurface)
                         )
-                        .foregroundStyle(store.config.dspEnabled ? Color.mint : Color.secondary)
+                        .foregroundStyle(store.config.dspEnabled ? tokens.accentSecondary : tokens.textSecondary)
+                    Text(store.isAppNapActive ? "APP NAP 0.0% IDLE" : "LIVE STREAM")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(tokens.accentPrimary.opacity(0.16))
+                        )
+                        .foregroundStyle(tokens.accentPrimary)
                 }
 
                 HStack(spacing: 10) {
@@ -265,12 +288,12 @@ public struct SafariTranslucentMainView: View {
                         systemImage: outputIconName(store.connectedOutput.profile)
                     )
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(tokens.accentPrimary)
 
                     if let preset = store.activePreset {
                         Text("• \(preset.name)\(store.config.isModifiedFromPreset ? " (Edited)" : "")")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(tokens.textSecondary)
                     }
                 }
             }
@@ -283,6 +306,7 @@ public struct SafariTranslucentMainView: View {
             )) {
                 Text("Auto-Route")
                     .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(tokens.textPrimary)
             }
             .toggleStyle(.switch)
             .controlSize(.small)
@@ -292,10 +316,11 @@ public struct SafariTranslucentMainView: View {
             } label: {
                 Label(store.config.dspEnabled ? "DSP ON" : "Bypassed", systemImage: "power")
                     .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(tokens.textPrimary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(
-                        Capsule().fill(store.config.dspEnabled ? Color.cyan.opacity(0.25) : Color.white.opacity(0.08))
+                        Capsule().fill(store.config.dspEnabled ? tokens.accentPrimary.opacity(0.25) : tokens.elevatedSurface)
                     )
             }
             .buttonStyle(.plain)
@@ -303,51 +328,157 @@ public struct SafariTranslucentMainView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.white.opacity(0.05))
+                .fill(tokens.cardSurface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                        .strokeBorder(tokens.borderSubtle, lineWidth: 1)
                 )
         )
     }
 
-    private func statusBanner(_ message: String) -> some View {
+    // MARK: - Background Themes Picker & Custom Solid/Gradient Switcher
+
+    private func backgroundThemeSection(tokens: MacThemeTokens) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("BACKGROUND THEMES & ADAPTIVE ACCENTS", systemImage: "paintpalette.fill")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(tokens.textSecondary)
+                Spacer()
+                Text(store.config.backgroundTheme.title)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(tokens.accentPrimary)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(AppBackgroundTheme.allCases) { theme in
+                    let isSel = theme == store.config.backgroundTheme
+                    Button {
+                        store.setBackgroundTheme(theme)
+                    } label: {
+                        HStack(spacing: 6) {
+                            themePreviewDot(for: theme, customPrimary: store.config.customBackgroundPrimaryArgb, customAccent: store.config.customThemeAccentArgb)
+                            Text(theme.shortLabel)
+                                .font(.system(size: 11, weight: isSel ? .bold : .medium))
+                                .foregroundStyle(isSel ? tokens.accentPrimary : tokens.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(isSel ? tokens.accentPrimary.opacity(0.18) : tokens.elevatedSurface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(isSel ? tokens.accentPrimary : tokens.borderSubtle, lineWidth: isSel ? 1.5 : 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if store.config.backgroundTheme == .CUSTOM_GRADIENT {
+                HStack(spacing: 14) {
+                    Toggle("Solid Mode", isOn: Binding(
+                        get: { store.config.customBackgroundSolidOnly },
+                        set: { store.setCustomBackgroundSolidOnly($0) }
+                    ))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .controlSize(.small)
+
+                    ColorPicker("Top / Solid", selection: Binding(
+                        get: { MacThemeTokens.argbToColor(store.config.customBackgroundPrimaryArgb) },
+                        set: { store.setCustomBackgroundPrimary($0) }
+                    ))
+                    .font(.system(size: 11.5))
+
+                    if !store.config.customBackgroundSolidOnly {
+                        ColorPicker("Gradient Bottom", selection: Binding(
+                            get: { MacThemeTokens.argbToColor(store.config.customBackgroundSecondaryArgb) },
+                            set: { store.setCustomBackgroundSecondary($0) }
+                        ))
+                        .font(.system(size: 11.5))
+                    }
+
+                    ColorPicker("Accent Color", selection: Binding(
+                        get: { MacThemeTokens.argbToColor(store.config.customThemeAccentArgb) },
+                        set: { store.setCustomThemeAccent($0) }
+                    ))
+                    .font(.system(size: 11.5))
+
+                    Spacer()
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(tokens.cardSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(tokens.borderSubtle, lineWidth: 1)
+                )
+        )
+    }
+
+    private func themePreviewDot(for theme: AppBackgroundTheme, customPrimary: Int64, customAccent: Int64) -> some View {
+        let colors: (Color, Color) = {
+            switch theme {
+            case .AMOLED_PITCH_BLACK: return (.black, .cyan)
+            case .FROSTED_TRANSLUCENT_GLASS: return (Color(red: 0.14, green: 0.25, blue: 0.38), .mint)
+            case .MIDNIGHT_CYBERPUNK_NEON: return (Color(red: 0.14, green: 0.04, blue: 0.25), .pink)
+            case .WARM_STUDIO_AMBER: return (Color(red: 0.15, green: 0.09, blue: 0.04), .orange)
+            case .MINIMALIST_LIGHT_SILVER: return (.white, .blue)
+            case .CUSTOM_GRADIENT: return (MacThemeTokens.argbToColor(customPrimary), MacThemeTokens.argbToColor(customAccent))
+            }
+        }()
+        return ZStack {
+            Circle().fill(colors.0).frame(width: 14, height: 14)
+            Circle().strokeBorder(colors.1, lineWidth: 2).frame(width: 14, height: 14)
+        }
+    }
+
+    private func statusBanner(_ message: String, tokens: MacThemeTokens) -> some View {
         HStack {
             Image(systemName: "sparkles")
-                .foregroundStyle(.mint)
+                .foregroundStyle(tokens.accentSecondary)
             Text(message)
                 .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(tokens.textPrimary)
             Spacer()
             Button("Dismiss") {
                 store.bannerMessage = nil
             }
             .buttonStyle(.plain)
             .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(tokens.textSecondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.cyan.opacity(0.14))
+                .fill(tokens.accentPrimary.opacity(0.16))
         )
     }
 
     // MARK: - 10-Band Parametric Channel Strip
 
-    private var parametricChannelStripSection: some View {
+    private func parametricChannelStripSection(tokens: MacThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("10-BAND PARAMETRIC EQUALIZER (31 Hz – 16 kHz)", systemImage: "slider.vertical.3")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tokens.textSecondary)
                 Spacer()
                 if store.selectedBandIndex < store.config.bands.count {
                     let selBand = store.config.bands[store.selectedBandIndex]
                     HStack(spacing: 8) {
                         Text("\(DspConstants.isoFullLabels[selBand.index]) Q-Factor: \(String(format: "%.2f", selBand.qFactor))")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.mint)
+                            .foregroundStyle(tokens.accentSecondary)
                         Slider(
                             value: Binding(
                                 get: { selBand.qFactor },
@@ -370,7 +501,7 @@ public struct SafariTranslucentMainView: View {
                     VStack(spacing: 6) {
                         Text(String(format: "%+.1f", band.gainDb))
                             .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(isSelected ? .cyan : .secondary)
+                            .foregroundStyle(isSelected ? tokens.accentPrimary : tokens.textSecondary)
 
                         GeometryReader { geo in
                             let h = geo.size.height
@@ -379,15 +510,15 @@ public struct SafariTranslucentMainView: View {
 
                             ZStack {
                                 Capsule()
-                                    .fill(Color.white.opacity(0.08))
+                                    .fill(tokens.borderSubtle)
                                     .frame(width: 6)
                                 Rectangle()
-                                    .fill(Color.white.opacity(0.22))
+                                    .fill(tokens.textSecondary.opacity(0.35))
                                     .frame(width: 14, height: 1)
                                 Circle()
-                                    .fill(isSelected ? Color.cyan : Color.mint)
+                                    .fill(isSelected ? tokens.accentPrimary : tokens.accentSecondary)
                                     .frame(width: 15, height: 15)
-                                    .shadow(color: .cyan.opacity(0.5), radius: isSelected ? 5 : 1)
+                                    .shadow(color: tokens.accentPrimary.opacity(0.5), radius: isSelected ? 5 : 1)
                                     .position(x: geo.size.width * 0.5, y: thumbY)
                             }
                             .contentShape(Rectangle())
@@ -405,13 +536,13 @@ public struct SafariTranslucentMainView: View {
 
                         Text(DspConstants.isoShortLabels[band.index])
                             .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
-                            .foregroundStyle(isSelected ? .white : .secondary)
+                            .foregroundStyle(isSelected ? tokens.textPrimary : tokens.textSecondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(isSelected ? Color.cyan.opacity(0.10) : Color.white.opacity(0.02))
+                            .fill(isSelected ? tokens.accentPrimary.opacity(0.14) : tokens.elevatedSurface.opacity(0.5))
                     )
                     .onTapGesture {
                         store.selectedBandIndex = band.index
@@ -422,22 +553,22 @@ public struct SafariTranslucentMainView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.white.opacity(0.04))
+                .fill(tokens.cardSurface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                        .strokeBorder(tokens.borderSubtle, lineWidth: 1)
                 )
         )
     }
 
     // MARK: - 8-Mode ProMotion Visualizer + Hi-Res Audition & Loopback Deck
 
-    private var visualizerAndAuditionDeck: some View {
+    private func visualizerAndAuditionDeck(tokens: MacThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("PROMOTION 8-MODE LIVE SPECTRUM & HI-RES ENGINE", systemImage: "waveform.circle.fill")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tokens.textSecondary)
                 Spacer()
 
                 Picker("Mode", selection: Binding(
@@ -460,14 +591,15 @@ public struct SafariTranslucentMainView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(width: 155)
+                .frame(width: 175)
             }
 
             if store.config.visualizerEnabled {
                 MacLiveVisualizerView(
                     frame: store.visualizerFrame,
                     style: store.config.visualizerStyle,
-                    palette: store.config.visualizerPalette
+                    palette: store.config.visualizerPalette,
+                    tokens: tokens
                 )
             }
 
@@ -502,37 +634,38 @@ public struct SafariTranslucentMainView: View {
 
                 Text("Safari Web Extension included in safari/extension")
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tokens.textSecondary)
             }
         }
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.white.opacity(0.04))
+                .fill(tokens.cardSurface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                        .strokeBorder(tokens.borderSubtle, lineWidth: 1)
                 )
         )
     }
 
-    // MARK: - Dynamics, Spatial, Edge Glow & Zero-Notification Lifecycle Grid
+    // MARK: - Dynamics, Spatial, Edge Glow & Stats Menu Bar Lifecycle Grid
 
-    private var dynamicsSpatialAndLifecycleGrid: some View {
+    private func dynamicsSpatialAndLifecycleGrid(tokens: MacThemeTokens) -> some View {
         HStack(alignment: .top, spacing: 14) {
             // Left card: Preamp, MBC, Brickwall Limiter & Spatial
             VStack(alignment: .leading, spacing: 10) {
                 Label("DYNAMICS, SUB-BASS SHELF & M/S SOUNDSTAGE", systemImage: "shield.lefthalf.filled")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tokens.textSecondary)
 
                 HStack {
                     Text("Manual Preamp")
                         .font(.system(size: 12))
+                        .foregroundStyle(tokens.textPrimary)
                     Spacer()
                     Text(String(format: "%+.1f dB (Net %+.1f dB)", store.config.preampDb, store.effectivePreampDb))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.mint)
+                        .foregroundStyle(tokens.accentSecondary)
                 }
                 Slider(
                     value: Binding(get: { store.config.preampDb }, set: { store.setPreampDb($0) }),
@@ -542,10 +675,11 @@ public struct SafariTranslucentMainView: View {
                 HStack {
                     Text("Sub-Bass Shelf (< 90 Hz)")
                         .font(.system(size: 12))
+                        .foregroundStyle(tokens.textPrimary)
                     Spacer()
                     Text("\(Int(store.config.bassBoostPercent))%")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(tokens.accentPrimary)
                 }
                 Slider(
                     value: Binding(get: { store.config.bassBoostPercent }, set: { store.setBassBoost($0) }),
@@ -555,10 +689,11 @@ public struct SafariTranslucentMainView: View {
                 HStack {
                     Text("Mid/Side Holographic Soundstage")
                         .font(.system(size: 12))
+                        .foregroundStyle(tokens.textPrimary)
                     Spacer()
                     Text("\(Int(store.config.virtualizerPercent))%")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.mint)
+                        .foregroundStyle(tokens.accentSecondary)
                 }
                 Slider(
                     value: Binding(get: { store.config.virtualizerPercent }, set: { store.setVirtualizer($0) }),
@@ -587,20 +722,20 @@ public struct SafariTranslucentMainView: View {
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.04))
+                    .fill(tokens.cardSurface)
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                            .strokeBorder(tokens.borderSubtle, lineWidth: 1)
                     )
             )
 
-            // Right card: Reactive Liquid-Glass Edge Glow & Lifecycle Policy
+            // Right card: Reactive Edge Glow, Menu Bar Stats Mode, Launch at Login & App Nap
             VStack(alignment: .leading, spacing: 10) {
-                Label("LIQUID-GLASS EDGE GLOW & APP LIFECYCLE", systemImage: "sparkles.rectangle.stack")
+                Label("MENU BAR STATS MODE, AUTO-LAUNCH & EDGE GLOW", systemImage: "menubar.rectangle")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tokens.textSecondary)
 
-                Toggle("Reactive Window Edge Glow (0 Notifications)", isOn: Binding(
+                Toggle("Reactive 4-Sided Window Edge Glow", isOn: Binding(
                     get: { store.config.edgeLightingEnabled },
                     set: { store.setEdgeLightingEnabled($0) }
                 ))
@@ -633,28 +768,34 @@ public struct SafariTranslucentMainView: View {
 
                 Divider()
 
-                Toggle("Keep Alive in macOS Menu Bar After Closing Window", isOn: Binding(
+                Toggle("Keep running in Menu Bar (Hide Dock Icon on Close)", isOn: Binding(
                     get: { store.config.permanentBackgroundMode },
                     set: { store.setKeepAliveInMenuBar($0) }
                 ))
                 .font(.system(size: 12, weight: .semibold))
 
+                Toggle("Launch at Login (SMAppService.mainApp)", isOn: Binding(
+                    get: { store.config.launchAtLogin },
+                    set: { store.setLaunchAtLogin($0) }
+                ))
+                .font(.system(size: 12, weight: .semibold))
+
                 Text(
                     store.config.permanentBackgroundMode
-                        ? "ON: Keeps Equiliser icon in Menu Bar so DSP continues after Cmd+W."
-                        : "OFF (Default): Zero notifications & zero background daemons — closing window completely quits Equiliser."
+                        ? "Stats-style mode ON: closing with Cmd+W hides the Dock icon and runs quietly in the top Menu Bar with 0.0% idle CPU via App Nap."
+                        : "Menu Bar background mode OFF: closing the window quits Equiliser completely."
                 )
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(tokens.textSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.04))
+                    .fill(tokens.cardSurface)
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                            .strokeBorder(tokens.borderSubtle, lineWidth: 1)
                     )
             )
         }

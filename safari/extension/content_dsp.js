@@ -276,6 +276,12 @@
           ? `rgba(255, 82, 32, ${alpha})`
           : currentConfig.edgeColorTheme === "RGB_SPECTRUM"
           ? `rgba(176, 78, 255, ${alpha})`
+          : currentConfig.backgroundTheme === "MIDNIGHT_CYBERPUNK_NEON"
+          ? `rgba(255, 46, 147, ${alpha})`
+          : currentConfig.backgroundTheme === "WARM_STUDIO_AMBER"
+          ? `rgba(255, 179, 0, ${alpha})`
+          : currentConfig.backgroundTheme === "MINIMALIST_LIGHT_SILVER"
+          ? `rgba(0, 102, 229, ${alpha})`
           : `rgba(0, 229, 255, ${alpha})`;
 
         edgeOverlayEl.style.boxShadow = `inset 0 0 ${blur}px ${spread}px ${color}`;

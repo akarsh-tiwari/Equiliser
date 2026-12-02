@@ -7,6 +7,7 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
     weak var store: EquiliserStore?
     let bezelGlowController = MacBezelEdgeGlowController()
     private var cancellables = Set<AnyCancellable>()
+    private var closeObserver: NSObjectProtocol?
 
     func bind(store: EquiliserStore) {
         guard self.store == nil else { return }
@@ -17,15 +18,38 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
                 self?.bezelGlowController.sync(config: cfg, frame: frame)
             }
             .store(in: &cancellables)
+
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self = self, let store = self.store else { return }
+                if store.config.permanentBackgroundMode {
+                    // Hide Dock icon just like the macOS Stats app while keeping Menu Bar Extra active
+                    let remainingStudioWindows = NSApp.windows.filter { win in
+                        win.isVisible && win.canBecomeMain
+                    }
+                    if remainingStudioWindows.count <= 1 {
+                        NSApp.setActivationPolicy(.accessory)
+                    }
+                }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         guard let store = store else { return true }
-        // Closes completely when user closes window UNLESS Keep Alive in Menu Bar is enabled!
+        // Keeps running quietly in Menu Bar when permanentBackgroundMode is ON
         return !store.config.permanentBackgroundMode
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let obs = closeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            closeObserver = nil
+        }
         bezelGlowController.detach()
         store?.shutdownForTermination()
     }
@@ -37,11 +61,12 @@ struct EquiliserMacApp: App {
     @StateObject private var store = EquiliserStore()
 
     var body: some Scene {
-        WindowGroup("Equiliser DSP — Apple Silicon M-Series") {
+        Window("Equiliser DSP — Apple Silicon M-Series", id: "studio") {
             SafariTranslucentMainView(store: store)
                 .frame(minWidth: 980, minHeight: 680)
                 .onAppear {
                     appDelegate.bind(store: store)
+                    NSApp.setActivationPolicy(.regular)
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -54,36 +79,129 @@ struct EquiliserMacApp: App {
                 set: { store.setKeepAliveInMenuBar($0) }
             )
         ) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Equiliser DSP (M-Series)")
-                    .font(.headline)
-                Text(store.connectedOutput.deviceName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Divider()
-                Toggle("DSP Active", isOn: Binding(
-                    get: { store.config.dspEnabled },
-                    set: { store.setDspEnabled($0) }
-                ))
-                Divider()
-                ForEach(MacBuiltInPresets.all.prefix(8)) { preset in
+            StatsMenuBarPopoverView(store: store)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+private struct StatsMenuBarPopoverView: View {
+    @ObservedObject var store: EquiliserStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let tokens = store.themeTokens
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("EQUILISER DSP")
+                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                    Text("\(store.connectedOutput.deviceName) • \(Int(store.connectedOutput.sampleRateHz / 1000)) kHz")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text(store.isAppNapActive ? "0.0% Idle" : "vDSP 64-bit")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(tokens.accentSecondary.opacity(0.18)))
+                    .foregroundStyle(tokens.accentSecondary)
+            }
+
+            Toggle("Master DSP Equalizer Active", isOn: Binding(
+                get: { store.config.dspEnabled },
+                set: { store.setDspEnabled($0) }
+            ))
+            .toggleStyle(.switch)
+            .font(.system(size: 12, weight: .semibold))
+
+            if let preset = store.activePreset {
+                HStack {
+                    Text("Preset")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(preset.name)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tokens.accentPrimary)
+                }
+            }
+
+            HStack(spacing: 6) {
+                ForEach(MacBuiltInPresets.all.prefix(4)) { preset in
+                    let sel = preset.id == store.config.activePresetId
                     Button {
                         store.selectPreset(preset.id)
                     } label: {
-                        HStack {
-                            if preset.id == store.config.activePresetId {
-                                Image(systemName: "checkmark")
-                            }
-                            Text(preset.name)
-                        }
+                        Text(preset.name.components(separatedBy: " (").first ?? preset.name)
+                            .font(.system(size: 10, weight: sel ? .bold : .medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule().fill(sel ? tokens.accentPrimary.opacity(0.22) : Color.secondary.opacity(0.12))
+                            )
                     }
-                }
-                Divider()
-                Button("Quit Equiliser Completely") {
-                    NSApplication.shared.terminate(nil)
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(8)
+
+            HStack(spacing: 6) {
+                Text("Theme:")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Picker("Theme", selection: Binding(
+                    get: { store.config.backgroundTheme },
+                    set: { store.setBackgroundTheme($0) }
+                )) {
+                    ForEach(AppBackgroundTheme.allCases) { theme in
+                        Text(theme.shortLabel).tag(theme)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Keep running in Menu Bar", isOn: Binding(
+                    get: { store.config.permanentBackgroundMode },
+                    set: { store.setKeepAliveInMenuBar($0) }
+                ))
+                .font(.system(size: 11.5))
+
+                Toggle("Launch at Login", isOn: Binding(
+                    get: { store.config.launchAtLogin },
+                    set: { store.setLaunchAtLogin($0) }
+                ))
+                .font(.system(size: 11.5))
+            }
+
+            Divider()
+
+            HStack {
+                Button {
+                    NSApp.setActivationPolicy(.regular)
+                    openWindow(id: "studio")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    Label("Open Full Studio", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(tokens.accentPrimary)
+
+                Spacer()
+
+                Button("Quit") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .font(.system(size: 11.5))
+            }
         }
+        .padding(14)
+        .frame(width: 310)
     }
 }

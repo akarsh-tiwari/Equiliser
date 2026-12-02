@@ -44,12 +44,8 @@ import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.EqStageMode
 import com.equiliser.dsp.ui.theme.AccentAmber
 import com.equiliser.dsp.ui.theme.AccentCoralRed
-import com.equiliser.dsp.ui.theme.AccentCyan
 import com.equiliser.dsp.ui.theme.AccentEmerald
-import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
-import com.equiliser.dsp.ui.theme.AmoledCardSurface
-import com.equiliser.dsp.ui.theme.TextMuted
-import com.equiliser.dsp.ui.theme.TextSecondary
+import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
@@ -82,10 +78,21 @@ fun FrequencyResponseGraph(
     val curvePath = remember { Path() }
     val fillPath = remember { Path() }
     val textMeasurer = rememberTextMeasurer()
+    val tokens = LocalEquiliserTokens.current
+    val accentPrimary = tokens.accentPrimary
+    val accentSecondary = tokens.accentSecondary
+    val textSecondary = tokens.textSecondary
+    val textMuted = tokens.textMuted
+    val cardSurface = tokens.cardSurface
+    val borderSubtle = tokens.borderSubtle
+    val canvasSurface = tokens.canvasSurface
+    val zeroLineColor = if (tokens.isLight) Color(0xFFB5C4D6) else Color(0xFF2B3B4E)
+    val gridLineColor = if (tokens.isLight) Color(0xFFDCE5EF) else Color(0xFF141D26)
+    val vertLineColor = if (tokens.isLight) Color(0xFFE3EBF4) else Color(0xFF121A22)
 
     val isOverZero = netOutputPeakDb > 0.15f
     val badgeColor = when {
-        !dspEnabled -> TextMuted
+        !dspEnabled -> textMuted
         isOverZero && !limiterEnabled -> AccentCoralRed
         isOverZero && limiterEnabled -> AccentAmber
         else -> AccentEmerald
@@ -99,9 +106,9 @@ fun FrequencyResponseGraph(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = AmoledCardSurface,
+        color = cardSurface,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, AmoledBorderSubtle)
+        border = BorderStroke(1.dp, borderSubtle)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -113,7 +120,7 @@ fun FrequencyResponseGraph(
                     Text(
                         text = "REAL-TIME RESPONSE",
                         style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary,
+                        color = textSecondary,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -124,7 +131,7 @@ fun FrequencyResponseGraph(
                             EqStageMode.PRE_EQ_ONLY -> "PRE32 DYNAMIC"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = AccentCyan.copy(alpha = 0.85f)
+                        color = accentPrimary.copy(alpha = 0.9f)
                     )
                 }
 
@@ -196,7 +203,7 @@ fun FrequencyResponseGraph(
                     }
 
                     val labelStyle = TextStyle(
-                        color = TextMuted,
+                        color = textMuted,
                         fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -207,7 +214,7 @@ fun FrequencyResponseGraph(
                         val y = dbToY(db)
                         val isZero = db == 0f
                         drawLine(
-                            color = if (isZero) Color(0xFF2B3B4E) else Color(0xFF141D26),
+                            color = if (isZero) zeroLineColor else gridLineColor,
                             start = Offset(leftPad, y),
                             end = Offset(leftPad + plotW, y),
                             strokeWidth = if (isZero) 1.4.dp.toPx() else 0.8.dp.toPx()
@@ -227,7 +234,7 @@ fun FrequencyResponseGraph(
                         val x = hzToX(hz)
                         val isSelected = idx == selectedBandIndex
                         drawLine(
-                            color = if (isSelected) AccentCyan.copy(alpha = 0.28f) else Color(0xFF121A22),
+                            color = if (isSelected) accentPrimary.copy(alpha = 0.34f) else vertLineColor,
                             start = Offset(x, topPad),
                             end = Offset(x, topPad + plotH),
                             strokeWidth = if (isSelected) 1.2.dp.toPx() else 0.7.dp.toPx()
@@ -249,7 +256,7 @@ fun FrequencyResponseGraph(
                     if (dspEnabled && abs(effectivePreampDb) >= 0.3f) {
                         val preY = dbToY(effectivePreampDb)
                         drawLine(
-                            color = AccentEmerald.copy(alpha = 0.35f),
+                            color = accentSecondary.copy(alpha = 0.42f),
                             start = Offset(leftPad, preY),
                             end = Offset(leftPad + plotW, preY),
                             strokeWidth = 1.dp.toPx(),
@@ -291,13 +298,13 @@ fun FrequencyResponseGraph(
 
                         val activeBrush = if (dspEnabled) {
                             Brush.horizontalGradient(
-                                colors = listOf(AccentCyan, AccentEmerald, AccentCyan),
+                                colors = listOf(accentPrimary, accentSecondary, accentPrimary),
                                 startX = leftPad,
                                 endX = leftPad + plotW
                             )
                         } else {
                             Brush.horizontalGradient(
-                                colors = listOf(TextMuted, TextMuted),
+                                colors = listOf(textMuted, textMuted),
                                 startX = leftPad,
                                 endX = leftPad + plotW
                             )
@@ -306,12 +313,12 @@ fun FrequencyResponseGraph(
                         val fillBrush = Brush.verticalGradient(
                             colors = if (dspEnabled) {
                                 listOf(
-                                    AccentCyan.copy(alpha = 0.28f),
-                                    AccentEmerald.copy(alpha = 0.10f),
-                                    AccentCyan.copy(alpha = 0.22f)
+                                    accentPrimary.copy(alpha = 0.28f),
+                                    accentSecondary.copy(alpha = 0.10f),
+                                    accentPrimary.copy(alpha = 0.22f)
                                 )
                             } else {
-                                listOf(TextMuted.copy(alpha = 0.08f), Color.Transparent)
+                                listOf(textMuted.copy(alpha = 0.08f), Color.Transparent)
                             },
                             startY = topPad,
                             endY = topPad + plotH
@@ -335,11 +342,11 @@ fun FrequencyResponseGraph(
                         val nodeY = dbToY(bandCompositeDb[idx])
                         val isSelected = idx == selectedBandIndex
                         val mainColor = if (!dspEnabled) {
-                            TextMuted
+                            textMuted
                         } else if (idx < 4) {
-                            AccentCyan
+                            accentPrimary
                         } else {
-                            AccentEmerald
+                            accentSecondary
                         }
 
                         if (isSelected) {
@@ -350,7 +357,7 @@ fun FrequencyResponseGraph(
                             )
                         }
                         drawCircle(
-                            color = Color.Black,
+                            color = canvasSurface,
                             radius = if (isSelected) 4.5.dp.toPx() else 3.2.dp.toPx(),
                             center = Offset(nodeX, nodeY)
                         )

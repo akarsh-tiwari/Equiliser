@@ -47,15 +47,8 @@ import androidx.compose.ui.unit.dp
 import com.equiliser.dsp.model.EdgeColorTheme
 import com.equiliser.dsp.model.EdgeTriggerMode
 import com.equiliser.dsp.ui.theme.AccentAmber
-import com.equiliser.dsp.ui.theme.AccentCyan
-import com.equiliser.dsp.ui.theme.AccentEmerald
-import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
-import com.equiliser.dsp.ui.theme.AmoledCardSurface
-import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
 import com.equiliser.dsp.ui.theme.AppIcons
-import com.equiliser.dsp.ui.theme.TextMuted
-import com.equiliser.dsp.ui.theme.TextPrimary
-import com.equiliser.dsp.ui.theme.TextSecondary
+import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -95,6 +88,7 @@ fun EdgeLightingCard(
     onCustomColorChange: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalEquiliserTokens.current
     var expanded by remember { mutableStateOf(false) }
 
     val initialHue = remember(customColorArgb) {
@@ -106,11 +100,11 @@ fun EdgeLightingCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = AmoledCardSurface,
+        color = tokens.cardSurface,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
             width = 1.dp,
-            color = if (enabled) AccentCyan.copy(alpha = 0.55f) else AmoledBorderSubtle
+            color = if (enabled) tokens.accentPrimary.copy(alpha = 0.55f) else tokens.borderSubtle
         )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -128,27 +122,27 @@ fun EdgeLightingCard(
                     Icon(
                         imageVector = AppIcons.AutoAwesome,
                         contentDescription = null,
-                        tint = if (enabled) AccentCyan else TextSecondary,
+                        tint = if (enabled) tokens.accentPrimary else tokens.textSecondary,
                         modifier = Modifier.size(19.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "REACTIVE pOLED EDGE GLOW",
+                            text = "REACTIVE 4-SIDED EDGE GLOW",
                             style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary,
+                            color = tokens.textPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = when {
-                                !enabled -> "Zero-notification pOLED bass & vocal border light"
+                                !enabled -> "Theme-matched reactive border glow (Zero-battery idle suspend)"
                                 overlayOverOtherApps && canDrawOverlays ->
                                     "${triggerMode.shortLabel} • Outside-App Overlay (Auto-detaches on pause)"
                                 else ->
-                                    "${triggerMode.shortLabel} • In-App Mode (0 System Notifications)"
+                                    "${triggerMode.shortLabel} • In-App 4-Sided Glow (${colorTheme.title})"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (enabled) AccentEmerald else TextMuted
+                            color = if (enabled) tokens.accentSecondary else tokens.textMuted
                         )
                     }
                 }
@@ -160,14 +154,14 @@ fun EdgeLightingCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (expanded) AccentCyan.copy(alpha = 0.18f) else AmoledElevatedSurface)
+                            .background(if (expanded) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.elevatedSurface)
                             .clickable { expanded = !expanded }
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = if (expanded) "Hide" else "Customize",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (expanded) AccentCyan else TextSecondary
+                            color = if (expanded) tokens.accentPrimary else tokens.textSecondary
                         )
                     }
 
@@ -175,11 +169,11 @@ fun EdgeLightingCard(
                         checked = enabled,
                         onCheckedChange = onToggleEnabled,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = AccentEmerald,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = AmoledElevatedSurface,
-                            uncheckedBorderColor = AmoledBorderSubtle
+                            checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
+                            checkedTrackColor = tokens.accentSecondary,
+                            uncheckedThumbColor = tokens.textSecondary,
+                            uncheckedTrackColor = tokens.elevatedSurface,
+                            uncheckedBorderColor = tokens.borderSubtle
                         )
                     )
                 }
@@ -224,9 +218,9 @@ fun EdgeLightingCard(
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = AmoledElevatedSurface,
+                    color = tokens.elevatedSurface,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, AmoledBorderSubtle)
+                    border = BorderStroke(1.dp, tokens.borderSubtle)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(
@@ -238,7 +232,7 @@ fun EdgeLightingCard(
                                 Text(
                                     text = "Overlay Over Other Apps (Spotify / YouTube)",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary,
+                                    color = tokens.textPrimary,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
@@ -248,18 +242,18 @@ fun EdgeLightingCard(
                                         "OFF: In-App Edge Glow only • Zero Android 'displayed over other apps' notification"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextMuted
+                                    color = tokens.textMuted
                                 )
                             }
                             Switch(
                                 checked = overlayOverOtherApps && canDrawOverlays,
                                 onCheckedChange = onToggleOverlayOverOtherApps,
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.Black,
-                                    checkedTrackColor = AccentCyan,
-                                    uncheckedThumbColor = TextSecondary,
-                                    uncheckedTrackColor = Color.Black,
-                                    uncheckedBorderColor = AmoledBorderSubtle
+                                    checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
+                                    checkedTrackColor = tokens.accentPrimary,
+                                    uncheckedThumbColor = tokens.textSecondary,
+                                    uncheckedTrackColor = tokens.cardSurface,
+                                    uncheckedBorderColor = tokens.borderSubtle
                                 )
                             )
                         }
@@ -268,7 +262,7 @@ fun EdgeLightingCard(
                         Text(
                             text = "FREQUENCY TRIGGER MODE",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
+                            color = tokens.textMuted
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         FlowRow(
@@ -282,10 +276,10 @@ fun EdgeLightingCard(
                                     onClick = { onTriggerModeChange(mode) },
                                     label = { Text(mode.shortLabel, style = MaterialTheme.typography.labelSmall) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentCyan.copy(alpha = 0.18f),
-                                        selectedLabelColor = AccentCyan,
-                                        containerColor = Color.Black,
-                                        labelColor = TextSecondary
+                                        selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.18f),
+                                        selectedLabelColor = tokens.accentPrimary,
+                                        containerColor = tokens.cardSurface,
+                                        labelColor = tokens.textSecondary
                                     )
                                 )
                             }
@@ -298,11 +292,11 @@ fun EdgeLightingCard(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Border Thickness", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text("Border Thickness", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                             Text(
                                 String.format(Locale.US, "%.1f dp", thicknessDp),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = AccentCyan
+                                color = tokens.accentPrimary
                             )
                         }
                         Slider(
@@ -310,9 +304,9 @@ fun EdgeLightingCard(
                             onValueChange = { onThicknessChange(((it * 10f).roundToInt()) / 10f) },
                             valueRange = 1.5f..6.0f,
                             colors = SliderDefaults.colors(
-                                thumbColor = AccentCyan,
-                                activeTrackColor = AccentCyan,
-                                inactiveTrackColor = AmoledBorderSubtle
+                                thumbColor = tokens.accentPrimary,
+                                activeTrackColor = tokens.accentPrimary,
+                                inactiveTrackColor = tokens.borderSubtle
                             )
                         )
 
@@ -321,11 +315,11 @@ fun EdgeLightingCard(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Neon Glow Blur Radius", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text("Neon Glow Blur Radius", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                             Text(
                                 String.format(Locale.US, "%.0f dp", glowBlurDp),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = AccentEmerald
+                                color = tokens.accentSecondary
                             )
                         }
                         Slider(
@@ -333,9 +327,9 @@ fun EdgeLightingCard(
                             onValueChange = onGlowBlurChange,
                             valueRange = 0f..24f,
                             colors = SliderDefaults.colors(
-                                thumbColor = AccentEmerald,
-                                activeTrackColor = AccentEmerald,
-                                inactiveTrackColor = AmoledBorderSubtle
+                                thumbColor = tokens.accentSecondary,
+                                activeTrackColor = tokens.accentSecondary,
+                                inactiveTrackColor = tokens.borderSubtle
                             )
                         )
 
@@ -344,11 +338,11 @@ fun EdgeLightingCard(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Brightness / Opacity", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text("Brightness / Opacity", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                             Text(
                                 "${(opacity * 100f).roundToInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = AccentCyan
+                                color = tokens.accentPrimary
                             )
                         }
                         Slider(
@@ -356,9 +350,9 @@ fun EdgeLightingCard(
                             onValueChange = onOpacityChange,
                             valueRange = 0.15f..1.0f,
                             colors = SliderDefaults.colors(
-                                thumbColor = AccentCyan,
-                                activeTrackColor = AccentCyan,
-                                inactiveTrackColor = AmoledBorderSubtle
+                                thumbColor = tokens.accentPrimary,
+                                activeTrackColor = tokens.accentPrimary,
+                                inactiveTrackColor = tokens.borderSubtle
                             )
                         )
 
@@ -367,11 +361,11 @@ fun EdgeLightingCard(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Shimmer & Flow Speed", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text("Shimmer & Flow Speed", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                             Text(
                                 String.format(Locale.US, "%.1fx", speed),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = AccentEmerald
+                                color = tokens.accentSecondary
                             )
                         }
                         Slider(
@@ -379,9 +373,9 @@ fun EdgeLightingCard(
                             onValueChange = onSpeedChange,
                             valueRange = 0.3f..2.5f,
                             colors = SliderDefaults.colors(
-                                thumbColor = AccentEmerald,
-                                activeTrackColor = AccentEmerald,
-                                inactiveTrackColor = AmoledBorderSubtle
+                                thumbColor = tokens.accentSecondary,
+                                activeTrackColor = tokens.accentSecondary,
+                                inactiveTrackColor = tokens.borderSubtle
                             )
                         )
 
@@ -389,7 +383,7 @@ fun EdgeLightingCard(
                         Text(
                             text = "EDGE COLOR THEME",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
+                            color = tokens.textMuted
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         FlowRow(
@@ -403,10 +397,10 @@ fun EdgeLightingCard(
                                     onClick = { onColorThemeChange(theme) },
                                     label = { Text(theme.title, style = MaterialTheme.typography.labelSmall) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentEmerald.copy(alpha = 0.18f),
-                                        selectedLabelColor = AccentEmerald,
-                                        containerColor = Color.Black,
-                                        labelColor = TextSecondary
+                                        selectedContainerColor = tokens.accentSecondary.copy(alpha = 0.18f),
+                                        selectedLabelColor = tokens.accentSecondary,
+                                        containerColor = tokens.cardSurface,
+                                        labelColor = tokens.textSecondary
                                     )
                                 )
                             }
@@ -417,7 +411,7 @@ fun EdgeLightingCard(
                             Text(
                                 text = "CUSTOM NEON COLOR PICKER",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
+                                color = tokens.textMuted
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(
@@ -434,7 +428,7 @@ fun EdgeLightingCard(
                                             .background(Color(swatchArgb.toInt() or -0x1000000))
                                             .border(
                                                 width = if (isChosen) 2.5.dp else 1.dp,
-                                                color = if (isChosen) Color.White else AmoledBorderSubtle,
+                                                color = if (isChosen) tokens.textPrimary else tokens.borderSubtle,
                                                 shape = CircleShape
                                             )
                                             .clickable { onCustomColorChange(swatchArgb) }
@@ -465,7 +459,7 @@ fun EdgeLightingCard(
                                     colors = SliderDefaults.colors(
                                         thumbColor = Color(customColorArgb.toInt() or -0x1000000),
                                         activeTrackColor = Color(customColorArgb.toInt() or -0x1000000),
-                                        inactiveTrackColor = AmoledBorderSubtle
+                                        inactiveTrackColor = tokens.borderSubtle
                                     )
                                 )
                             }

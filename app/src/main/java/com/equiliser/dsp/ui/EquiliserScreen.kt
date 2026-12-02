@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +60,7 @@ import com.equiliser.dsp.model.OutputDeviceProfile
 import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.overlay.EdgeLightingOverlayView
+import com.equiliser.dsp.ui.components.BackgroundThemeCard
 import com.equiliser.dsp.ui.components.DynamicsAndSpatialSection
 import com.equiliser.dsp.ui.components.EdgeLightingCard
 import com.equiliser.dsp.ui.components.EqualizerBandsSection
@@ -68,16 +70,8 @@ import com.equiliser.dsp.ui.components.PasteAutoEqDialog
 import com.equiliser.dsp.ui.components.PresetManagerSheet
 import com.equiliser.dsp.ui.components.SaveOrRenamePresetDialog
 import com.equiliser.dsp.ui.theme.AccentAmber
-import com.equiliser.dsp.ui.theme.AccentCyan
-import com.equiliser.dsp.ui.theme.AccentEmerald
-import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
-import com.equiliser.dsp.ui.theme.AmoledCardSurface
-import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
-import com.equiliser.dsp.ui.theme.AmoledPitchBlack
 import com.equiliser.dsp.ui.theme.AppIcons
-import com.equiliser.dsp.ui.theme.TextMuted
-import com.equiliser.dsp.ui.theme.TextPrimary
-import com.equiliser.dsp.ui.theme.TextSecondary
+import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
 import com.equiliser.dsp.viewmodel.EquiliserUiState
 import com.equiliser.dsp.viewmodel.EquiliserViewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -95,6 +89,7 @@ fun EquiliserScreen(
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val tokens = LocalEquiliserTokens.current
 
     var showPresetSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
@@ -108,15 +103,18 @@ fun EquiliserScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(tokens.bgTop, tokens.bgBottom)))
+    ) {
         Scaffold(
-            containerColor = AmoledPitchBlack,
+            containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
         ) { innerPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(AmoledPitchBlack)
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(PaddingValues(bottom = innerPadding.calculateBottomPadding()))
@@ -124,7 +122,7 @@ fun EquiliserScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. AMOLED Header + Zero-Notification Status + Master DSP Power Switch
+                // 1. Header + Silent Zero-Notif Status + Master DSP Power Switch
                 HeaderBar(
                     dspEnabled = state.config.dspEnabled,
                     permanentBackgroundMode = state.config.permanentBackgroundMode,
@@ -133,7 +131,7 @@ fun EquiliserScreen(
                     onToggleDsp = { viewModel.setDspEnabled(!state.config.dspEnabled) }
                 )
 
-                // 2. Moto G82 Dolby Atmos Conflict Alert Card (Dismissible + 1-Tap Sound/Dolby Settings)
+                // 2. Dolby Atmos Conflict Alert Card (Dismissible + 1-Tap Sound/Dolby Settings)
                 if (state.dolbyStatus.isDetected && !state.config.dolbyAlertDismissed) {
                     DolbyConflictCard(
                         label = state.dolbyStatus.label,
@@ -154,6 +152,20 @@ fun EquiliserScreen(
                     onOpenManager = { showPresetSheet = true },
                     onQuickSave = { showSaveDialog = true },
                     onToggleAutoDevice = { viewModel.setAutoDeviceSwitch(it) }
+                )
+
+                // 3b. Custom Background Themes & Adaptive Color Picker
+                BackgroundThemeCard(
+                    activeTheme = state.config.backgroundTheme,
+                    customBgPrimaryArgb = state.config.customBackgroundPrimaryArgb,
+                    customBgSecondaryArgb = state.config.customBackgroundSecondaryArgb,
+                    customBgSolidOnly = state.config.customBackgroundSolidOnly,
+                    customAccentArgb = state.config.customThemeAccentArgb,
+                    onSelectTheme = { viewModel.setBackgroundTheme(it) },
+                    onCustomBgPrimaryChange = { viewModel.setCustomBackgroundPrimary(it) },
+                    onCustomBgSecondaryChange = { viewModel.setCustomBackgroundSecondary(it) },
+                    onCustomBgSolidOnlyChange = { viewModel.setCustomBackgroundSolidOnly(it) },
+                    onCustomAccentChange = { viewModel.setCustomThemeAccent(it) }
                 )
 
                 // 4. Multi-Style Live Audio Visualizer (8 Modes + Sensitivity, Speed & Palettes)
@@ -244,6 +256,7 @@ fun EquiliserScreen(
                     virtualizerPercent = state.config.virtualizerPercent,
                     attachGlobalMix = state.config.attachGlobalMix,
                     permanentBackgroundMode = state.config.permanentBackgroundMode,
+                    ultraLowBatteryMode = state.config.ultraLowBatteryMode,
                     isBatteryUnrestricted = state.permissions.isBatteryUnrestricted,
                     activeSessions = state.activeSessions,
                     engineStatus = state.engineStatus,
@@ -255,6 +268,7 @@ fun EquiliserScreen(
                     onVirtualizerChange = { viewModel.setVirtualizerPercent(it) },
                     onAttachGlobalMixChange = { viewModel.setAttachGlobalMix(it) },
                     onPermanentBackgroundChange = { viewModel.setPermanentBackgroundMode(context, it) },
+                    onUltraLowBatteryChange = { viewModel.setUltraLowBatteryMode(it) },
                     onRequestBatteryWhitelist = { viewModel.requestBatteryOptimizationWhitelist(context) }
                 )
 
@@ -359,6 +373,7 @@ private fun HeaderBar(
     outputDeviceName: String,
     onToggleDsp: () -> Unit
 ) {
+    val tokens = LocalEquiliserTokens.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -369,13 +384,13 @@ private fun HeaderBar(
                 Text(
                     text = "EQUILISER",
                     style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary
+                    color = tokens.textPrimary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .background(
-                            color = if (dspEnabled) AccentEmerald.copy(alpha = 0.16f) else AmoledElevatedSurface,
+                            color = if (dspEnabled) tokens.accentSecondary.copy(alpha = 0.16f) else tokens.elevatedSurface,
                             shape = RoundedCornerShape(50)
                         )
                         .padding(horizontal = 8.dp, vertical = 2.dp)
@@ -383,11 +398,11 @@ private fun HeaderBar(
                     Text(
                         text = when {
                             !dspEnabled -> "BYPASSED"
-                            permanentBackgroundMode -> "24/7 PERMANENT DSP"
+                            permanentBackgroundMode -> "SILENT 0-NOTIF BG"
                             else -> "ZERO-NOTIF DSP ON"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (dspEnabled) AccentEmerald else TextMuted,
+                        color = if (dspEnabled) tokens.accentSecondary else tokens.textMuted,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -402,14 +417,14 @@ private fun HeaderBar(
                 Icon(
                     imageVector = outIcon,
                     contentDescription = null,
-                    tint = AccentCyan,
+                    tint = tokens.accentPrimary,
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = outputDeviceName,
                     style = MaterialTheme.typography.labelMedium,
-                    color = TextSecondary
+                    color = tokens.textSecondary
                 )
             }
         }
@@ -419,18 +434,18 @@ private fun HeaderBar(
                 .size(46.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onToggleDsp),
-            color = if (dspEnabled) AccentCyan.copy(alpha = 0.18f) else AmoledCardSurface,
+            color = if (dspEnabled) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.cardSurface,
             shape = CircleShape,
             border = BorderStroke(
                 width = 1.5.dp,
-                color = if (dspEnabled) AccentCyan else AmoledBorderSubtle
+                color = if (dspEnabled) tokens.accentPrimary else tokens.borderSubtle
             )
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = AppIcons.PowerSettingsNew,
                     contentDescription = "Toggle DSP Engine",
-                    tint = if (dspEnabled) AccentCyan else TextMuted,
+                    tint = if (dspEnabled) tokens.accentPrimary else tokens.textMuted,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -445,6 +460,7 @@ private fun DolbyConflictCard(
     onOpenDolbySettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = LocalEquiliserTokens.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = Color(0xFF141005),
@@ -479,7 +495,7 @@ private fun DolbyConflictCard(
                     Icon(
                         imageVector = AppIcons.Close,
                         contentDescription = "Dismiss Dolby warning",
-                        tint = TextSecondary,
+                        tint = Color(0xFFD5C4A1),
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -489,7 +505,7 @@ private fun DolbyConflictCard(
             Text(
                 text = details,
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary
+                color = Color(0xFFE5D7BC)
             )
             Spacer(modifier = Modifier.height(10.dp))
             Button(
@@ -529,11 +545,12 @@ private fun PresetAndOutputCard(
     onQuickSave: () -> Unit,
     onToggleAutoDevice: (Boolean) -> Unit
 ) {
+    val tokens = LocalEquiliserTokens.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = AmoledCardSurface,
+        color = tokens.cardSurface,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, AmoledBorderSubtle)
+        border = BorderStroke(1.dp, tokens.borderSubtle)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -549,20 +566,20 @@ private fun PresetAndOutputCard(
                     Text(
                         text = "PRO AUDIOPHILE PRESETS (${allPresets.size})",
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
+                        color = tokens.textMuted
                     )
                     val title = (activePreset?.name ?: "Custom Profile") + if (isModified) " • Edited" else ""
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = AccentCyan,
+                        color = tokens.accentPrimary,
                         fontWeight = FontWeight.Bold
                     )
                     activePreset?.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
+                            color = tokens.textSecondary,
                             maxLines = 1
                         )
                     }
@@ -575,17 +592,17 @@ private fun PresetAndOutputCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onQuickSave),
-                        color = AmoledElevatedSurface,
+                        color = tokens.elevatedSurface,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, AmoledBorderSubtle)
+                        border = BorderStroke(1.dp, tokens.borderSubtle)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(AppIcons.Add, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(15.dp))
+                            Icon(AppIcons.Add, contentDescription = null, tint = tokens.accentSecondary, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(3.dp))
-                            Text("Save", style = MaterialTheme.typography.labelMedium, color = AccentEmerald)
+                            Text("Save", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
                         }
                     }
 
@@ -593,12 +610,12 @@ private fun PresetAndOutputCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onOpenManager),
-                        color = AccentCyan.copy(alpha = 0.14f),
+                        color = tokens.accentPrimary.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                        border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.6f))
                     ) {
                         Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                            Text("All / AutoEQ", style = MaterialTheme.typography.labelMedium, color = AccentCyan)
+                            Text("All / AutoEQ", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
                         }
                     }
                 }
@@ -606,7 +623,7 @@ private fun PresetAndOutputCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Quick Horizontal 16-Preset Selector Strip
+            // Quick Horizontal Preset Selector Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -625,16 +642,16 @@ private fun PresetAndOutputCard(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AccentEmerald.copy(alpha = 0.16f),
-                            selectedLabelColor = AccentEmerald,
-                            containerColor = Color.Black,
-                            labelColor = TextSecondary
+                            selectedContainerColor = tokens.accentSecondary.copy(alpha = 0.16f),
+                            selectedLabelColor = tokens.accentSecondary,
+                            containerColor = tokens.elevatedSurface,
+                            labelColor = tokens.textSecondary
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            borderColor = AmoledBorderSubtle,
-                            selectedBorderColor = AccentEmerald.copy(alpha = 0.7f)
+                            borderColor = tokens.borderSubtle,
+                            selectedBorderColor = tokens.accentSecondary.copy(alpha = 0.7f)
                         )
                     )
                 }
@@ -651,18 +668,18 @@ private fun PresetAndOutputCard(
                 Text(
                     text = "Auto-Switch Preset by Output ($outputDeviceName)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = tokens.textSecondary,
                     modifier = Modifier.weight(1f)
                 )
                 Switch(
                     checked = autoDeviceSwitch,
                     onCheckedChange = onToggleAutoDevice,
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.Black,
-                        checkedTrackColor = AccentEmerald,
-                        uncheckedThumbColor = TextSecondary,
-                        uncheckedTrackColor = AmoledElevatedSurface,
-                        uncheckedBorderColor = AmoledBorderSubtle
+                        checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
+                        checkedTrackColor = tokens.accentSecondary,
+                        uncheckedThumbColor = tokens.textSecondary,
+                        uncheckedTrackColor = tokens.elevatedSurface,
+                        uncheckedBorderColor = tokens.borderSubtle
                     )
                 )
             }

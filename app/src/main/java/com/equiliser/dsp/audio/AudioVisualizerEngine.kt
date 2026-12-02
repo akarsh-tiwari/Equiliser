@@ -91,7 +91,18 @@ class AudioVisualizerEngine(
     private var phaseAccumulator = 0f
 
     private var loopJob: Job? = null
+    @Volatile
+    private var isPlaybackPlaying: Boolean = false
     private val binEdgeFrequencies: FloatArray = computeLogBinEdges(BIN_COUNT, 24f, 17500f)
+
+    init {
+        engineScope.launch {
+            dspEngine.isAudioPlayingFlow.collect { playing ->
+                isPlaybackPlaying = playing
+                reconcileState()
+            }
+        }
+    }
 
     fun isUiVisible(): Boolean = uiVisible
 
@@ -132,6 +143,9 @@ class AudioVisualizerEngine(
 
     private fun shouldRunVisualizer(cfg: PersistedDspConfig): Boolean {
         if (sessionSuspended) return false
+        val hasFreshPcm = (SystemClock.elapsedRealtime() - lastRealSignalTimeMs) < 550L
+        val musicActive = isPlaybackPlaying || hasFreshPcm || runCatching { audioManager.isMusicActive }.getOrDefault(false)
+        if (cfg.ultraLowBatteryMode && !musicActive) return false
         val inAppNeed = uiVisible && (cfg.visualizerEnabled || cfg.edgeLightingEnabled)
         val backgroundOverlayNeed = !uiVisible && cfg.edgeLightingEnabled && cfg.edgeOverlayOverOtherApps
         return inAppNeed || backgroundOverlayNeed
@@ -403,8 +417,15 @@ class AudioVisualizerEngine(
                     frameTimestampNs = System.nanoTime()
                 )
 
-                // 60fps active cadence; 180ms low-power idle poll when paused/silent so battery impact is near-zero
-                delay(if (isActiveAudio || uiVisible) 16L else 180L)
+                // Active 60fps cadence when playing; exit immediately to zero-loop sleep when paused/idle
+                if (!shouldRunVisualizer(cfg) || (!isActiveAudio && cfg.ultraLowBatteryMode)) {
+                    _frameFlow.value = VisualizerFrame()
+                    break
+                }
+                delay(16L)
+            }
+            if (!sessionSuspended) {
+                releaseHardwareVisualizer()
             }
         }
     }

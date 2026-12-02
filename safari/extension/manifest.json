@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Equiliser DSP for Safari (Apple Silicon)",
   "short_name": "Equiliser DSP",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Apple Silicon M-Series optimized 10-band Parametric EQ, Sub-Bass Shelf, -0.1 dBFS Limiter, M/S Spatial Widener & ProMotion Visualizer for Safari.",
   "permissions": [
     "storage",

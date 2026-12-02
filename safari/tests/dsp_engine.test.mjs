@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   BUILT_IN_PRESETS,
+  BACKGROUND_THEMES,
   ISO_FREQUENCIES,
   defaultConfig,
+  resolveThemePalette,
   compositeResponseCurve,
   effectivePreampDb,
   parseAutoEqText,
@@ -94,13 +96,36 @@ test("Cross-platform Android <-> Mac <-> Safari JSON backup round-trip", () => {
   const restored = mergeBackupPayload(defaultConfig(), backupJson);
   assert.equal(restored.customPresets.length, 1);
   assert.equal(restored.customPresets[0].id, "custom_m4test01");
-  assert.equal(restored.permanentBackgroundMode, false);
+  assert.equal(restored.permanentBackgroundMode, true);
+  assert.equal(restored.ultraLowBatteryMode, true);
+});
+
+test("6 Custom Background Themes & adaptive palette resolution work across dark, light, and custom modes", () => {
+  assert.equal(BACKGROUND_THEMES.length, 6);
+  const amoled = resolveThemePalette({ backgroundTheme: "AMOLED_PITCH_BLACK" });
+  assert.equal(amoled.bgTop, "#000000");
+  assert.equal(amoled.isLight, false);
+
+  const silver = resolveThemePalette({ backgroundTheme: "MINIMALIST_LIGHT_SILVER" });
+  assert.equal(silver.isLight, true);
+
+  const customSolid = resolveThemePalette({
+    backgroundTheme: "CUSTOM_GRADIENT",
+    customBackgroundPrimaryArgb: 0xff112233,
+    customBackgroundSecondaryArgb: 0xff445566,
+    customBackgroundSolidOnly: true,
+    customThemeAccentArgb: 0xffff2e93
+  });
+  assert.equal(customSolid.bgTop, "#112233");
+  assert.equal(customSolid.bgBottom, "#112233");
+  assert.equal(customSolid.accent, "#ff2e93");
 });
 
 test("Safari Extension Manifest V3 and assets are valid and self-contained", () => {
   const extDir = path.join(repoRoot, "safari/extension");
   const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, "2.3.0");
   assert.ok(manifest.browser_specific_settings?.safari?.strict_min_version);
   for (const relFile of ["background.js", "content_dsp.js", "popup.html", "popup.css", "popup.js", "dsp_core.mjs"]) {
     assert.ok(fs.existsSync(path.join(extDir, relFile)), `Missing Safari extension file: ${relFile}`);

@@ -319,6 +319,57 @@ export const BUILT_IN_PRESETS = [
   }
 ];
 
+export const BACKGROUND_THEMES = [
+  { key: "AMOLED_PITCH_BLACK", title: "Pure AMOLED Pitch Black", accent: "#00e5ff", accent2: "#00e676", bgTop: "#000000", bgBottom: "#000000", bgGlass: "rgba(0, 0, 0, 0.96)", cardBg: "#0a0e14", border: "#1f2a38", textMain: "#f2f7fa", textDim: "#8ea0b2", isLight: false },
+  { key: "FROSTED_TRANSLUCENT_GLASS", title: "Frosted Translucent Glass", accent: "#38d4ff", accent2: "#5ce6b0", bgTop: "#0c1524", bgBottom: "#132238", bgGlass: "rgba(16, 26, 42, 0.78)", cardBg: "rgba(255, 255, 255, 0.06)", border: "rgba(167, 211, 255, 0.24)", textMain: "#f4f8ff", textDim: "#9fb5ce", isLight: false },
+  { key: "MIDNIGHT_CYBERPUNK_NEON", title: "Midnight Cyberpunk Neon", accent: "#ff2e93", accent2: "#00f0ff", bgTop: "#0b0518", bgBottom: "#1e0836", bgGlass: "rgba(18, 9, 38, 0.88)", cardBg: "rgba(33, 19, 60, 0.72)", border: "rgba(184, 77, 255, 0.38)", textMain: "#faf2ff", textDim: "#c2a8e8", isLight: false },
+  { key: "WARM_STUDIO_AMBER", title: "Warm Studio Amber / Vinyl", accent: "#ffb300", accent2: "#ff6d3f", bgTop: "#120c06", bgBottom: "#1e130a", bgGlass: "rgba(26, 17, 10, 0.90)", cardBg: "rgba(40, 28, 17, 0.76)", border: "rgba(255, 179, 0, 0.28)", textMain: "#fff5e6", textDim: "#cbb293", isLight: false },
+  { key: "MINIMALIST_LIGHT_SILVER", title: "Minimalist Light / Clean Silver", accent: "#0066e5", accent2: "#009968", bgTop: "#f2f5f9", bgBottom: "#e4ebf3", bgGlass: "rgba(245, 248, 252, 0.92)", cardBg: "rgba(255, 255, 255, 0.88)", border: "rgba(175, 193, 214, 0.72)", textMain: "#111b27", textDim: "#42546a", isLight: true },
+  { key: "CUSTOM_GRADIENT", title: "Custom Gradient & Solid", accent: "#00e5ff", accent2: "#00e699", bgTop: "#0a101d", bgBottom: "#1a0b2e", bgGlass: "rgba(14, 18, 30, 0.88)", cardBg: "rgba(255, 255, 255, 0.06)", border: "rgba(0, 229, 255, 0.32)", textMain: "#f4f8fc", textDim: "#9fb5ce", isLight: false }
+];
+
+function argbNumToHex(argb, fallbackHex) {
+  if (typeof argb !== "number" || Number.isNaN(argb)) return fallbackHex;
+  const rgb = (argb >>> 0) & 0xffffff;
+  return "#" + rgb.toString(16).padStart(6, "0");
+}
+
+function hexBrightness(hex) {
+  const clean = String(hex || "#000000").replace("#", "");
+  if (clean.length !== 6) return 0;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function resolveThemePalette(config) {
+  const key = config?.backgroundTheme || "FROSTED_TRANSLUCENT_GLASS";
+  const found = BACKGROUND_THEMES.find((t) => t.key === key) || BACKGROUND_THEMES[1];
+  if (found.key !== "CUSTOM_GRADIENT") return { ...found };
+
+  const bgTop = argbNumToHex(config?.customBackgroundPrimaryArgb, "#0a101d");
+  const bgBottom = config?.customBackgroundSolidOnly
+    ? bgTop
+    : argbNumToHex(config?.customBackgroundSecondaryArgb, "#1a0b2e");
+  const accent = argbNumToHex(config?.customThemeAccentArgb, "#00e5ff");
+  const light = hexBrightness(bgTop) > 0.52;
+  return {
+    key: "CUSTOM_GRADIENT",
+    title: "Custom Gradient & Solid",
+    accent,
+    accent2: "#00e699",
+    bgTop,
+    bgBottom,
+    bgGlass: light ? "rgba(248, 250, 253, 0.90)" : bgTop,
+    cardBg: light ? "rgba(255, 255, 255, 0.84)" : "rgba(255, 255, 255, 0.06)",
+    border: accent + "55",
+    textMain: light ? "#111b27" : "#f4f8fc",
+    textDim: light ? "#42546a" : "#9fb5ce",
+    isLight: light
+  };
+}
+
 export function resolveCanonicalPresetId(id) {
   if (!id || typeof id !== "string") return "m4_air_speakers_master";
   return LEGACY_PRESET_ALIASES[id] || id;
@@ -339,11 +390,17 @@ export function defaultConfig() {
     limiterEnabled: true,
     mbcEnabled: true,
     stageMode: m4.stageMode,
-    permanentBackgroundMode: false,
+    permanentBackgroundMode: true,
+    ultraLowBatteryMode: true,
     stealthNotificationMode: true,
+    backgroundTheme: "FROSTED_TRANSLUCENT_GLASS",
+    customBackgroundPrimaryArgb: 0xff0a101d,
+    customBackgroundSecondaryArgb: 0xff1a0b2e,
+    customBackgroundSolidOnly: false,
+    customThemeAccentArgb: 0xff00e5ff,
     visualizerEnabled: true,
     visualizerStyle: "BEZIER_FLUID_WAVE",
-    visualizerPalette: "CYAN_EMERALD",
+    visualizerPalette: "MATCH_THEME",
     visualizerSensitivity: 1.15,
     visualizerSmoothing: 0.58,
     edgeLightingEnabled: false,
@@ -353,7 +410,7 @@ export function defaultConfig() {
     edgeGlowBlurDp: 12.0,
     edgeOpacity: 0.85,
     edgeSpeed: 1.0,
-    edgeColorTheme: "CYBER_CYAN",
+    edgeColorTheme: "ADAPTIVE_THEME",
     edgeCustomColorArgb: 0xff00e5ff,
     autoDeviceSwitch: true,
     devicePresetMap: {
@@ -379,10 +436,17 @@ export function sanitizeConfig(raw) {
       }))
     : base.bands;
 
+  const validTheme = BACKGROUND_THEMES.some((t) => t.key === raw.backgroundTheme)
+    ? raw.backgroundTheme
+    : base.backgroundTheme;
+
   return {
     ...base,
     ...raw,
     activePresetId: resolveCanonicalPresetId(raw.activePresetId),
+    backgroundTheme: validTheme,
+    permanentBackgroundMode: raw.permanentBackgroundMode !== undefined ? Boolean(raw.permanentBackgroundMode) : true,
+    ultraLowBatteryMode: raw.ultraLowBatteryMode !== undefined ? Boolean(raw.ultraLowBatteryMode) : true,
     bands,
     preampDb: Math.max(-15, Math.min(15, Number(raw.preampDb) || 0)),
     bassBoostPercent: Math.max(0, Math.min(100, Number(raw.bassBoostPercent) || 0)),

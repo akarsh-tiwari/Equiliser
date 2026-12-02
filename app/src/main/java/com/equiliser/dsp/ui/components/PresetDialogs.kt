@@ -51,14 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.equiliser.dsp.model.EqPreset
 import com.equiliser.dsp.ui.theme.AccentCoralRed
-import com.equiliser.dsp.ui.theme.AccentCyan
-import com.equiliser.dsp.ui.theme.AccentEmerald
-import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
-import com.equiliser.dsp.ui.theme.AmoledCardSurface
-import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
-import com.equiliser.dsp.ui.theme.TextMuted
-import com.equiliser.dsp.ui.theme.TextPrimary
-import com.equiliser.dsp.ui.theme.TextSecondary
+import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +71,7 @@ fun PresetManagerSheet(
     onCopyGraphicEqString: () -> String
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val tokens = LocalEquiliserTokens.current
     var filterTab by remember { mutableIntStateOf(0) } // 0 = All, 1 = Built-In, 2 = Custom/Imported
     val context = LocalContext.current
 
@@ -92,8 +86,8 @@ fun PresetManagerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = AmoledCardSurface,
-        contentColor = TextPrimary
+        containerColor = tokens.cardSurface,
+        contentColor = tokens.textPrimary
     ) {
         Column(
             modifier = Modifier
@@ -104,14 +98,14 @@ fun PresetManagerSheet(
             Text(
                 text = "Audiophile Presets & AutoEQ Manager",
                 style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
+                color = tokens.textPrimary,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Selected preset automatically binds to your active output device profile.",
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted
+                color = tokens.textMuted
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -123,43 +117,43 @@ fun PresetManagerSheet(
             ) {
                 OutlinedButton(
                     onClick = onOpenSaveNewDialog,
-                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                    border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.6f))
                 ) {
-                    Icon(AppIcons.Add, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.Add, contentDescription = null, tint = tokens.accentPrimary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Save Custom", style = MaterialTheme.typography.labelMedium, color = AccentCyan)
+                    Text("Save Custom", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
                 }
 
                 OutlinedButton(
                     onClick = onPickAutoEqFile,
-                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.6f))
+                    border = BorderStroke(1.dp, tokens.accentSecondary.copy(alpha = 0.6f))
                 ) {
-                    Icon(AppIcons.FileUpload, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.FileUpload, contentDescription = null, tint = tokens.accentSecondary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Import AutoEQ .txt", style = MaterialTheme.typography.labelMedium, color = AccentEmerald)
+                    Text("Import AutoEQ .txt", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
                 }
 
                 OutlinedButton(
                     onClick = onOpenPasteAutoEqDialog,
-                    border = BorderStroke(1.dp, AmoledBorderSubtle)
+                    border = BorderStroke(1.dp, tokens.borderSubtle)
                 ) {
-                    Text("Paste GraphicEQ", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Text("Paste GraphicEQ", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                 }
 
                 OutlinedButton(
                     onClick = onExportBackupJson,
-                    border = BorderStroke(1.dp, AmoledBorderSubtle)
+                    border = BorderStroke(1.dp, tokens.borderSubtle)
                 ) {
-                    Icon(AppIcons.FileDownload, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.FileDownload, contentDescription = null, tint = tokens.textSecondary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("JSON Backup", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Text("JSON Backup", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                 }
 
                 OutlinedButton(
                     onClick = onImportBackupJson,
-                    border = BorderStroke(1.dp, AmoledBorderSubtle)
+                    border = BorderStroke(1.dp, tokens.borderSubtle)
                 ) {
-                    Text("Restore JSON", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Text("Restore JSON", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                 }
 
                 OutlinedButton(
@@ -168,11 +162,11 @@ fun PresetManagerSheet(
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("GraphicEQ", txt))
                     },
-                    border = BorderStroke(1.dp, AmoledBorderSubtle)
+                    border = BorderStroke(1.dp, tokens.borderSubtle)
                 ) {
-                    Icon(AppIcons.ContentCopy, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
+                    Icon(AppIcons.ContentCopy, contentDescription = null, tint = tokens.textSecondary, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Copy GraphicEQ", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Text("Copy GraphicEQ", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                 }
             }
 
@@ -190,10 +184,10 @@ fun PresetManagerSheet(
                         onClick = { filterTab = idx },
                         label = { Text(title, style = MaterialTheme.typography.labelSmall) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AccentCyan.copy(alpha = 0.16f),
-                            selectedLabelColor = AccentCyan,
-                            containerColor = Color.Black,
-                            labelColor = TextSecondary
+                            selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.16f),
+                            selectedLabelColor = tokens.accentPrimary,
+                            containerColor = tokens.elevatedSurface,
+                            labelColor = tokens.textSecondary
                         )
                     )
                 }
@@ -216,11 +210,11 @@ fun PresetManagerSheet(
                                 onSelectPreset(preset.id)
                                 onDismiss()
                             },
-                        color = if (isSelected) AmoledElevatedSurface else Color.Black,
+                        color = if (isSelected) tokens.elevatedSurface else tokens.cardSurface,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (isSelected) AccentCyan else AmoledBorderSubtle
+                            color = if (isSelected) tokens.accentPrimary else tokens.borderSubtle
                         )
                     ) {
                         Row(
@@ -236,7 +230,7 @@ fun PresetManagerSheet(
                                         Icon(
                                             imageVector = AppIcons.Check,
                                             contentDescription = null,
-                                            tint = AccentCyan,
+                                            tint = tokens.accentPrimary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.width(5.dp))
@@ -244,7 +238,7 @@ fun PresetManagerSheet(
                                     Text(
                                         text = preset.name,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (isSelected) AccentCyan else TextPrimary,
+                                        color = if (isSelected) tokens.accentPrimary else tokens.textPrimary,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -252,7 +246,7 @@ fun PresetManagerSheet(
                                 Text(
                                     text = preset.subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextMuted
+                                    color = tokens.textMuted
                                 )
                             }
 
@@ -261,7 +255,7 @@ fun PresetManagerSheet(
                                     Icon(
                                         imageVector = AppIcons.ContentCopy,
                                         contentDescription = "Duplicate",
-                                        tint = TextSecondary,
+                                        tint = tokens.textSecondary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -270,7 +264,7 @@ fun PresetManagerSheet(
                                         Icon(
                                             imageVector = AppIcons.Edit,
                                             contentDescription = "Rename",
-                                            tint = AccentCyan,
+                                            tint = tokens.accentPrimary,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -300,13 +294,14 @@ fun SaveOrRenamePresetDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
+    val tokens = LocalEquiliserTokens.current
     var name by remember(initialName) { mutableStateOf(initialName) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = AmoledCardSurface,
+        containerColor = tokens.cardSurface,
         title = {
-            Text(text = title, color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+            Text(text = title, color = tokens.textPrimary, style = MaterialTheme.typography.titleMedium)
         },
         text = {
             OutlinedTextField(
@@ -325,14 +320,17 @@ fun SaveOrRenamePresetDialog(
                         onDismiss()
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tokens.accentPrimary,
+                    contentColor = if (tokens.isLight) Color.White else Color.Black
+                )
             ) {
                 Text(confirmText, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary)
+                Text("Cancel", color = tokens.textSecondary)
             }
         }
     )
@@ -343,6 +341,7 @@ fun PasteAutoEqDialog(
     onDismiss: () -> Unit,
     onImport: (name: String, content: String) -> Unit
 ) {
+    val tokens = LocalEquiliserTokens.current
     var presetName by remember { mutableStateOf("AutoEQ Headphone Profile") }
     var eqText by remember {
         mutableStateOf("GraphicEQ: 31 3.5; 62 3.0; 125 0.5; 250 -1.5; 500 -0.5; 1000 0.8; 2000 2.6; 4000 2.8; 8000 1.2; 16000 1.8")
@@ -350,11 +349,11 @@ fun PasteAutoEqDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = AmoledCardSurface,
+        containerColor = tokens.cardSurface,
         title = {
             Text(
                 text = "Import AutoEQ (.txt / GraphicEQ)",
-                color = TextPrimary,
+                color = tokens.textPrimary,
                 style = MaterialTheme.typography.titleMedium
             )
         },
@@ -363,7 +362,7 @@ fun PasteAutoEqDialog(
                 Text(
                     text = "Paste any 10-band or 127-band 'GraphicEQ:' curve or Parametric APO filter list from jaakkopasanen/AutoEq:",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
+                    color = tokens.textSecondary
                 )
                 OutlinedTextField(
                     value = presetName,
@@ -390,14 +389,17 @@ fun PasteAutoEqDialog(
                         onDismiss()
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color.Black)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tokens.accentSecondary,
+                    contentColor = if (tokens.isLight) Color.White else Color.Black
+                )
             ) {
                 Text("Import Curve", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary)
+                Text("Cancel", color = tokens.textSecondary)
             }
         }
     )

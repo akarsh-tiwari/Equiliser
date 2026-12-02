@@ -41,8 +41,9 @@ import kotlinx.coroutines.launch
 class EquiliserDspService : Service() {
 
     companion object {
-        const val CHANNEL_ID_STEALTH = "equiliser_dsp_stealth_channel"
+        const val CHANNEL_ID_STEALTH = "equiliser_dsp_silent_none_channel"
         private const val LEGACY_CHANNEL_ID_STANDARD = "equiliser_dsp_foreground_channel"
+        private const val LEGACY_CHANNEL_ID_STEALTH = "equiliser_dsp_stealth_channel"
         const val NOTIFICATION_ID = 4102
 
         const val ACTION_START_OR_SYNC = "com.equiliser.dsp.action.START_OR_SYNC"
@@ -52,19 +53,31 @@ class EquiliserDspService : Service() {
 
         const val EXTRA_SESSION_ID = "extra_session_id"
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
+        const val EXTRA_FROM_BACKGROUND_START = "extra_from_background_start"
 
-        fun ensureRunning(context: Context, permanentBackground: Boolean) {
+        fun ensureRunning(
+            context: Context,
+            permanentBackground: Boolean,
+            fromBackgroundReceiver: Boolean = false
+        ) {
             val appCtx = context.applicationContext
             val intent = Intent(appCtx, EquiliserDspService::class.java).apply {
                 action = ACTION_START_OR_SYNC
+                putExtra(EXTRA_FROM_BACKGROUND_START, fromBackgroundReceiver)
             }
-            if (permanentBackground) {
+            if (fromBackgroundReceiver && permanentBackground) {
                 runCatching {
                     ContextCompat.startForegroundService(appCtx, intent)
                 }
             } else {
+                // Start cleanly as notification-free service when UI or in-process context is active
                 runCatching {
                     appCtx.startService(intent)
+                }.onFailure {
+                    if (permanentBackground) {
+                        val fgIntent = Intent(intent).putExtra(EXTRA_FROM_BACKGROUND_START, true)
+                        runCatching { ContextCompat.startForegroundService(appCtx, fgIntent) }
+                    }
                 }
             }
         }
@@ -76,6 +89,7 @@ class EquiliserDspService : Service() {
                 nm.cancelAll()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_STANDARD)
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_STEALTH)
                 }
             }
         }
@@ -126,18 +140,12 @@ class EquiliserDspService : Service() {
         val initialCfg = app.repository.configFlow.value
         if (initialCfg.permanentBackgroundMode) {
             app.ensureSessionActive()
-            ensureStealthChannel()
-            promoteForeground(buildStealthNotification())
         }
 
         configSyncJob = serviceScope.launch {
             app.repository.configFlow.collect { cfg ->
                 if (cfg.permanentBackgroundMode) {
                     app.ensureSessionActive()
-                    if (!isForegroundPromoted) {
-                        ensureStealthChannel()
-                        promoteForeground(buildStealthNotification())
-                    }
                 } else {
                     demoteForegroundAndClearNotifications()
                 }
@@ -165,6 +173,11 @@ class EquiliserDspService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as EquiliserApp
         val cfg = app.repository.configFlow.value
+
+        if (intent?.getBooleanExtra(EXTRA_FROM_BACKGROUND_START, false) == true && cfg.permanentBackgroundMode) {
+            ensureStealthChannel()
+            promoteForeground(buildStealthNotification())
+        }
 
         if (!app.isSessionActive && !cfg.permanentBackgroundMode) {
             demoteForegroundAndClearNotifications()
@@ -283,7 +296,7 @@ class EquiliserDspService : Service() {
             val stealthChannel = NotificationChannel(
                 CHANNEL_ID_STEALTH,
                 getString(R.string.notif_stealth_channel_name),
-                NotificationManager.IMPORTANCE_MIN
+                NotificationManager.IMPORTANCE_NONE
             ).apply {
                 description = getString(R.string.notif_stealth_channel_desc)
                 setShowBadge(false)

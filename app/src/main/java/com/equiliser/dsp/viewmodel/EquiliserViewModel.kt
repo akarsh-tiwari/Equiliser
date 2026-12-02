@@ -16,6 +16,7 @@ import com.equiliser.dsp.EquiliserApp
 import com.equiliser.dsp.audio.BiquadMath
 import com.equiliser.dsp.audio.DolbyConflictDetector
 import com.equiliser.dsp.model.ActiveSessionInfo
+import com.equiliser.dsp.model.AppBackgroundTheme
 import com.equiliser.dsp.model.ConnectedAudioOutput
 import com.equiliser.dsp.model.DolbyConflictStatus
 import com.equiliser.dsp.model.EdgeColorTheme
@@ -187,11 +188,74 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!perms.isBatteryUnrestricted) {
                     requestBatteryOptimizationWhitelist(context)
                 }
-                _bannerMessage.value = "Permanent Background Mode ON (runs even after Recents swipe)"
+                _bannerMessage.value = "Silent Background Mode ON (keeps EQ active after Recents swipe with zero notifications)"
             } else {
                 EquiliserDspService.clearAllNotifications(context)
                 EquiliserDspService.ensureRunning(context, permanentBackground = false)
                 _bannerMessage.value = "Auto-Stop on Recents Swipe ON • Zero notifications"
+            }
+        }
+    }
+
+    fun setUltraLowBatteryMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(ultraLowBatteryMode = enabled) }
+            _bannerMessage.value = if (enabled) {
+                "Ultra-Low Battery Idle Suspend ON (0.0% DSP/visualizer overhead when silent)"
+            } else {
+                "Ultra-Low Battery Idle Suspend OFF"
+            }
+        }
+    }
+
+    // Custom Background Themes & Adaptive Accents
+    fun setBackgroundTheme(theme: AppBackgroundTheme) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(backgroundTheme = theme) }
+        }
+    }
+
+    fun setCustomBackgroundPrimary(argb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    backgroundTheme = AppBackgroundTheme.CUSTOM_GRADIENT,
+                    customBackgroundPrimaryArgb = argb
+                )
+            }
+        }
+    }
+
+    fun setCustomBackgroundSecondary(argb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    backgroundTheme = AppBackgroundTheme.CUSTOM_GRADIENT,
+                    customBackgroundSecondaryArgb = argb,
+                    customBackgroundSolidOnly = false
+                )
+            }
+        }
+    }
+
+    fun setCustomBackgroundSolidOnly(solidOnly: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    backgroundTheme = AppBackgroundTheme.CUSTOM_GRADIENT,
+                    customBackgroundSolidOnly = solidOnly
+                )
+            }
+        }
+    }
+
+    fun setCustomThemeAccent(argb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    backgroundTheme = AppBackgroundTheme.CUSTOM_GRADIENT,
+                    customThemeAccentArgb = argb
+                )
             }
         }
     }

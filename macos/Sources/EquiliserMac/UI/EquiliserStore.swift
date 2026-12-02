@@ -1,7 +1,145 @@
 import AppKit
 import Combine
 import Foundation
+import ServiceManagement
+import SwiftUI
 import UniformTypeIdentifiers
+
+public struct MacThemeTokens {
+    public let theme: AppBackgroundTheme
+    public let bgTop: Color
+    public let bgBottom: Color
+    public let cardSurface: Color
+    public let elevatedSurface: Color
+    public let borderSubtle: Color
+    public let accentPrimary: Color
+    public let accentSecondary: Color
+    public let textPrimary: Color
+    public let textSecondary: Color
+    public let isLight: Bool
+    public let isFrostedGlass: Bool
+
+    public static func argbToColor(_ argb: Int64) -> Color {
+        let r = Double((argb >> 16) & 0xFF) / 255.0
+        let g = Double((argb >> 8) & 0xFF) / 255.0
+        let b = Double(argb & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+
+    public static func colorToArgb(_ color: Color) -> Int64 {
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.cyan
+        let r = Int64(round(min(max(ns.redComponent, 0), 1) * 255.0))
+        let g = Int64(round(min(max(ns.greenComponent, 0), 1) * 255.0))
+        let b = Int64(round(min(max(ns.blueComponent, 0), 1) * 255.0))
+        return 0xFF000000 | (r << 16) | (g << 8) | b
+    }
+
+    public static func resolve(_ config: PersistedDspConfig) -> MacThemeTokens {
+        switch config.backgroundTheme {
+        case .AMOLED_PITCH_BLACK:
+            return MacThemeTokens(
+                theme: .AMOLED_PITCH_BLACK,
+                bgTop: Color.black,
+                bgBottom: Color.black,
+                cardSurface: Color(red: 0.04, green: 0.055, blue: 0.075),
+                elevatedSurface: Color(red: 0.07, green: 0.09, blue: 0.12),
+                borderSubtle: Color.white.opacity(0.10),
+                accentPrimary: Color(red: 0.0, green: 0.90, blue: 1.0),
+                accentSecondary: Color(red: 0.0, green: 0.90, blue: 0.46),
+                textPrimary: .white,
+                textSecondary: Color.white.opacity(0.68),
+                isLight: false,
+                isFrostedGlass: false
+            )
+        case .FROSTED_TRANSLUCENT_GLASS:
+            return MacThemeTokens(
+                theme: .FROSTED_TRANSLUCENT_GLASS,
+                bgTop: Color.clear,
+                bgBottom: Color.clear,
+                cardSurface: Color.white.opacity(0.05),
+                elevatedSurface: Color.white.opacity(0.085),
+                borderSubtle: Color.white.opacity(0.13),
+                accentPrimary: Color(red: 0.22, green: 0.83, blue: 1.0),
+                accentSecondary: Color(red: 0.36, green: 0.90, blue: 0.69),
+                textPrimary: .white,
+                textSecondary: Color.white.opacity(0.72),
+                isLight: false,
+                isFrostedGlass: true
+            )
+        case .MIDNIGHT_CYBERPUNK_NEON:
+            return MacThemeTokens(
+                theme: .MIDNIGHT_CYBERPUNK_NEON,
+                bgTop: Color(red: 0.043, green: 0.020, blue: 0.094),
+                bgBottom: Color(red: 0.118, green: 0.031, blue: 0.212),
+                cardSurface: Color(red: 0.082, green: 0.047, blue: 0.157).opacity(0.90),
+                elevatedSurface: Color(red: 0.130, green: 0.075, blue: 0.235),
+                borderSubtle: Color(red: 0.48, green: 0.22, blue: 0.80).opacity(0.45),
+                accentPrimary: Color(red: 1.0, green: 0.18, blue: 0.58),
+                accentSecondary: Color(red: 0.0, green: 0.94, blue: 1.0),
+                textPrimary: Color(red: 0.98, green: 0.95, blue: 1.0),
+                textSecondary: Color(red: 0.78, green: 0.68, blue: 0.92),
+                isLight: false,
+                isFrostedGlass: false
+            )
+        case .WARM_STUDIO_AMBER:
+            return MacThemeTokens(
+                theme: .WARM_STUDIO_AMBER,
+                bgTop: Color(red: 0.071, green: 0.047, blue: 0.024),
+                bgBottom: Color(red: 0.118, green: 0.075, blue: 0.039),
+                cardSurface: Color(red: 0.110, green: 0.078, blue: 0.047),
+                elevatedSurface: Color(red: 0.157, green: 0.110, blue: 0.067),
+                borderSubtle: Color(red: 0.55, green: 0.36, blue: 0.18).opacity(0.42),
+                accentPrimary: Color(red: 1.0, green: 0.70, blue: 0.0),
+                accentSecondary: Color(red: 1.0, green: 0.43, blue: 0.25),
+                textPrimary: Color(red: 1.0, green: 0.96, blue: 0.90),
+                textSecondary: Color(red: 0.80, green: 0.70, blue: 0.58),
+                isLight: false,
+                isFrostedGlass: false
+            )
+        case .MINIMALIST_LIGHT_SILVER:
+            return MacThemeTokens(
+                theme: .MINIMALIST_LIGHT_SILVER,
+                bgTop: Color(red: 0.949, green: 0.961, blue: 0.976),
+                bgBottom: Color(red: 0.894, green: 0.922, blue: 0.953),
+                cardSurface: Color.white.opacity(0.90),
+                elevatedSurface: Color(red: 0.92, green: 0.945, blue: 0.975),
+                borderSubtle: Color(red: 0.74, green: 0.80, blue: 0.87),
+                accentPrimary: Color(red: 0.0, green: 0.40, blue: 0.90),
+                accentSecondary: Color(red: 0.0, green: 0.60, blue: 0.41),
+                textPrimary: Color(red: 0.07, green: 0.11, blue: 0.16),
+                textSecondary: Color(red: 0.26, green: 0.33, blue: 0.42),
+                isLight: true,
+                isFrostedGlass: false
+            )
+        case .CUSTOM_GRADIENT:
+            let topC = argbToColor(config.customBackgroundPrimaryArgb)
+            let botC = config.customBackgroundSolidOnly ? topC : argbToColor(config.customBackgroundSecondaryArgb)
+            let accC = argbToColor(config.customThemeAccentArgb)
+            let r = Double((config.customBackgroundPrimaryArgb >> 16) & 0xFF) / 255.0
+            let g = Double((config.customBackgroundPrimaryArgb >> 8) & 0xFF) / 255.0
+            let b = Double(config.customBackgroundPrimaryArgb & 0xFF) / 255.0
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            let light = lum > 0.52
+            let nsAcc = NSColor(accC).usingColorSpace(.sRGB) ?? NSColor.cyan
+            let compHue = fmod(nsAcc.hueComponent + 0.10, 1.0)
+            let secNs = NSColor(hue: compHue, saturation: max(nsAcc.saturationComponent, 0.55), brightness: max(nsAcc.brightnessComponent, 0.82), alpha: 1.0)
+            return MacThemeTokens(
+                theme: .CUSTOM_GRADIENT,
+                bgTop: topC,
+                bgBottom: botC,
+                cardSurface: light ? Color.white.opacity(0.84) : Color.white.opacity(0.065),
+                elevatedSurface: light ? Color.black.opacity(0.05) : Color.white.opacity(0.11),
+                borderSubtle: accC.opacity(light ? 0.32 : 0.35),
+                accentPrimary: accC,
+                accentSecondary: Color(secNs),
+                textPrimary: light ? Color(red: 0.07, green: 0.11, blue: 0.16) : .white,
+                textSecondary: light ? Color(red: 0.26, green: 0.33, blue: 0.42) : Color.white.opacity(0.72),
+                isLight: light,
+                isFrostedGlass: false
+            )
+        }
+    }
+}
 
 @MainActor
 public final class EquiliserStore: ObservableObject {
@@ -13,12 +151,18 @@ public final class EquiliserStore: ObservableObject {
     @Published public var bannerMessage: String?
     @Published public private(set) var isPlayingReferenceFile: Bool = false
     @Published public private(set) var isSystemLoopbackActive: Bool = false
+    @Published public private(set) var isAppNapActive: Bool = true
     @Published public private(set) var loadedTrackTitle: String?
     @Published public private(set) var availableDevices: [AudioDeviceDescriptor] = []
 
     private var audioEngine: CoreAudioSystemEngine!
     private var displayTimer: Timer?
     private let configFileURL: URL
+    private var silentLoopbackFrameCount: Int = 0
+
+    public var themeTokens: MacThemeTokens {
+        MacThemeTokens.resolve(config)
+    }
 
     public var allPresets: [EqPreset] {
         MacBuiltInPresets.all + config.customPresets
@@ -54,11 +198,16 @@ public final class EquiliserStore: ObservableObject {
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         let folder = appSupport.appendingPathComponent("EquiliserDSP", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.configFileURL = folder.appendingPathComponent("config_v2_2.json")
+        self.configFileURL = folder.appendingPathComponent("config_v2_3.json")
+        let legacyFileURL = folder.appendingPathComponent("config_v2_2.json")
 
         if let data = try? Data(contentsOf: configFileURL),
            let decoded = try? JSONDecoder().decode(PersistedDspConfig.self, from: data) {
             self.config = Self.sanitized(decoded)
+        } else if let legacyData = try? Data(contentsOf: legacyFileURL),
+                  var migrated = try? JSONDecoder().decode(PersistedDspConfig.self, from: legacyData) {
+            migrated.permanentBackgroundMode = true
+            self.config = Self.sanitized(migrated)
         } else {
             let m4Preset = MacBuiltInPresets.findById("m4_air_speakers_master") ?? MacBuiltInPresets.all[0]
             self.config = PersistedDspConfig(
@@ -71,6 +220,12 @@ public final class EquiliserStore: ObservableObject {
                 limiterEnabled: m4Preset.limiterEnabled,
                 stageMode: m4Preset.stageMode
             )
+        }
+
+        if #available(macOS 13.0, *) {
+            if SMAppService.mainApp.status == .enabled {
+                self.config.launchAtLogin = true
+            }
         }
 
         self.audioEngine = CoreAudioSystemEngine { [weak self] newOutput in
@@ -123,22 +278,39 @@ public final class EquiliserStore: ObservableObject {
         }
     }
 
-    /// Safari-like zero-idle-energy scheduler: runs 60fps UI timer ONLY when needed.
+    /// Safari-grade App Nap scheduler: runs 60fps UI timer ONLY while audio is actively playing and releases activity tokens immediately on silence.
     private func reconcileDisplayTimer() {
-        let needTimer = (config.visualizerEnabled || config.edgeLightingEnabled) &&
-            (isPlayingReferenceFile || isSystemLoopbackActive)
+        let audioSourceRunning = isPlayingReferenceFile || isSystemLoopbackActive
+        let needTimer = (config.visualizerEnabled || config.edgeLightingEnabled) && audioSourceRunning
         if needTimer {
+            isAppNapActive = false
+            audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
             guard displayTimer == nil else { return }
             displayTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self = self else { return }
-                    self.visualizerFrame = self.audioEngine.kernel.snapshotVisualizerFrame()
+                    let snap = self.audioEngine.kernel.snapshotVisualizerFrame()
+                    self.visualizerFrame = snap
+                    if !snap.isAudioActive {
+                        self.silentLoopbackFrameCount += 1
+                        if self.silentLoopbackFrameCount > 90 {
+                            self.isAppNapActive = true
+                            self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: false)
+                        }
+                    } else {
+                        self.silentLoopbackFrameCount = 0
+                        self.isAppNapActive = false
+                        self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
+                    }
                 }
             }
         } else {
             displayTimer?.invalidate()
             displayTimer = nil
+            silentLoopbackFrameCount = 0
             visualizerFrame = VisualizerFrame()
+            isAppNapActive = !audioSourceRunning
+            audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: audioSourceRunning)
         }
     }
 
@@ -160,9 +332,68 @@ public final class EquiliserStore: ObservableObject {
 
     public func setKeepAliveInMenuBar(_ enabled: Bool) {
         persistAndSync { $0.permanentBackgroundMode = enabled }
+        if !enabled {
+            NSApp.setActivationPolicy(.regular)
+        }
         bannerMessage = enabled
-            ? "Menu Bar Resident Mode ON (stays active after closing window)"
+            ? "Stats-style Menu Bar Mode ON (closing window hides Dock icon & keeps DSP quiet in Menu Bar)"
             : "Auto-Quit on Window Close ON • Zero background processes"
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        if #available(macOS 13.0, *) {
+            do {
+                if enabled {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+                let registered = SMAppService.mainApp.status == .enabled
+                persistAndSync { $0.launchAtLogin = registered }
+                bannerMessage = registered
+                    ? "Launch at Login enabled via SMAppService.mainApp"
+                    : "Launch at Login disabled"
+            } catch {
+                persistAndSync { $0.launchAtLogin = enabled }
+                bannerMessage = "Launch at Login preference saved (install .app via install_m4_mac.sh to register with macOS Login Items)"
+            }
+        }
+    }
+
+    public func setBackgroundTheme(_ theme: AppBackgroundTheme) {
+        persistAndSync { $0.backgroundTheme = theme }
+    }
+
+    public func setCustomBackgroundPrimary(_ color: Color) {
+        let argb = MacThemeTokens.colorToArgb(color)
+        persistAndSync {
+            $0.backgroundTheme = .CUSTOM_GRADIENT
+            $0.customBackgroundPrimaryArgb = argb
+        }
+    }
+
+    public func setCustomBackgroundSecondary(_ color: Color) {
+        let argb = MacThemeTokens.colorToArgb(color)
+        persistAndSync {
+            $0.backgroundTheme = .CUSTOM_GRADIENT
+            $0.customBackgroundSecondaryArgb = argb
+            $0.customBackgroundSolidOnly = false
+        }
+    }
+
+    public func setCustomBackgroundSolidOnly(_ solidOnly: Bool) {
+        persistAndSync {
+            $0.backgroundTheme = .CUSTOM_GRADIENT
+            $0.customBackgroundSolidOnly = solidOnly
+        }
+    }
+
+    public func setCustomThemeAccent(_ color: Color) {
+        let argb = MacThemeTokens.colorToArgb(color)
+        persistAndSync {
+            $0.backgroundTheme = .CUSTOM_GRADIENT
+            $0.customThemeAccentArgb = argb
+        }
     }
 
     public func selectPreset(_ id: String) {

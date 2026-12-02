@@ -97,13 +97,37 @@ class DspEngineManager(context: Context) {
     private val _engineStatusMessage = MutableStateFlow("DSP Ready")
     val engineStatusMessage: StateFlow<String> = _engineStatusMessage.asStateFlow()
 
+    private val _isAudioPlayingFlow = MutableStateFlow(false)
+    val isAudioPlayingFlow: StateFlow<Boolean> = _isAudioPlayingFlow.asStateFlow()
+
     private var playbackCallbackRegistered = false
 
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
             if (sessionSuspended) return
-            dspScope.launch {
+            updatePlaybackState(configs)
+            // One-shot delayed re-check (no polling loop) in case AudioFlinger updates isMusicActive slightly after player start
+            mainHandler.postDelayed({
+                if (!sessionSuspended) {
+                    updatePlaybackState(null)
+                }
+            }, 140L)
+        }
+    }
+
+    private fun updatePlaybackState(configs: List<AudioPlaybackConfiguration>?) {
+        val activeNow = runCatching { audioManager.isMusicActive }.getOrDefault(false) ||
+            (configs?.isNotEmpty() == true && runCatching { audioManager.isMusicActive }.getOrDefault(false))
+        if (_isAudioPlayingFlow.value != activeNow) {
+            _isAudioPlayingFlow.value = activeNow
+        }
+        dspScope.launch {
+            if (!sessionSuspended) {
                 reconcileSessionsInternal()
+                if (latestConfig.dspEnabled) {
+                    applyParametersToAllBundles(latestConfig)
+                }
+                publishSessionSnapshot()
             }
         }
     }
@@ -113,6 +137,7 @@ class DspEngineManager(context: Context) {
             playbackCallbackRegistered = true
             audioManager.registerAudioPlaybackCallback(playbackCallback, mainHandler)
         }
+        _isAudioPlayingFlow.value = runCatching { audioManager.isMusicActive }.getOrDefault(false)
     }
 
     fun resumeSession(config: PersistedDspConfig) {
@@ -124,6 +149,8 @@ class DspEngineManager(context: Context) {
 
     fun stopAndReleaseAllImmediate() {
         sessionSuspended = true
+        mainHandler.removeCallbacksAndMessages(null)
+        _isAudioPlayingFlow.value = false
         if (playbackCallbackRegistered) {
             playbackCallbackRegistered = false
             runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
@@ -400,9 +427,12 @@ class DspEngineManager(context: Context) {
             .coerceIn(0, 1000)
             .toShort()
 
+        val playbackActive = _isAudioPlayingFlow.value || runCatching { audioManager.isMusicActive }.getOrDefault(false)
+        val shouldProcessNow = config.dspEnabled && (!config.ultraLowBatteryMode || playbackActive)
+
         applySynthesizedToBundle(
             bundle = bundle,
-            enabled = config.dspEnabled,
+            enabled = shouldProcessNow,
             effectivePreampDb = effectivePreamp,
             preGains = preGains,
             mbc = mbc,
@@ -472,8 +502,10 @@ class DspEngineManager(context: Context) {
             }
             .sortedWith(compareByDescending<ActiveSessionInfo> { it.isGlobalMix }.thenBy { it.sessionId })
         _activeSessions.value = list
+        val playbackActive = _isAudioPlayingFlow.value || runCatching { audioManager.isMusicActive }.getOrDefault(false)
         _engineStatusMessage.value = when {
             !latestConfig.dspEnabled -> "DSP Engine Bypassed"
+            latestConfig.ultraLowBatteryMode && !playbackActive -> "Ultra-Low Battery Idle Sleep (0.0% DSP)"
             list.isEmpty() -> "Waiting for Audio Stream"
             list.any { it.isGlobalMix } -> {
                 val extra = list.count { !it.isGlobalMix }

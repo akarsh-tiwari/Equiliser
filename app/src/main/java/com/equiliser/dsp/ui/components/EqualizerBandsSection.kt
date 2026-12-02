@@ -49,14 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.EqStageMode
-import com.equiliser.dsp.ui.theme.AccentCyan
-import com.equiliser.dsp.ui.theme.AccentEmerald
-import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
-import com.equiliser.dsp.ui.theme.AmoledCardSurface
-import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
-import com.equiliser.dsp.ui.theme.TextMuted
-import com.equiliser.dsp.ui.theme.TextPrimary
-import com.equiliser.dsp.ui.theme.TextSecondary
+import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
 import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -75,15 +68,16 @@ fun EqualizerBandsSection(
     onResetFlat: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalEquiliserTokens.current
     val selectedBand = bands.getOrElse(selectedBandIndex) {
         EqBandConfig(0, 31f, 0f, DspConstants.DEFAULT_Q_FACTOR)
     }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = AmoledCardSurface,
+        color = tokens.cardSurface,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, AmoledBorderSubtle)
+        border = BorderStroke(1.dp, tokens.borderSubtle)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -95,14 +89,14 @@ fun EqualizerBandsSection(
                     Icon(
                         imageVector = AppIcons.Tune,
                         contentDescription = null,
-                        tint = AccentCyan,
+                        tint = tokens.accentPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "10-BAND PARAMETRIC + GRAPHIC EQ",
                         style = MaterialTheme.typography.labelMedium,
-                        color = TextPrimary,
+                        color = tokens.textPrimary,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -111,14 +105,14 @@ fun EqualizerBandsSection(
                     Icon(
                         imageVector = AppIcons.Refresh,
                         contentDescription = null,
-                        tint = TextSecondary,
+                        tint = tokens.textSecondary,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Flat 0 dB",
                         style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary
+                        color = tokens.textSecondary
                     )
                 }
             }
@@ -148,9 +142,9 @@ fun EqualizerBandsSection(
             // Selected Band Parametric Fine-Tuner (Gain + Q-Factor)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = AmoledElevatedSurface,
+                color = tokens.elevatedSurface,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, AmoledBorderSubtle)
+                border = BorderStroke(1.dp, tokens.borderSubtle)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
@@ -161,7 +155,7 @@ fun EqualizerBandsSection(
                         Text(
                             text = "BAND ${selectedBandIndex + 1} • ${DspConstants.ISO_FULL_LABELS.getOrElse(selectedBandIndex) { "" }}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = AccentCyan,
+                            color = tokens.accentPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
@@ -172,7 +166,7 @@ fun EqualizerBandsSection(
                                 selectedBand.qFactor
                             ),
                             style = MaterialTheme.typography.labelMedium,
-                            color = AccentEmerald
+                            color = tokens.accentSecondary
                         )
                     }
 
@@ -186,7 +180,7 @@ fun EqualizerBandsSection(
                         Text(
                             text = "GAIN",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
+                            color = tokens.textSecondary,
                             modifier = Modifier.width(38.dp)
                         )
                         SmallStepChip(label = "-0.5") {
@@ -200,9 +194,9 @@ fun EqualizerBandsSection(
                                 .weight(1f)
                                 .padding(horizontal = 6.dp),
                             colors = SliderDefaults.colors(
-                                thumbColor = AccentCyan,
-                                activeTrackColor = AccentCyan,
-                                inactiveTrackColor = AmoledBorderSubtle
+                                thumbColor = tokens.accentPrimary,
+                                activeTrackColor = tokens.accentPrimary,
+                                inactiveTrackColor = tokens.borderSubtle
                             )
                         )
                         SmallStepChip(label = "+0.5") {
@@ -218,7 +212,7 @@ fun EqualizerBandsSection(
                         Text(
                             text = "Q-BW",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
+                            color = tokens.textSecondary,
                             modifier = Modifier.width(38.dp)
                         )
                         SmallStepChip(label = "1.41") {
@@ -232,15 +226,15 @@ fun EqualizerBandsSection(
                                 .weight(1f)
                                 .padding(horizontal = 6.dp),
                             colors = SliderDefaults.colors(
-                                thumbColor = AccentEmerald,
-                                activeTrackColor = AccentEmerald,
-                                inactiveTrackColor = AmoledBorderSubtle
+                                thumbColor = tokens.accentSecondary,
+                                activeTrackColor = tokens.accentSecondary,
+                                inactiveTrackColor = tokens.borderSubtle
                             )
                         )
                         Text(
                             text = if (selectedBand.qFactor < 1.0f) "Wide" else if (selectedBand.qFactor > 2.4f) "Sharp" else "Bell",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted,
+                            color = tokens.textMuted,
                             modifier = Modifier.width(36.dp)
                         )
                     }
@@ -251,7 +245,7 @@ fun EqualizerBandsSection(
                     Text(
                         text = "DSP FILTER STAGE ROUTING",
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
+                        color = tokens.textMuted
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     FlowRow(
@@ -270,16 +264,16 @@ fun EqualizerBandsSection(
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = AccentCyan.copy(alpha = 0.16f),
-                                    selectedLabelColor = AccentCyan,
-                                    containerColor = Color.Black,
-                                    labelColor = TextSecondary
+                                    selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.16f),
+                                    selectedLabelColor = tokens.accentPrimary,
+                                    containerColor = tokens.cardSurface,
+                                    labelColor = tokens.textSecondary
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
                                     enabled = true,
                                     selected = selected,
-                                    borderColor = AmoledBorderSubtle,
-                                    selectedBorderColor = AccentCyan.copy(alpha = 0.7f)
+                                    borderColor = tokens.borderSubtle,
+                                    selectedBorderColor = tokens.accentPrimary.copy(alpha = 0.7f)
                                 )
                             )
                         }
@@ -292,10 +286,11 @@ fun EqualizerBandsSection(
 
 @Composable
 private fun SmallStepChip(label: String, onClick: () -> Unit) {
+    val tokens = LocalEquiliserTokens.current
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black)
+            .background(tokens.cardSurface)
             .clickable(onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
@@ -303,7 +298,7 @@ private fun SmallStepChip(label: String, onClick: () -> Unit) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary
+            color = tokens.textSecondary
         )
     }
 }
@@ -317,22 +312,26 @@ private fun VerticalBandFader(
     onSelect: () -> Unit,
     onGainChange: (Float) -> Unit
 ) {
+    val tokens = LocalEquiliserTokens.current
     val currentOnGainChange by rememberUpdatedState(onGainChange)
     val currentOnSelect by rememberUpdatedState(onSelect)
 
     val accent = if (!dspEnabled) {
-        TextMuted
+        tokens.textMuted
     } else if (band.index < 4) {
-        AccentCyan
+        tokens.accentPrimary
     } else {
-        AccentEmerald
+        tokens.accentSecondary
     }
+    val railBg = if (tokens.isLight) Color(0xFFD6E0EC) else Color(0xFF151E27)
+    val zeroTickColor = if (tokens.isLight) Color(0xFF9FB2C7) else Color(0xFF33465A)
+    val thumbCoreColor = if (tokens.isLight) Color.White else Color.Black
 
     Column(
         modifier = Modifier
             .width(42.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (isSelected) AmoledElevatedSurface else Color.Transparent)
+            .background(if (isSelected) tokens.elevatedSurface else Color.Transparent)
             .clickable { currentOnSelect() }
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -340,7 +339,7 @@ private fun VerticalBandFader(
         Text(
             text = String.format(Locale.US, "%+.1f", band.gainDb),
             style = MaterialTheme.typography.labelSmall,
-            color = if (band.gainDb == 0f) TextMuted else accent,
+            color = if (band.gainDb == 0f) tokens.textMuted else accent,
             fontWeight = FontWeight.SemiBold
         )
 
@@ -402,7 +401,7 @@ private fun VerticalBandFader(
 
                 // Background rail
                 drawRoundRect(
-                    color = Color(0xFF151E27),
+                    color = railBg,
                     topLeft = Offset(centerX - trackW / 2f, pad),
                     size = Size(trackW, usableH),
                     cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
@@ -410,7 +409,7 @@ private fun VerticalBandFader(
 
                 // Zero dB tick
                 drawLine(
-                    color = Color(0xFF33465A),
+                    color = zeroTickColor,
                     start = Offset(centerX - 8.dp.toPx(), centerY),
                     end = Offset(centerX + 8.dp.toPx(), centerY),
                     strokeWidth = 1.2.dp.toPx()
@@ -440,7 +439,7 @@ private fun VerticalBandFader(
 
                 // Thumb cap
                 drawCircle(
-                    color = Color.Black,
+                    color = thumbCoreColor,
                     radius = 7.5.dp.toPx(),
                     center = Offset(centerX, thumbY)
                 )
@@ -457,13 +456,13 @@ private fun VerticalBandFader(
         Text(
             text = shortLabel,
             style = MaterialTheme.typography.labelMedium,
-            color = if (isSelected) TextPrimary else TextSecondary,
+            color = if (isSelected) tokens.textPrimary else tokens.textSecondary,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
         )
         Text(
             text = String.format(Locale.US, "Q%.1f", band.qFactor),
             style = MaterialTheme.typography.labelSmall,
-            color = TextMuted
+            color = tokens.textMuted
         )
     }
 }

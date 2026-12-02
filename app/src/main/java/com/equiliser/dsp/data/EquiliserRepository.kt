@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.equiliser.dsp.model.AppBackgroundTheme
 import com.equiliser.dsp.model.EdgeColorTheme
 import com.equiliser.dsp.model.EdgeTriggerMode
 import com.equiliser.dsp.model.EqPreset
@@ -37,6 +38,7 @@ class EquiliserRepository(private val appContext: Context) {
     private val prettyGson: Gson = GsonBuilder().setPrettyPrinting().create()
 
     private object Keys {
+        val CONFIG_V3_JSON = stringPreferencesKey("persisted_dsp_config_v3")
         val CONFIG_JSON = stringPreferencesKey("persisted_dsp_config_v2")
         val LEGACY_CONFIG_JSON = stringPreferencesKey("persisted_dsp_config_v1")
     }
@@ -56,11 +58,17 @@ class EquiliserRepository(private val appContext: Context) {
             limiterEnabled = harman.limiterEnabled,
             mbcEnabled = true,
             stageMode = harman.stageMode,
-            permanentBackgroundMode = false,
+            permanentBackgroundMode = true,
+            ultraLowBatteryMode = true,
             stealthNotificationMode = true,
+            backgroundTheme = AppBackgroundTheme.AMOLED_PITCH_BLACK,
+            customBackgroundPrimaryArgb = 0xFF0A101DL,
+            customBackgroundSecondaryArgb = 0xFF1A0B2EL,
+            customBackgroundSolidOnly = false,
+            customThemeAccentArgb = 0xFF00E5FFL,
             visualizerEnabled = true,
             visualizerStyle = VisualizerStyle.CLASSIC_BARS,
-            visualizerPalette = VisualizerPalette.CYAN_EMERALD,
+            visualizerPalette = VisualizerPalette.MATCH_THEME,
             visualizerSensitivity = 1.15f,
             visualizerSmoothing = 0.55f,
             edgeLightingEnabled = false,
@@ -70,19 +78,29 @@ class EquiliserRepository(private val appContext: Context) {
             edgeGlowBlurDp = 12.0f,
             edgeOpacity = 0.85f,
             edgeSpeed = 1.0f,
-            edgeColorTheme = EdgeColorTheme.CYBER_CYAN,
+            edgeColorTheme = EdgeColorTheme.ADAPTIVE_THEME,
             edgeCustomColorArgb = 0xFF00E5FFL
         )
     }
 
     val configFlow: StateFlow<PersistedDspConfig> = appContext.equiliserDataStore.data
         .map { prefs ->
-            val raw = prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
+            val v3Raw = prefs[Keys.CONFIG_V3_JSON]
+            val raw = v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
             if (raw.isNullOrBlank()) {
                 defaultInitialConfig()
             } else {
                 runCatching {
-                    sanitizeConfig(gson.fromJson(raw, PersistedDspConfig::class.java))
+                    val parsed = sanitizeConfig(gson.fromJson(raw, PersistedDspConfig::class.java))
+                    if (v3Raw == null) {
+                        // One-time upgrade from v2.x -> v2.3.0 defaults: silent background persistence & idle power guard
+                        parsed.copy(
+                            permanentBackgroundMode = true,
+                            ultraLowBatteryMode = true
+                        )
+                    } else {
+                        parsed
+                    }
                 }.getOrElse { defaultInitialConfig() }
             }
         }
@@ -121,6 +139,9 @@ class EquiliserRepository(private val appContext: Context) {
         val cleanOpacity = if (cfg.edgeOpacity <= 0.05f) 0.85f else cfg.edgeOpacity.coerceIn(0.15f, 1.0f)
         val cleanSpeed = if (cfg.edgeSpeed <= 0.05f) 1.0f else cfg.edgeSpeed.coerceIn(0.3f, 2.5f)
         val cleanCustomColor = if (cfg.edgeCustomColorArgb == 0L) 0xFF00E5FFL else cfg.edgeCustomColorArgb
+        val cleanBgPrimary = if (cfg.customBackgroundPrimaryArgb == 0L) 0xFF0A101DL else cfg.customBackgroundPrimaryArgb
+        val cleanBgSecondary = if (cfg.customBackgroundSecondaryArgb == 0L) 0xFF1A0B2EL else cfg.customBackgroundSecondaryArgb
+        val cleanThemeAccent = if (cfg.customThemeAccentArgb == 0L) 0xFF00E5FFL else cfg.customThemeAccentArgb
 
         return cfg.copy(
             activePresetId = canonicalActiveId,
@@ -128,8 +149,12 @@ class EquiliserRepository(private val appContext: Context) {
             customPresets = cfg.customPresets ?: emptyList(),
             devicePresetMap = mergedDeviceMap,
             stageMode = cfg.stageMode ?: EqStageMode.DUAL_PRE_POST,
+            backgroundTheme = cfg.backgroundTheme ?: AppBackgroundTheme.AMOLED_PITCH_BLACK,
+            customBackgroundPrimaryArgb = cleanBgPrimary,
+            customBackgroundSecondaryArgb = cleanBgSecondary,
+            customThemeAccentArgb = cleanThemeAccent,
             visualizerStyle = cfg.visualizerStyle ?: VisualizerStyle.CLASSIC_BARS,
-            visualizerPalette = cfg.visualizerPalette ?: VisualizerPalette.CYAN_EMERALD,
+            visualizerPalette = cfg.visualizerPalette ?: VisualizerPalette.MATCH_THEME,
             visualizerSensitivity = cleanSens,
             visualizerSmoothing = cleanSmooth,
             edgeTriggerMode = cfg.edgeTriggerMode ?: EdgeTriggerMode.FULL_SPECTRUM,
@@ -137,22 +162,31 @@ class EquiliserRepository(private val appContext: Context) {
             edgeGlowBlurDp = cleanBlur,
             edgeOpacity = cleanOpacity,
             edgeSpeed = cleanSpeed,
-            edgeColorTheme = cfg.edgeColorTheme ?: EdgeColorTheme.CYBER_CYAN,
+            edgeColorTheme = cfg.edgeColorTheme ?: EdgeColorTheme.ADAPTIVE_THEME,
             edgeCustomColorArgb = cleanCustomColor
         )
     }
 
     suspend fun updateConfig(transform: (PersistedDspConfig) -> PersistedDspConfig) {
         appContext.equiliserDataStore.edit { prefs ->
-            val currentRaw = prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
+            val v3Raw = prefs[Keys.CONFIG_V3_JSON]
+            val currentRaw = v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
             val current = if (currentRaw.isNullOrBlank()) {
                 defaultInitialConfig()
             } else {
-                runCatching { sanitizeConfig(gson.fromJson(currentRaw, PersistedDspConfig::class.java)) }
-                    .getOrElse { defaultInitialConfig() }
+                runCatching {
+                    val parsed = sanitizeConfig(gson.fromJson(currentRaw, PersistedDspConfig::class.java))
+                    if (v3Raw == null) {
+                        parsed.copy(permanentBackgroundMode = true, ultraLowBatteryMode = true)
+                    } else {
+                        parsed
+                    }
+                }.getOrElse { defaultInitialConfig() }
             }
             val updated = sanitizeConfig(transform(current))
-            prefs[Keys.CONFIG_JSON] = gson.toJson(updated)
+            val encoded = gson.toJson(updated)
+            prefs[Keys.CONFIG_V3_JSON] = encoded
+            prefs[Keys.CONFIG_JSON] = encoded
         }
     }
 
@@ -352,7 +386,7 @@ class EquiliserRepository(private val appContext: Context) {
     fun exportBackupJson(): String {
         val current = configFlow.value
         val payload = EquiliserBackupPayload(
-            version = 2,
+            version = 3,
             exportedAtEpochMs = System.currentTimeMillis(),
             activePresetId = current.activePresetId,
             autoDeviceSwitch = current.autoDeviceSwitch,

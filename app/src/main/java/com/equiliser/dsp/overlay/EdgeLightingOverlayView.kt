@@ -11,10 +11,12 @@ import android.graphics.SweepGradient
 import android.os.Build
 import android.view.RoundedCorner
 import android.view.View
+import com.equiliser.dsp.model.AppBackgroundTheme
 import com.equiliser.dsp.model.EdgeColorTheme
 import com.equiliser.dsp.model.EdgeTriggerMode
 import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerFrame
+import com.equiliser.dsp.ui.theme.resolveEdgeSweepColorsForTheme
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -58,6 +60,8 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
     private val shaderMatrix = Matrix()
 
     private var cachedTheme: EdgeColorTheme? = null
+    private var cachedBgTheme: AppBackgroundTheme? = null
+    private var cachedThemeAccent: Long = 0L
     private var cachedCustomColor: Long = 0L
     private var cachedWidth: Int = 0
     private var cachedHeight: Int = 0
@@ -101,12 +105,16 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         return 26f * density
     }
 
-    private fun ensureShader(w: Int, h: Int, theme: EdgeColorTheme, customArgb: Long) {
+    private fun ensureShader(w: Int, h: Int, cfg: PersistedDspConfig) {
+        val theme = cfg.edgeColorTheme
+        val customArgb = cfg.edgeCustomColorArgb
         if (w <= 0 || h <= 0) return
         if (sweepShader != null &&
             cachedWidth == w &&
             cachedHeight == h &&
             cachedTheme == theme &&
+            cachedBgTheme == cfg.backgroundTheme &&
+            cachedThemeAccent == cfg.customThemeAccentArgb &&
             cachedCustomColor == customArgb
         ) {
             return
@@ -114,9 +122,12 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         cachedWidth = w
         cachedHeight = h
         cachedTheme = theme
+        cachedBgTheme = cfg.backgroundTheme
+        cachedThemeAccent = cfg.customThemeAccentArgb
         cachedCustomColor = customArgb
 
         val colors = when (theme) {
+            EdgeColorTheme.ADAPTIVE_THEME -> resolveEdgeSweepColorsForTheme(cfg)
             EdgeColorTheme.CYBER_CYAN -> intArrayOf(
                 0xFF00E5FF.toInt(),
                 0xFF00E676.toInt(),
@@ -217,7 +228,7 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         val activeStrokePx = baseThicknessPx * (1.0f + bassDrive * 1.35f)
         val blurPx = cfg.edgeGlowBlurDp.coerceIn(0f, 24f) * density * (0.75f + bassDrive * 0.65f)
 
-        ensureShader(w, h, cfg.edgeColorTheme, cfg.edgeCustomColorArgb)
+        ensureShader(w, h, cfg)
         updateBlurIfNeeded(blurPx)
 
         val shader = sweepShader ?: return

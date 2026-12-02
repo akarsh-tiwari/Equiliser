@@ -65,6 +65,7 @@ enum class VisualizerStyle(val title: String, val shortLabel: String) {
 }
 
 enum class VisualizerPalette(val title: String) {
+    MATCH_THEME("Match Background Theme"),
     CYAN_EMERALD("Cyan / Emerald"),
     NEON_PURPLE_PINK("Neon Purple / Pink"),
     FIRE_GOLD("Fire Gold"),
@@ -78,11 +79,49 @@ enum class EdgeTriggerMode(val title: String, val shortLabel: String) {
 }
 
 enum class EdgeColorTheme(val title: String) {
+    ADAPTIVE_THEME("Match Background Theme"),
     CYBER_CYAN("Cyber Cyan"),
     RGB_SPECTRUM("RGB Spectrum"),
     BASS_RED_GOLD("Bass Red-Gold"),
     AMOLED_WHITE("AMOLED White"),
     CUSTOM("Custom Color")
+}
+
+enum class AppBackgroundTheme(
+    val title: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    AMOLED_PITCH_BLACK(
+        title = "Pure AMOLED Pitch Black",
+        shortLabel = "AMOLED #000",
+        subtitle = "Zero-glow #000000 OLED battery saver"
+    ),
+    FROSTED_TRANSLUCENT_GLASS(
+        title = "Frosted Translucent Glass",
+        shortLabel = "Frosted Glass",
+        subtitle = "macOS-style translucent blur glassmorphism"
+    ),
+    MIDNIGHT_CYBERPUNK_NEON(
+        title = "Midnight Cyberpunk Neon",
+        shortLabel = "Cyberpunk",
+        subtitle = "Deep neon violet-magenta reactive gradient"
+    ),
+    WARM_STUDIO_AMBER(
+        title = "Warm Studio Amber / Vinyl",
+        shortLabel = "Studio Amber",
+        subtitle = "Analog vacuum-tube gold & warm walnut dark"
+    ),
+    MINIMALIST_LIGHT_SILVER(
+        title = "Minimalist Light / Clean Silver",
+        shortLabel = "Clean Silver",
+        subtitle = "Crisp daylight studio silver & macOS blue"
+    ),
+    CUSTOM_GRADIENT(
+        title = "Custom Gradient & Solid",
+        shortLabel = "Custom",
+        subtitle = "User-picked background gradient/solid + accent"
+    )
 }
 
 enum class OutputDeviceProfile(
@@ -187,11 +226,17 @@ data class PersistedDspConfig(
     val limiterEnabled: Boolean = true,
     val mbcEnabled: Boolean = true,
     val stageMode: EqStageMode = EqStageMode.DUAL_PRE_POST,
-    val permanentBackgroundMode: Boolean = false,
+    val permanentBackgroundMode: Boolean = true,
+    val ultraLowBatteryMode: Boolean = true,
     val stealthNotificationMode: Boolean = true,
+    val backgroundTheme: AppBackgroundTheme = AppBackgroundTheme.AMOLED_PITCH_BLACK,
+    val customBackgroundPrimaryArgb: Long = 0xFF0A101DL,
+    val customBackgroundSecondaryArgb: Long = 0xFF1A0B2EL,
+    val customBackgroundSolidOnly: Boolean = false,
+    val customThemeAccentArgb: Long = 0xFF00E5FFL,
     val visualizerEnabled: Boolean = true,
     val visualizerStyle: VisualizerStyle = VisualizerStyle.CLASSIC_BARS,
-    val visualizerPalette: VisualizerPalette = VisualizerPalette.CYAN_EMERALD,
+    val visualizerPalette: VisualizerPalette = VisualizerPalette.MATCH_THEME,
     val visualizerSensitivity: Float = 1.15f,
     val visualizerSmoothing: Float = 0.55f,
     val edgeLightingEnabled: Boolean = false,
@@ -201,7 +246,7 @@ data class PersistedDspConfig(
     val edgeGlowBlurDp: Float = 12.0f,
     val edgeOpacity: Float = 0.85f,
     val edgeSpeed: Float = 1.0f,
-    val edgeColorTheme: EdgeColorTheme = EdgeColorTheme.CYBER_CYAN,
+    val edgeColorTheme: EdgeColorTheme = EdgeColorTheme.ADAPTIVE_THEME,
     val edgeCustomColorArgb: Long = 0xFF00E5FFL,
     val autoDeviceSwitch: Boolean = true,
     val devicePresetMap: Map<String, String> = mapOf(
@@ -227,7 +272,7 @@ data class PersistedDspConfig(
 }
 
 data class EquiliserBackupPayload(
-    val version: Int = 2,
+    val version: Int = 3,
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val activePresetId: String,
     val autoDeviceSwitch: Boolean,

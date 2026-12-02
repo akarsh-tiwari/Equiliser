@@ -5,8 +5,14 @@ public struct MacPaletteColors {
     public let secondary: Color
     public let glow: Color
 
-    public static func resolve(_ palette: VisualizerPalette) -> MacPaletteColors {
+    public static func resolve(_ palette: VisualizerPalette, tokens: MacThemeTokens) -> MacPaletteColors {
         switch palette {
+        case .MATCH_THEME:
+            return MacPaletteColors(
+                primary: tokens.accentPrimary,
+                secondary: tokens.accentSecondary,
+                glow: tokens.accentPrimary
+            )
         case .CYAN_EMERALD:
             return MacPaletteColors(
                 primary: Color(red: 0.0, green: 0.90, blue: 1.0),
@@ -28,7 +34,7 @@ public struct MacPaletteColors {
         case .ADAPTIVE_ACCENT:
             return MacPaletteColors(
                 primary: .accentColor,
-                secondary: Color.cyan,
+                secondary: tokens.accentSecondary,
                 glow: .accentColor
             )
         }
@@ -43,6 +49,7 @@ public struct MacFrequencyResponseGraphView: View {
     public let limiterEnabled: Bool
     public let dspEnabled: Bool
     public let selectedBandIndex: Int
+    public let tokens: MacThemeTokens
     public let onSelectBand: (Int) -> Void
 
     public init(
@@ -53,6 +60,7 @@ public struct MacFrequencyResponseGraphView: View {
         limiterEnabled: Bool,
         dspEnabled: Bool,
         selectedBandIndex: Int,
+        tokens: MacThemeTokens,
         onSelectBand: @escaping (Int) -> Void
     ) {
         self.bands = bands
@@ -62,6 +70,7 @@ public struct MacFrequencyResponseGraphView: View {
         self.limiterEnabled = limiterEnabled
         self.dspEnabled = dspEnabled
         self.selectedBandIndex = selectedBandIndex
+        self.tokens = tokens
         self.onSelectBand = onSelectBand
     }
 
@@ -76,12 +85,12 @@ public struct MacFrequencyResponseGraphView: View {
             HStack {
                 Label("64-BIT vDSP FREQUENCY RESPONSE", systemImage: "waveform.path.ecg")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tokens.textSecondary)
                 Spacer()
                 HStack(spacing: 8) {
                     Text(String(format: "Preamp %+.1f dB", effectivePreampDb))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(tokens.accentPrimary)
                     Text(limiterEnabled ? "-0.1 dBFS SAFE" : (netPeakDb > 0.15 ? "CLIP RISK" : "HEADROOM OK"))
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .padding(.horizontal, 8)
@@ -89,11 +98,11 @@ public struct MacFrequencyResponseGraphView: View {
                         .background(
                             Capsule().fill(
                                 (limiterEnabled || netPeakDb <= 0.15)
-                                    ? Color.green.opacity(0.18)
+                                    ? tokens.accentSecondary.opacity(0.18)
                                     : Color.orange.opacity(0.22)
                             )
                         )
-                        .foregroundStyle((limiterEnabled || netPeakDb <= 0.15) ? Color.green : Color.orange)
+                        .foregroundStyle((limiterEnabled || netPeakDb <= 0.15) ? tokens.accentSecondary : Color.orange)
                 }
             }
 
@@ -109,9 +118,12 @@ public struct MacFrequencyResponseGraphView: View {
                     var line = Path()
                     line.move(to: CGPoint(x: 0, y: y))
                     line.addLine(to: CGPoint(x: w, y: y))
+                    let lineColor = tokens.isLight
+                        ? Color.black.opacity(db == 0 ? 0.22 : 0.08)
+                        : Color.white.opacity(db == 0 ? 0.18 : 0.07)
                     ctx.stroke(
                         line,
-                        with: .color(Color.white.opacity(db == 0 ? 0.18 : 0.07)),
+                        with: .color(lineColor),
                         lineWidth: db == 0 ? 1.1 : 0.7
                     )
                 }
@@ -137,13 +149,13 @@ public struct MacFrequencyResponseGraphView: View {
                 fillPath.closeSubpath()
 
                 let accentGrad = Gradient(colors: [
-                    Color(red: 0.0, green: 0.88, blue: 1.0),
-                    Color(red: 0.0, green: 0.92, blue: 0.58)
+                    tokens.accentPrimary,
+                    tokens.accentSecondary
                 ])
                 ctx.fill(
                     fillPath,
                     with: .linearGradient(
-                        Gradient(colors: [Color.cyan.opacity(0.24), Color.mint.opacity(0.03)]),
+                        Gradient(colors: [tokens.accentPrimary.opacity(0.24), tokens.accentSecondary.opacity(0.04)]),
                         startPoint: CGPoint(x: 0, y: 0),
                         endPoint: CGPoint(x: 0, y: h)
                     )
@@ -165,7 +177,10 @@ public struct MacFrequencyResponseGraphView: View {
                     let isSel = band.index == selectedBandIndex
                     let r: CGFloat = isSel ? 5.5 : 3.6
                     let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-                    ctx.fill(Path(ellipseIn: rect), with: .color(isSel ? .white : .cyan))
+                    ctx.fill(
+                        Path(ellipseIn: rect),
+                        with: .color(isSel ? tokens.textPrimary : tokens.accentPrimary)
+                    )
                 }
             }
             .frame(height: 132)
@@ -174,10 +189,10 @@ public struct MacFrequencyResponseGraphView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.white.opacity(0.04))
+                .fill(tokens.cardSurface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                        .strokeBorder(tokens.borderSubtle, lineWidth: 1)
                 )
         )
     }
@@ -187,15 +202,17 @@ public struct MacLiveVisualizerView: View {
     public let frame: VisualizerFrame
     public let style: VisualizerStyle
     public let palette: VisualizerPalette
+    public let tokens: MacThemeTokens
 
-    public init(frame: VisualizerFrame, style: VisualizerStyle, palette: VisualizerPalette) {
+    public init(frame: VisualizerFrame, style: VisualizerStyle, palette: VisualizerPalette, tokens: MacThemeTokens) {
         self.frame = frame
         self.style = style
         self.palette = palette
+        self.tokens = tokens
     }
 
     public var body: some View {
-        let colors = MacPaletteColors.resolve(palette)
+        let colors = MacPaletteColors.resolve(palette, tokens: tokens)
 
         Canvas { ctx, size in
             let w = size.width
@@ -378,8 +395,11 @@ public struct MacEdgeGlowBorderView: View {
             }
         }()
 
+        let tokens = MacThemeTokens.resolve(config)
         let colors: [Color] = {
             switch config.edgeColorTheme {
+            case .ADAPTIVE_THEME:
+                return [tokens.accentPrimary, tokens.accentSecondary, tokens.accentPrimary]
             case .CYBER_CYAN:
                 return [.cyan, .mint, .teal, .cyan]
             case .RGB_SPECTRUM:

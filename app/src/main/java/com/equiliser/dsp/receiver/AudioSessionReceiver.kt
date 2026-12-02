@@ -37,6 +37,7 @@ class AudioSessionReceiver : BroadcastReceiver() {
                             this.action = EquiliserDspService.ACTION_SESSION_OPENED
                             putExtra(EquiliserDspService.EXTRA_SESSION_ID, sessionId)
                             putExtra(EquiliserDspService.EXTRA_PACKAGE_NAME, pkg)
+                            putExtra(EquiliserDspService.EXTRA_FROM_BACKGROUND_START, true)
                         }
                         runCatching { ContextCompat.startForegroundService(context, svcIntent) }
                     }
@@ -53,7 +54,11 @@ class AudioSessionReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED -> {
                 if (cfg.permanentBackgroundMode && cfg.dspEnabled) {
                     app.ensureSessionActive()
-                    EquiliserDspService.ensureRunning(context, permanentBackground = true)
+                    EquiliserDspService.ensureRunning(
+                        context = context,
+                        permanentBackground = true,
+                        fromBackgroundReceiver = true
+                    )
                 }
             }
         }

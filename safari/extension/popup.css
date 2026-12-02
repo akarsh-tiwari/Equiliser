@@ -99,6 +99,28 @@ body {
   gap: 6px;
 }
 
+.theme-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.custom-pickers {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.custom-pickers input[type="color"] {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--card-border);
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
 select {
   flex: 1;
   background: rgba(255, 255, 255, 0.07);

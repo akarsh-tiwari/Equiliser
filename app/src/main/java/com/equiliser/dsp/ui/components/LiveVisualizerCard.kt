@@ -57,15 +57,10 @@ import com.equiliser.dsp.model.VisualizerPalette
 import com.equiliser.dsp.model.VisualizerStyle
 import com.equiliser.dsp.ui.theme.AccentAmber
 import com.equiliser.dsp.ui.theme.AccentCoralRed
-import com.equiliser.dsp.ui.theme.AccentCyan
 import com.equiliser.dsp.ui.theme.AccentEmerald
-import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
-import com.equiliser.dsp.ui.theme.AmoledCardSurface
-import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
 import com.equiliser.dsp.ui.theme.AppIcons
-import com.equiliser.dsp.ui.theme.TextMuted
-import com.equiliser.dsp.ui.theme.TextPrimary
-import com.equiliser.dsp.ui.theme.TextSecondary
+import com.equiliser.dsp.ui.theme.EquiliserThemeTokens
+import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.PI
@@ -79,8 +74,21 @@ private data class PaletteColors(
     val tertiary: Color
 )
 
-private fun resolvePalette(palette: VisualizerPalette, bassEnergy: Float): PaletteColors {
+private fun resolvePalette(
+    palette: VisualizerPalette,
+    bassEnergy: Float,
+    tokens: EquiliserThemeTokens
+): PaletteColors {
     return when (palette) {
+        VisualizerPalette.MATCH_THEME -> PaletteColors(
+            primary = tokens.accentPrimary,
+            secondary = tokens.accentSecondary,
+            tertiary = Color(
+                red = ((tokens.accentPrimary.red + 1f) * 0.5f).coerceIn(0f, 1f),
+                green = ((tokens.accentPrimary.green + 1f) * 0.5f).coerceIn(0f, 1f),
+                blue = ((tokens.accentPrimary.blue + 1f) * 0.5f).coerceIn(0f, 1f)
+            )
+        )
         VisualizerPalette.CYAN_EMERALD -> PaletteColors(
             primary = Color(0xFF00E5FF),
             secondary = Color(0xFF00E676),
@@ -100,7 +108,7 @@ private fun resolvePalette(palette: VisualizerPalette, bassEnergy: Float): Palet
             if (bassEnergy > 0.52f) {
                 PaletteColors(Color(0xFFFF4081), Color(0xFF00E5FF), Color(0xFFFFD600))
             } else {
-                PaletteColors(Color(0xFF00E676), Color(0xFF536DFE), Color(0xFF00E5FF))
+                PaletteColors(tokens.accentSecondary, Color(0xFF536DFE), tokens.accentPrimary)
             }
         }
     }
@@ -124,13 +132,14 @@ fun LiveVisualizerCard(
     onRequestAudioPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalEquiliserTokens.current
     var showSettings by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = AmoledCardSurface,
+        color = tokens.cardSurface,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, AmoledBorderSubtle)
+        border = BorderStroke(1.dp, tokens.borderSubtle)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -142,7 +151,7 @@ fun LiveVisualizerCard(
                     Icon(
                         imageVector = AppIcons.Equalizer,
                         contentDescription = null,
-                        tint = AccentCyan,
+                        tint = tokens.accentPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -150,13 +159,13 @@ fun LiveVisualizerCard(
                         Text(
                             text = "LIVE MULTI-MODE VISUALIZER",
                             style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary,
+                            color = tokens.textPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = style.title,
                             style = MaterialTheme.typography.labelSmall,
-                            color = AccentEmerald
+                            color = tokens.accentSecondary
                         )
                     }
                 }
@@ -194,14 +203,14 @@ fun LiveVisualizerCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (showSettings) AccentCyan.copy(alpha = 0.18f) else AmoledElevatedSurface)
+                            .background(if (showSettings) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.elevatedSurface)
                             .clickable { showSettings = !showSettings }
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = if (showSettings) "Hide Tune" else "Tune",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (showSettings) AccentCyan else TextSecondary
+                            color = if (showSettings) tokens.accentPrimary else tokens.textSecondary
                         )
                     }
 
@@ -209,11 +218,11 @@ fun LiveVisualizerCard(
                         checked = enabled,
                         onCheckedChange = onToggleEnabled,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = AccentCyan,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = AmoledElevatedSurface,
-                            uncheckedBorderColor = AmoledBorderSubtle
+                            checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
+                            checkedTrackColor = tokens.accentPrimary,
+                            uncheckedThumbColor = tokens.textSecondary,
+                            uncheckedTrackColor = tokens.elevatedSurface,
+                            uncheckedBorderColor = tokens.borderSubtle
                         )
                     )
                 }
@@ -250,16 +259,16 @@ fun LiveVisualizerCard(
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = AccentCyan.copy(alpha = 0.18f),
-                                selectedLabelColor = AccentCyan,
-                                containerColor = Color.Black,
-                                labelColor = TextSecondary
+                                selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.18f),
+                                selectedLabelColor = tokens.accentPrimary,
+                                containerColor = tokens.cardSurface,
+                                labelColor = tokens.textSecondary
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = selected,
-                                borderColor = AmoledBorderSubtle,
-                                selectedBorderColor = AccentCyan.copy(alpha = 0.7f)
+                                borderColor = tokens.borderSubtle,
+                                selectedBorderColor = tokens.accentPrimary.copy(alpha = 0.7f)
                             )
                         )
                     }
@@ -269,20 +278,20 @@ fun LiveVisualizerCard(
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        color = AmoledElevatedSurface,
+                        color = tokens.elevatedSurface,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, AmoledBorderSubtle)
+                        border = BorderStroke(1.dp, tokens.borderSubtle)
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Sensitivity", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                Text("Sensitivity", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                 Text(
                                     String.format(Locale.US, "%.2fx", sensitivity),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = AccentCyan
+                                    color = tokens.accentPrimary
                                 )
                             }
                             Slider(
@@ -290,9 +299,9 @@ fun LiveVisualizerCard(
                                 onValueChange = onSensitivityChange,
                                 valueRange = 0.4f..2.5f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = AccentCyan,
-                                    activeTrackColor = AccentCyan,
-                                    inactiveTrackColor = AmoledBorderSubtle
+                                    thumbColor = tokens.accentPrimary,
+                                    activeTrackColor = tokens.accentPrimary,
+                                    inactiveTrackColor = tokens.borderSubtle
                                 )
                             )
 
@@ -300,11 +309,11 @@ fun LiveVisualizerCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Response Speed (120Hz)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                Text("Response Speed (120Hz)", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                 Text(
                                     String.format(Locale.US, "%d%%", (smoothing * 100f).toInt()),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = AccentEmerald
+                                    color = tokens.accentSecondary
                                 )
                             }
                             Slider(
@@ -312,16 +321,16 @@ fun LiveVisualizerCard(
                                 onValueChange = onSmoothingChange,
                                 valueRange = 0.15f..0.85f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = AccentEmerald,
-                                    activeTrackColor = AccentEmerald,
-                                    inactiveTrackColor = AmoledBorderSubtle
+                                    thumbColor = tokens.accentSecondary,
+                                    activeTrackColor = tokens.accentSecondary,
+                                    inactiveTrackColor = tokens.borderSubtle
                                 )
                             )
 
                             Text(
                                 text = "COLOR PALETTE",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
+                                color = tokens.textMuted
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             FlowRow(
@@ -335,10 +344,16 @@ fun LiveVisualizerCard(
                                         onClick = { onSelectPalette(pal) },
                                         label = { Text(pal.title, style = MaterialTheme.typography.labelSmall) },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = AccentEmerald.copy(alpha = 0.18f),
-                                            selectedLabelColor = AccentEmerald,
-                                            containerColor = Color.Black,
-                                            labelColor = TextSecondary
+                                            selectedContainerColor = tokens.accentSecondary.copy(alpha = 0.18f),
+                                            selectedLabelColor = tokens.accentSecondary,
+                                            containerColor = tokens.cardSurface,
+                                            labelColor = tokens.textSecondary
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = sel,
+                                            borderColor = tokens.borderSubtle,
+                                            selectedBorderColor = tokens.accentSecondary.copy(alpha = 0.7f)
                                         )
                                     )
                                 }
@@ -358,6 +373,8 @@ private fun VisualizerCanvasViewport(
     palette: VisualizerPalette
 ) {
     val frame by frameFlow.collectAsStateWithLifecycle()
+    val tokens = LocalEquiliserTokens.current
+    val colors = resolvePalette(palette, frame.subBassLevel, tokens)
     val pathA = remember { Path() }
     val pathB = remember { Path() }
 
@@ -366,10 +383,9 @@ private fun VisualizerCanvasViewport(
             .fillMaxWidth()
             .height(148.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.Black)
+            .background(tokens.canvasSurface)
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp)) {
-            val colors = resolvePalette(palette, frame.subBassLevel)
             when (style) {
                 VisualizerStyle.CLASSIC_BARS -> drawClassicSpectrumBars(frame, colors)
                 VisualizerStyle.CIRCULAR_HALO -> drawCircularRadialHalo(frame, colors)
@@ -393,12 +409,12 @@ private fun VisualizerCanvasViewport(
         ) {
             Text(
                 text = when {
-                    !frame.isAudioActive -> "IDLE • PLAY AUDIO"
+                    !frame.isAudioActive -> "IDLE • ZERO BATTERY"
                     frame.isUsingFallbackSynthesis -> "REACTIVE PULSE"
                     else -> "LIVE FFT 60FPS"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (frame.isAudioActive) AccentEmerald else TextMuted
+                color = if (frame.isAudioActive) tokens.accentSecondary else tokens.textMuted
             )
         }
     }

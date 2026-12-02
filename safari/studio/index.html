@@ -150,7 +150,10 @@
           </div>
           <p id="presetSub" style="font-size:12px;color:var(--muted);margin-top:3px;"></p>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <select id="themeSelect" class="btn" aria-label="Background Theme"></select>
+          <input id="customBgColor" type="color" value="#0a101d" title="Custom Background" style="display:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:transparent;" />
+          <input id="customAccentColor" type="color" value="#00e5ff" title="Custom Accent" style="display:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:transparent;" />
           <label class="btn primary">
             Drop / Open FLAC, ALAC, WAV, MP3
             <input id="audioFileInput" type="file" accept="audio/*,video/*" hidden />
@@ -207,10 +210,12 @@
   <script type="module">
     import {
       BUILT_IN_PRESETS,
+      BACKGROUND_THEMES,
       ISO_FREQUENCIES,
       ISO_SHORT_LABELS,
       defaultConfig,
       sanitizeConfig,
+      resolveThemePalette,
       compositeResponseCurve,
       effectivePreampDb,
       parseAutoEqText,
@@ -313,7 +318,38 @@
       return [...BUILT_IN_PRESETS, ...(cfg.customPresets || [])];
     }
 
+    function applyStudioTheme() {
+      const pal = resolveThemePalette(cfg);
+      const root = document.documentElement;
+      root.style.setProperty("--cyan", pal.accent);
+      root.style.setProperty("--mint", pal.accent2);
+      root.style.setProperty("--glass", pal.bgGlass);
+      root.style.setProperty("--border", pal.border);
+      root.style.setProperty("--text", pal.textMain);
+      root.style.setProperty("--muted", pal.textDim);
+      root.style.colorScheme = pal.isLight ? "light" : "dark";
+      document.body.style.background = `linear-gradient(180deg, ${pal.bgTop}, ${pal.bgBottom})`;
+      const customBgEl = document.getElementById("customBgColor");
+      const customAccEl = document.getElementById("customAccentColor");
+      const showCustom = cfg.backgroundTheme === "CUSTOM_GRADIENT";
+      customBgEl.style.display = showCustom ? "inline-block" : "none";
+      customAccEl.style.display = showCustom ? "inline-block" : "none";
+      return pal;
+    }
+
     function renderControls() {
+      applyStudioTheme();
+      const themeSel = document.getElementById("themeSelect");
+      if (themeSel.options.length === 0) {
+        for (const t of BACKGROUND_THEMES) {
+          const opt = document.createElement("option");
+          opt.value = t.key;
+          opt.textContent = t.title;
+          themeSel.appendChild(opt);
+        }
+      }
+      themeSel.value = cfg.backgroundTheme;
+
       const listEl = document.getElementById("presetList");
       listEl.innerHTML = "";
       for (const p of allPresets()) {
@@ -394,11 +430,12 @@
         }
       }
 
+      const pal = resolveThemePalette(cfg);
       if (cfg.edgeLightingEnabled && !player.paused) {
         edgeEl.style.opacity = "1";
         const blur = Math.round(18 + bassEnergy * 34);
         const spread = Math.round(8 + bassEnergy * 18);
-        edgeEl.style.boxShadow = `inset 0 0 ${blur}px ${spread}px rgba(0, 229, 255, ${(0.25 + bassEnergy * 0.55).toFixed(2)})`;
+        edgeEl.style.boxShadow = `inset 0 0 ${blur}px ${spread}px ${pal.accent}`;
       } else {
         edgeEl.style.opacity = "0";
       }
@@ -416,7 +453,7 @@
         if (i === 0) ctx2d.moveTo(x, y); else ctx2d.lineTo(x, y);
       });
       const grad = ctx2d.createLinearGradient(0, 0, w, 0);
-      grad.addColorStop(0, "#00e5ff"); grad.addColorStop(1, "#00e699");
+      grad.addColorStop(0, pal.accent); grad.addColorStop(1, pal.accent2);
       ctx2d.strokeStyle = grad;
       ctx2d.lineWidth = 3;
       ctx2d.stroke();
@@ -495,6 +532,20 @@
       a.click();
     };
 
+    document.getElementById("themeSelect").onchange = (e) => {
+      cfg.backgroundTheme = e.target.value;
+      renderControls(); drawFrame();
+    };
+    document.getElementById("customBgColor").oninput = (e) => {
+      cfg.backgroundTheme = "CUSTOM_GRADIENT";
+      cfg.customBackgroundPrimaryArgb = (0xff000000 | parseInt(e.target.value.slice(1), 16)) >>> 0;
+      renderControls(); drawFrame();
+    };
+    document.getElementById("customAccentColor").oninput = (e) => {
+      cfg.backgroundTheme = "CUSTOM_GRADIENT";
+      cfg.customThemeAccentArgb = (0xff000000 | parseInt(e.target.value.slice(1), 16)) >>> 0;
+      renderControls(); drawFrame();
+    };
     renderControls();
     drawFrame();
   </script>

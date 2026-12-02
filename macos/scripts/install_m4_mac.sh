@@ -21,7 +21,7 @@ if ! command -v swift >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
-echo "==> Building Equiliser DSP v2.2.0 for macOS (${ARCH} Apple Silicon Release)..."
+echo "==> Building Equiliser DSP v2.3.0 for macOS (${ARCH} Apple Silicon Release)..."
 cd "${MACOS_DIR}"
 
 if [[ "${ARCH}" == "arm64" ]]; then
