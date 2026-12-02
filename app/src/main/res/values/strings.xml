@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Equiliser DSP</string>
+    <string name="notif_channel_name">Audio DSP Controls</string>
+    <string name="notif_channel_desc">Shows active preset, output device, and quick DSP controls</string>
+    <string name="notif_stealth_channel_name">Stealth DSP Engine</string>
+    <string name="notif_stealth_channel_desc">Silent invisible background anchor keeping 64-bit DSP alive</string>
+</resources>

@@ -1,0 +1,438 @@
+package com.equiliser.dsp.ui.components
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.equiliser.dsp.model.EdgeColorTheme
+import com.equiliser.dsp.model.EdgeTriggerMode
+import com.equiliser.dsp.ui.theme.AccentAmber
+import com.equiliser.dsp.ui.theme.AccentCyan
+import com.equiliser.dsp.ui.theme.AccentEmerald
+import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
+import com.equiliser.dsp.ui.theme.AmoledCardSurface
+import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
+import com.equiliser.dsp.ui.theme.AppIcons
+import com.equiliser.dsp.ui.theme.TextMuted
+import com.equiliser.dsp.ui.theme.TextPrimary
+import com.equiliser.dsp.ui.theme.TextSecondary
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val CUSTOM_NEON_SWATCHES = listOf(
+    0xFF00E5FFL, // Cyber Cyan
+    0xFF00E676L, // Matrix Emerald
+    0xFFD500F9L, // Electric Violet
+    0xFFFF4081L, // Neon Rose
+    0xFFFF1744L, // Sub-Bass Crimson
+    0xFFFF9100L, // Amber Solar
+    0xFFFFEA00L, // Volt Gold
+    0xFF536DFEL  // Ultramarine
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun EdgeLightingCard(
+    enabled: Boolean,
+    canDrawOverlays: Boolean,
+    triggerMode: EdgeTriggerMode,
+    thicknessDp: Float,
+    glowBlurDp: Float,
+    opacity: Float,
+    speed: Float,
+    colorTheme: EdgeColorTheme,
+    customColorArgb: Long,
+    onToggleEnabled: (Boolean) -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onTriggerModeChange: (EdgeTriggerMode) -> Unit,
+    onThicknessChange: (Float) -> Unit,
+    onGlowBlurChange: (Float) -> Unit,
+    onOpacityChange: (Float) -> Unit,
+    onSpeedChange: (Float) -> Unit,
+    onColorThemeChange: (EdgeColorTheme) -> Unit,
+    onCustomColorChange: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    val initialHue = remember(customColorArgb) {
+        val hsv = FloatArray(3)
+        AndroidColor.colorToHSV(customColorArgb.toInt(), hsv)
+        hsv[0]
+    }
+    var hueSlider by remember(initialHue) { mutableFloatStateOf(initialHue) }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = AmoledCardSurface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (enabled && canDrawOverlays) AccentCyan.copy(alpha = 0.55f) else AmoledBorderSubtle
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { expanded = !expanded },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = AppIcons.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (enabled) AccentCyan else TextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "REACTIVE EDGE GLOW (SYSTEM-WIDE)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (enabled) {
+                                "${triggerMode.shortLabel} • ${colorTheme.title} • Auto-hides on pause"
+                            } else {
+                                "Sleek pOLED bass & vocal border light over Spotify, YouTube & Home"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (enabled) AccentEmerald else TextMuted
+                        )
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (expanded) AccentCyan.copy(alpha = 0.18f) else AmoledElevatedSurface)
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (expanded) "Hide" else "Customize",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (expanded) AccentCyan else TextSecondary
+                        )
+                    }
+
+                    Switch(
+                        checked = enabled && canDrawOverlays,
+                        onCheckedChange = onToggleEnabled,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = AccentEmerald,
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = AmoledElevatedSurface,
+                            uncheckedBorderColor = AmoledBorderSubtle
+                        )
+                    )
+                }
+            }
+
+            if (enabled && !canDrawOverlays) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color(0xFF161104),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Grant 'Display over other apps' so Edge Glow renders across all apps.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentAmber,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        Button(
+                            onClick = onRequestOverlayPermission,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentAmber,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Allow", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            if (expanded || enabled) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = AmoledElevatedSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, AmoledBorderSubtle)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "FREQUENCY TRIGGER MODE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            EdgeTriggerMode.entries.forEach { mode ->
+                                val sel = mode == triggerMode
+                                FilterChip(
+                                    selected = sel,
+                                    onClick = { onTriggerModeChange(mode) },
+                                    label = { Text(mode.shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentCyan.copy(alpha = 0.18f),
+                                        selectedLabelColor = AccentCyan,
+                                        containerColor = Color.Black,
+                                        labelColor = TextSecondary
+                                    )
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Line Thickness (1.5dp .. 6.0dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Border Thickness", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                String.format(Locale.US, "%.1f dp", thicknessDp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentCyan
+                            )
+                        }
+                        Slider(
+                            value = thicknessDp,
+                            onValueChange = { onThicknessChange(((it * 10f).roundToInt()) / 10f) },
+                            valueRange = 1.5f..6.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentCyan,
+                                activeTrackColor = AccentCyan,
+                                inactiveTrackColor = AmoledBorderSubtle
+                            )
+                        )
+
+                        // Glow Blur Radius (0dp .. 24dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Neon Glow Blur Radius", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                String.format(Locale.US, "%.0f dp", glowBlurDp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentEmerald
+                            )
+                        }
+                        Slider(
+                            value = glowBlurDp,
+                            onValueChange = onGlowBlurChange,
+                            valueRange = 0f..24f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentEmerald,
+                                activeTrackColor = AccentEmerald,
+                                inactiveTrackColor = AmoledBorderSubtle
+                            )
+                        )
+
+                        // Opacity / Brightness (15% .. 100%)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Brightness / Opacity", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                "${(opacity * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentCyan
+                            )
+                        }
+                        Slider(
+                            value = opacity,
+                            onValueChange = onOpacityChange,
+                            valueRange = 0.15f..1.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentCyan,
+                                activeTrackColor = AccentCyan,
+                                inactiveTrackColor = AmoledBorderSubtle
+                            )
+                        )
+
+                        // Animation Speed (0.3x .. 2.5x)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Shimmer & Flow Speed", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                String.format(Locale.US, "%.1fx", speed),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentEmerald
+                            )
+                        }
+                        Slider(
+                            value = speed,
+                            onValueChange = onSpeedChange,
+                            valueRange = 0.3f..2.5f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentEmerald,
+                                activeTrackColor = AccentEmerald,
+                                inactiveTrackColor = AmoledBorderSubtle
+                            )
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "EDGE COLOR THEME",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            EdgeColorTheme.entries.forEach { theme ->
+                                val sel = theme == colorTheme
+                                FilterChip(
+                                    selected = sel,
+                                    onClick = { onColorThemeChange(theme) },
+                                    label = { Text(theme.title, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentEmerald.copy(alpha = 0.18f),
+                                        selectedLabelColor = AccentEmerald,
+                                        containerColor = Color.Black,
+                                        labelColor = TextSecondary
+                                    )
+                                )
+                            }
+                        }
+
+                        if (colorTheme == EdgeColorTheme.CUSTOM) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "CUSTOM NEON COLOR PICKER",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CUSTOM_NEON_SWATCHES.forEach { swatchArgb ->
+                                    val isChosen = (swatchArgb and 0xFFFFFFL) == (customColorArgb and 0xFFFFFFL)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(swatchArgb.toInt() or -0x1000000))
+                                            .border(
+                                                width = if (isChosen) 2.5.dp else 1.dp,
+                                                color = if (isChosen) Color.White else AmoledBorderSubtle,
+                                                shape = CircleShape
+                                            )
+                                            .clickable { onCustomColorChange(swatchArgb) }
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(customColorArgb.toInt() or -0x1000000))
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Slider(
+                                    value = hueSlider,
+                                    onValueChange = { newHue ->
+                                        hueSlider = newHue
+                                        val argb = AndroidColor.HSVToColor(floatArrayOf(newHue, 1f, 1f)).toLong() and 0xFFFFFFFFL
+                                        onCustomColorChange(argb)
+                                    },
+                                    valueRange = 0f..360f,
+                                    modifier = Modifier.weight(1f),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color(customColorArgb.toInt() or -0x1000000),
+                                        activeTrackColor = Color(customColorArgb.toInt() or -0x1000000),
+                                        inactiveTrackColor = AmoledBorderSubtle
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

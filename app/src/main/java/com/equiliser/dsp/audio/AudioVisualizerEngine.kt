@@ -1,0 +1,429 @@
+package com.equiliser.dsp.audio
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.audiofx.Visualizer
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.equiliser.dsp.model.DspConstants
+import com.equiliser.dsp.model.PersistedDspConfig
+import com.equiliser.dsp.model.VisualizerFrame
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Real-time 60fps Audio Spectrum (FFT) & Waveform capture engine built on `android.media.audiofx.Visualizer`.
+ *
+ * - Attaches to Global Session 0 or active player session when `RECORD_AUDIO` is granted AND
+ *   either the in-app visualizer is visible (`uiVisible`) or the system-wide Reactive Edge Glow
+ *   overlay is enabled (`edgeLightingEnabled`).
+ * - Automatically sleeps at 0% CPU when neither consumer is active or when audio is silent in background.
+ * - Provides seamless, EQ-curved reactive fallback animation when `AudioManager.isMusicActive` is true
+ *   but raw PCM capture is restricted by DRM/offload or `RECORD_AUDIO` has not been granted yet.
+ */
+class AudioVisualizerEngine(
+    context: Context,
+    private val dspEngine: DspEngineManager
+) {
+    companion object {
+        private const val TAG = "AudioVisualizerEngine"
+        private const val BIN_COUNT = DspConstants.VISUALIZER_BIN_COUNT
+        private const val WAVE_COUNT = DspConstants.VISUALIZER_WAVE_POINTS
+    }
+
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val _frameFlow = MutableStateFlow(VisualizerFrame())
+    val frameFlow: StateFlow<VisualizerFrame> = _frameFlow.asStateFlow()
+
+    @Volatile
+    private var latestConfig: PersistedDspConfig = PersistedDspConfig()
+
+    @Volatile
+    private var uiVisible: Boolean = false
+
+    private var visualizer: Visualizer? = null
+    private var attachedSessionId: Int = -999
+    private var samplingRateHz: Int = 48000
+
+    private val rawFftBins = FloatArray(BIN_COUNT)
+    private val rawWave = FloatArray(WAVE_COUNT)
+    @Volatile
+    private var lastRealSignalTimeMs: Long = 0L
+
+    private val smoothBins = FloatArray(BIN_COUNT)
+    private val peakHoldBins = FloatArray(BIN_COUNT)
+    private val smoothWave = FloatArray(WAVE_COUNT)
+    private var smoothSubBass = 0f
+    private var smoothVocalMid = 0f
+    private var smoothHighShimmer = 0f
+    private var smoothRms = 0f
+    private var phaseAccumulator = 0f
+
+    private var loopJob: Job? = null
+    private val binEdgeFrequencies: FloatArray = computeLogBinEdges(BIN_COUNT, 24f, 17500f)
+
+    fun setUiVisible(visible: Boolean) {
+        uiVisible = visible
+        reconcileState()
+    }
+
+    fun onConfigChanged(config: PersistedDspConfig) {
+        latestConfig = config
+        reconcileState()
+    }
+
+    fun refreshCaptureSession() {
+        reconcileState()
+    }
+
+    fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @Synchronized
+    private fun reconcileState() {
+        val cfg = latestConfig
+        val needVisualizer = (uiVisible && cfg.visualizerEnabled) || cfg.edgeLightingEnabled
+        if (!needVisualizer) {
+            stopLoopAndRelease()
+            return
+        }
+
+        if (hasRecordAudioPermission()) {
+            val targetSession = dspEngine.preferredVisualizerSessionId()
+            if (visualizer == null || attachedSessionId != targetSession) {
+                attachHardwareVisualizer(targetSession)
+            }
+        } else {
+            releaseHardwareVisualizer()
+        }
+
+        if (loopJob?.isActive != true) {
+            startRenderLoop()
+        }
+    }
+
+    @Synchronized
+    private fun attachHardwareVisualizer(sessionId: Int) {
+        releaseHardwareVisualizer()
+        val created = runCatching {
+            val range = Visualizer.getCaptureSizeRange()
+            val capSize = 1024.coerceIn(range[0], range[1])
+            val vis = Visualizer(sessionId)
+            vis.enabled = false
+            vis.captureSize = capSize
+            runCatching {
+                vis.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
+            }
+            samplingRateHz = (vis.samplingRate / 1000).coerceIn(8000, 96000)
+            val rate = (Visualizer.getMaxCaptureRate() * 3 / 4).coerceAtLeast(15000)
+            vis.setDataCaptureListener(
+                object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(
+                        v: Visualizer?,
+                        waveform: ByteArray?,
+                        samplingRate: Int
+                    ) {
+                        if (waveform != null && waveform.isNotEmpty()) {
+                            ingestWaveform(waveform)
+                        }
+                    }
+
+                    override fun onFftDataCapture(
+                        v: Visualizer?,
+                        fft: ByteArray?,
+                        samplingRate: Int
+                    ) {
+                        if (fft != null && fft.size >= 8) {
+                            if (samplingRate > 0) {
+                                samplingRateHz = (samplingRate / 1000).coerceIn(8000, 96000)
+                            }
+                            ingestFft(fft)
+                        }
+                    }
+                },
+                rate,
+                true,
+                true
+            )
+            vis.enabled = true
+            vis
+        }.onFailure { err ->
+            Log.w(TAG, "Hardware Visualizer attach failed on session $sessionId: ${err.message}")
+            if (sessionId != 0) {
+                // Fallback attempt on Global Session 0
+                runCatching { attachHardwareVisualizer(0) }
+                return
+            }
+        }.getOrNull()
+
+        if (created != null) {
+            visualizer = created
+            attachedSessionId = sessionId
+        }
+    }
+
+    @Synchronized
+    private fun releaseHardwareVisualizer() {
+        val old = visualizer
+        visualizer = null
+        attachedSessionId = -999
+        if (old != null) {
+            runCatching {
+                old.enabled = false
+                old.setDataCaptureListener(null, 0, false, false)
+                old.release()
+            }
+        }
+    }
+
+    @Synchronized
+    private fun stopLoopAndRelease() {
+        loopJob?.cancel()
+        loopJob = null
+        releaseHardwareVisualizer()
+        _frameFlow.value = VisualizerFrame()
+    }
+
+    private fun ingestWaveform(bytes: ByteArray) {
+        var peakDelta = 0f
+        val step = max(1, bytes.size / WAVE_COUNT)
+        synchronized(rawWave) {
+            for (i in 0 until WAVE_COUNT) {
+                val srcIdx = min(bytes.lastIndex, i * step)
+                val unsigned = bytes[srcIdx].toInt() and 0xFF
+                val norm = ((unsigned - 128) / 128f).coerceIn(-1f, 1f)
+                rawWave[i] = norm
+                peakDelta = max(peakDelta, abs(norm))
+            }
+        }
+        if (peakDelta > 0.015f) {
+            lastRealSignalTimeMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun ingestFft(fft: ByteArray) {
+        val halfCount = fft.size / 2
+        if (halfCount <= 2) return
+        val binHzWidth = samplingRateHz.toFloat() / fft.size.toFloat()
+        var maxEnergy = 0f
+
+        synchronized(rawFftBins) {
+            for (b in 0 until BIN_COUNT) {
+                val lowHz = binEdgeFrequencies[b]
+                val highHz = binEdgeFrequencies[b + 1]
+                val startK = max(1, (lowHz / binHzWidth).toInt())
+                val endK = max(startK, min(halfCount - 1, (highHz / binHzWidth).toInt()))
+
+                var sumMag = 0f
+                var count = 0
+                for (k in startK..endK) {
+                    val re = fft[2 * k].toFloat()
+                    val im = fft[2 * k + 1].toFloat()
+                    sumMag += hypot(re, im)
+                    count++
+                }
+                val avgMag = if (count > 0) sumMag / count else 0f
+                // Perceptual dB compression + slight high-frequency pink-noise tilt compensation
+                val tilt = 1.0f + (b.toFloat() / BIN_COUNT.toFloat()) * 0.85f
+                val dbScaled = if (avgMag > 0.35f) {
+                    ((20f * log10(avgMag * tilt + 1f)) / 42f).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                rawFftBins[b] = dbScaled
+                maxEnergy = max(maxEnergy, dbScaled)
+            }
+        }
+        if (maxEnergy > 0.04f) {
+            lastRealSignalTimeMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun startRenderLoop() {
+        loopJob = engineScope.launch {
+            while (isActive) {
+                val cfg = latestConfig
+                val needActive = (uiVisible && cfg.visualizerEnabled) || cfg.edgeLightingEnabled
+                if (!needActive) break
+
+                val nowMs = SystemClock.elapsedRealtime()
+                val musicPlaying = runCatching { audioManager.isMusicActive }.getOrDefault(false)
+                val hasFreshPcm = (nowMs - lastRealSignalTimeMs) < 550L
+
+                val sensitivity = cfg.visualizerSensitivity.coerceIn(0.4f, 2.5f)
+                val smoothFactor = cfg.visualizerSmoothing.coerceIn(0.15f, 0.85f)
+                // Higher smoothing setting = snappier attack & faster decay for 120Hz Moto G82
+                val attackAlpha = (0.28f + smoothFactor * 0.55f).coerceIn(0.20f, 0.88f)
+                val releaseAlpha = (0.08f + smoothFactor * 0.28f).coerceIn(0.08f, 0.42f)
+
+                val targetBins = FloatArray(BIN_COUNT)
+                val targetWave = FloatArray(WAVE_COUNT)
+                var usingFallback = false
+
+                if (hasFreshPcm) {
+                    synchronized(rawFftBins) {
+                        for (i in 0 until BIN_COUNT) {
+                            targetBins[i] = (rawFftBins[i] * sensitivity).coerceIn(0f, 1f)
+                        }
+                    }
+                    synchronized(rawWave) {
+                        for (i in 0 until WAVE_COUNT) {
+                            targetWave[i] = (rawWave[i] * sensitivity).coerceIn(-1f, 1f)
+                        }
+                    }
+                } else if (musicPlaying) {
+                    usingFallback = true
+                    synthesizeReactiveMusicFrame(
+                        nowMs = nowMs,
+                        cfg = cfg,
+                        sensitivity = sensitivity,
+                        outBins = targetBins,
+                        outWave = targetWave
+                    )
+                }
+
+                var maxSmooth = 0f
+                for (i in 0 until BIN_COUNT) {
+                    val target = targetBins[i]
+                    val current = smoothBins[i]
+                    val alpha = if (target > current) attackAlpha else releaseAlpha
+                    val next = current + (target - current) * alpha
+                    smoothBins[i] = if (next < 0.004f) 0f else next.coerceIn(0f, 1f)
+
+                    if (smoothBins[i] >= peakHoldBins[i]) {
+                        peakHoldBins[i] = smoothBins[i]
+                    } else {
+                        peakHoldBins[i] = (peakHoldBins[i] - 0.014f).coerceAtLeast(smoothBins[i])
+                    }
+                    maxSmooth = max(maxSmooth, smoothBins[i])
+                }
+
+                for (i in 0 until WAVE_COUNT) {
+                    val target = targetWave[i]
+                    smoothWave[i] = smoothWave[i] + (target - smoothWave[i]) * 0.48f
+                    if (abs(smoothWave[i]) < 0.003f) smoothWave[i] = 0f
+                }
+
+                // Frequency-specific energy bands:
+                // Bins 0..7 (~24..150 Hz): Sub-Bass & Bass
+                var bassSum = 0f
+                for (i in 0..7) bassSum += smoothBins[i]
+                val targetBass = (bassSum / 8f * 1.22f).coerceIn(0f, 1f)
+
+                // Bins 15..23 (~950..4200 Hz): Vocals & Lead Presence
+                var vocalSum = 0f
+                for (i in 15..23) vocalSum += smoothBins[i]
+                val targetVocal = (vocalSum / 9f * 1.18f).coerceIn(0f, 1f)
+
+                // Bins 24..30 (~4200..14000 Hz): Highs & Shimmer
+                var highSum = 0f
+                for (i in 24..30) highSum += smoothBins[i]
+                val targetHigh = (highSum / 7f * 1.20f).coerceIn(0f, 1f)
+
+                smoothSubBass += (targetBass - smoothSubBass) * (if (targetBass > smoothSubBass) 0.55f else 0.20f)
+                smoothVocalMid += (targetVocal - smoothVocalMid) * (if (targetVocal > smoothVocalMid) 0.50f else 0.22f)
+                smoothHighShimmer += (targetHigh - smoothHighShimmer) * (if (targetHigh > smoothHighShimmer) 0.50f else 0.24f)
+
+                val rmsRaw = sqrt((smoothSubBass * smoothSubBass * 0.45f + smoothVocalMid * smoothVocalMid * 0.35f + smoothHighShimmer * smoothHighShimmer * 0.20f))
+                smoothRms = rmsRaw.coerceIn(0f, 1f)
+
+                val isActiveAudio = hasFreshPcm || musicPlaying || maxSmooth > 0.015f
+                val speed = cfg.edgeSpeed.coerceIn(0.3f, 2.5f)
+                if (isActiveAudio) {
+                    phaseAccumulator = (phaseAccumulator + (0.032f + smoothSubBass * 0.045f) * speed) % (2f * PI.toFloat())
+                }
+
+                _frameFlow.value = VisualizerFrame(
+                    spectrum = smoothBins.copyOf(),
+                    peakHold = peakHoldBins.copyOf(),
+                    waveform = smoothWave.copyOf(),
+                    subBassLevel = if (smoothSubBass < 0.005f) 0f else smoothSubBass,
+                    vocalMidLevel = if (smoothVocalMid < 0.005f) 0f else smoothVocalMid,
+                    highShimmerLevel = if (smoothHighShimmer < 0.005f) 0f else smoothHighShimmer,
+                    overallRms = if (smoothRms < 0.005f) 0f else smoothRms,
+                    isAudioActive = isActiveAudio,
+                    isUsingFallbackSynthesis = usingFallback,
+                    phaseRad = phaseAccumulator,
+                    frameTimestampNs = System.nanoTime()
+                )
+
+                // 60fps active cadence; 180ms low-power idle poll when paused/silent so battery impact is near-zero
+                delay(if (isActiveAudio || uiVisible) 16L else 180L)
+            }
+        }
+    }
+
+    private fun synthesizeReactiveMusicFrame(
+        nowMs: Long,
+        cfg: PersistedDspConfig,
+        sensitivity: Float,
+        outBins: FloatArray,
+        outWave: FloatArray
+    ) {
+        val t = nowMs / 1000.0
+        // Musical 122 BPM kick + offbeat groove + vocal envelope modulated by user's active EQ gains
+        val beatPhase = (t * (122.0 / 60.0)) % 1.0
+        val kickEnvelope = (1.0 - beatPhase).coerceIn(0.0, 1.0).pow(3.6)
+        val snareEnvelope = (1.0 - ((t * (61.0 / 60.0) + 0.5) % 1.0)).coerceIn(0.0, 1.0).pow(4.2)
+        val vocalSwell = 0.42 + 0.34 * sin(t * 2.7) * cos(t * 1.3)
+
+        val bassEqLift = ((cfg.bands.getOrNull(0)?.gainDb ?: 0f) + (cfg.bands.getOrNull(1)?.gainDb ?: 0f)) / 24f
+        val vocalEqLift = ((cfg.bands.getOrNull(6)?.gainDb ?: 0f) + (cfg.bands.getOrNull(7)?.gainDb ?: 0f)) / 24f
+
+        for (i in 0 until BIN_COUNT) {
+            val normPos = i.toDouble() / (BIN_COUNT - 1).toDouble()
+            val subComponent = if (i < 8) kickEnvelope * (1.0 - normPos * 2.4).coerceAtLeast(0.15) * (0.75 + bassEqLift * 0.35) else 0.0
+            val midComponent = vocalSwell * kotlin.math.exp(-((normPos - 0.55) * 3.8).pow(2.0)) * (0.70 + vocalEqLift * 0.30)
+            val hatComponent = (0.22 + snareEnvelope * 0.48) * kotlin.math.exp(-((normPos - 0.84) * 4.5).pow(2.0))
+            val ripple = 0.08 * sin(t * 7.5 + i * 0.65) + 0.05 * cos(t * 11.3 - i * 0.4)
+            val combined = ((subComponent + midComponent + hatComponent + ripple).coerceAtLeast(0.03) * sensitivity * 0.78)
+            outBins[i] = combined.toFloat().coerceIn(0f, 0.96f)
+        }
+
+        for (i in 0 until WAVE_COUNT) {
+            val x = i.toDouble() / WAVE_COUNT.toDouble() * 2.0 * PI
+            val low = sin(x * 2.0 + t * 9.0) * kickEnvelope * 0.55
+            val mid = sin(x * 5.0 - t * 14.0) * vocalSwell * 0.32
+            val high = sin(x * 11.0 + t * 21.0) * snareEnvelope * 0.16
+            outWave[i] = ((low + mid + high) * sensitivity * 0.75).toFloat().coerceIn(-0.95f, 0.95f)
+        }
+    }
+
+    private fun computeLogBinEdges(binCount: Int, minHz: Float, maxHz: Float): FloatArray {
+        val lnMin = ln(minHz.toDouble())
+        val lnMax = ln(maxHz.toDouble())
+        return FloatArray(binCount + 1) { idx ->
+            val t = idx.toDouble() / binCount.toDouble()
+            kotlin.math.exp(lnMin + t * (lnMax - lnMin)).toFloat()
+        }
+    }
+}

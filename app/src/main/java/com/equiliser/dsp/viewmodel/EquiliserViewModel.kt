@@ -1,0 +1,518 @@
+package com.equiliser.dsp.viewmodel
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.equiliser.dsp.EquiliserApp
+import com.equiliser.dsp.audio.BiquadMath
+import com.equiliser.dsp.audio.DolbyConflictDetector
+import com.equiliser.dsp.model.ActiveSessionInfo
+import com.equiliser.dsp.model.ConnectedAudioOutput
+import com.equiliser.dsp.model.DolbyConflictStatus
+import com.equiliser.dsp.model.EdgeColorTheme
+import com.equiliser.dsp.model.EdgeTriggerMode
+import com.equiliser.dsp.model.EqPreset
+import com.equiliser.dsp.model.EqStageMode
+import com.equiliser.dsp.model.PersistedDspConfig
+import com.equiliser.dsp.model.VisualizerFrame
+import com.equiliser.dsp.model.VisualizerPalette
+import com.equiliser.dsp.model.VisualizerStyle
+import com.equiliser.dsp.preset.AutoEqParser
+import com.equiliser.dsp.preset.BuiltInPresets
+import com.equiliser.dsp.service.EquiliserDspService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class EnvironmentPermissions(
+    val hasRecordAudio: Boolean = false,
+    val canDrawOverlays: Boolean = false,
+    val isBatteryUnrestricted: Boolean = false
+)
+
+data class EquiliserUiState(
+    val config: PersistedDspConfig = PersistedDspConfig(),
+    val allPresets: List<EqPreset> = BuiltInPresets.ALL,
+    val activePreset: EqPreset? = BuiltInPresets.ALL.first(),
+    val connectedOutput: ConnectedAudioOutput = ConnectedAudioOutput(),
+    val activeSessions: List<ActiveSessionInfo> = emptyList(),
+    val engineStatus: String = "DSP Ready",
+    val dolbyStatus: DolbyConflictStatus = DolbyConflictStatus(),
+    val permissions: EnvironmentPermissions = EnvironmentPermissions(),
+    val selectedBandIndex: Int = 0,
+    val effectivePreampDb: Float = 0f,
+    val maxPeakBoostDb: Float = 0f,
+    val netOutputPeakDb: Float = 0f,
+    val isClippingRisk: Boolean = false
+)
+
+class EquiliserViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as EquiliserApp
+    private val repo = app.repository
+
+    private val _selectedBandIndex = MutableStateFlow(0)
+    private val _dolbyStatus = MutableStateFlow(DolbyConflictDetector.inspect(application))
+    private val _permissions = MutableStateFlow(inspectPermissions(application))
+
+    private val _bannerMessage = MutableStateFlow<String?>(null)
+    val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    val visualizerFrame: StateFlow<VisualizerFrame> = app.visualizerEngine.frameFlow
+
+    val uiState: StateFlow<EquiliserUiState> = combine(
+        repo.configFlow,
+        app.deviceMonitor.currentOutput,
+        app.dspEngine.activeSessions,
+        app.dspEngine.engineStatusMessage,
+        combine(_selectedBandIndex, _dolbyStatus, _permissions) { idx, dolby, perms ->
+            Triple(idx, dolby, perms)
+        }
+    ) { cfg, output, sessions, statusMsg, (selectedIdx, dolby, perms) ->
+        val allPresets = BuiltInPresets.ALL + cfg.customPresets
+        val activePreset = repo.findPreset(cfg.activePresetId, cfg.customPresets)
+        val maxBoost = BiquadMath.maxPositivePeakDb(cfg.bands, cfg.bassBoostPercent)
+        val effPreamp = BiquadMath.effectivePreampDb(
+            manualPreampDb = cfg.preampDb,
+            autoPreamp = cfg.autoPreamp,
+            bands = cfg.bands,
+            bassBoostPercent = cfg.bassBoostPercent
+        )
+        val netPeak = effPreamp + maxBoost
+        EquiliserUiState(
+            config = cfg,
+            allPresets = allPresets,
+            activePreset = activePreset,
+            connectedOutput = output,
+            activeSessions = sessions,
+            engineStatus = statusMsg,
+            dolbyStatus = dolby,
+            permissions = perms,
+            selectedBandIndex = selectedIdx.coerceIn(0, 9),
+            effectivePreampDb = effPreamp,
+            maxPeakBoostDb = maxBoost,
+            netOutputPeakDb = netPeak,
+            isClippingRisk = netPeak > 0.15f
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = EquiliserUiState()
+    )
+
+    private fun inspectPermissions(context: Context): EnvironmentPermissions {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val canOverlay = Settings.canDrawOverlays(context)
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryOk = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        return EnvironmentPermissions(
+            hasRecordAudio = hasAudio,
+            canDrawOverlays = canOverlay,
+            isBatteryUnrestricted = batteryOk
+        )
+    }
+
+    fun refreshEnvironment(context: Context) {
+        app.deviceMonitor.refresh()
+        _dolbyStatus.value = DolbyConflictDetector.inspect(context)
+        _permissions.value = inspectPermissions(context)
+        app.visualizerEngine.refreshCaptureSession()
+        val cfg = repo.configFlow.value
+        if (cfg.dspEnabled || cfg.edgeLightingEnabled) {
+            EquiliserDspService.ensureRunning(context)
+        }
+    }
+
+    fun setUiForegroundVisible(visible: Boolean) {
+        app.visualizerEngine.setUiVisible(visible)
+    }
+
+    fun clearBannerMessage() {
+        _bannerMessage.value = null
+    }
+
+    fun showBanner(message: String) {
+        _bannerMessage.value = message
+    }
+
+    fun selectBand(index: Int) {
+        _selectedBandIndex.value = index.coerceIn(0, 9)
+    }
+
+    fun setDspEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(dspEnabled = enabled) }
+            if (enabled) {
+                EquiliserDspService.ensureRunning(app)
+            }
+        }
+    }
+
+    fun setAttachGlobalMix(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(attachGlobalMix = enabled) }
+        }
+    }
+
+    fun setStealthNotificationMode(stealth: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(stealthNotificationMode = stealth) }
+            EquiliserDspService.ensureRunning(app)
+            _bannerMessage.value = if (stealth) {
+                "Stealth Notification Mode ON (invisible status bar)"
+            } else {
+                "Interactive Notification Controls ON"
+            }
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    fun requestBatteryOptimizationWhitelist(context: Context) {
+        val pkgUri = Uri.parse("package:${context.packageName}")
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(directIntent)
+        }.onFailure {
+            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
+    fun openOverlayPermissionSettings(context: Context) {
+        val pkgUri = Uri.parse("package:${context.packageName}")
+        val overlayIntent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(overlayIntent)
+        }.onFailure {
+            val appSettings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(appSettings) }
+        }
+    }
+
+    // Visualizer Settings
+    fun setVisualizerEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(visualizerEnabled = enabled) }
+        }
+    }
+
+    fun setVisualizerStyle(style: VisualizerStyle) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(visualizerStyle = style) }
+        }
+    }
+
+    fun setVisualizerPalette(palette: VisualizerPalette) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(visualizerPalette = palette) }
+        }
+    }
+
+    fun setVisualizerSensitivity(sensitivity: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(visualizerSensitivity = sensitivity.coerceIn(0.4f, 2.5f)) }
+        }
+    }
+
+    fun setVisualizerSmoothing(smoothing: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(visualizerSmoothing = smoothing.coerceIn(0.15f, 0.85f)) }
+        }
+    }
+
+    // Reactive Screen Edge-Lighting Overlay Settings
+    fun setEdgeLightingEnabled(context: Context, enabled: Boolean) {
+        if (enabled && !Settings.canDrawOverlays(context)) {
+            viewModelScope.launch {
+                repo.updateConfig { it.copy(edgeLightingEnabled = true) }
+            }
+            _bannerMessage.value = "Allow 'Display over other apps' to activate Reactive Edge Glow"
+            openOverlayPermissionSettings(context)
+            return
+        }
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeLightingEnabled = enabled) }
+            if (enabled) {
+                EquiliserDspService.ensureRunning(context)
+            }
+        }
+    }
+
+    fun setEdgeTriggerMode(mode: EdgeTriggerMode) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeTriggerMode = mode) }
+        }
+    }
+
+    fun setEdgeThicknessDp(dp: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeThicknessDp = dp.coerceIn(1.5f, 6.0f)) }
+        }
+    }
+
+    fun setEdgeGlowBlurDp(dp: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeGlowBlurDp = dp.coerceIn(0f, 24f)) }
+        }
+    }
+
+    fun setEdgeOpacity(opacity: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeOpacity = opacity.coerceIn(0.15f, 1.0f)) }
+        }
+    }
+
+    fun setEdgeSpeed(speed: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeSpeed = speed.coerceIn(0.3f, 2.5f)) }
+        }
+    }
+
+    fun setEdgeColorTheme(theme: EdgeColorTheme) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeColorTheme = theme) }
+        }
+    }
+
+    fun setEdgeCustomColorArgb(colorArgb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    edgeCustomColorArgb = colorArgb,
+                    edgeColorTheme = EdgeColorTheme.CUSTOM
+                )
+            }
+        }
+    }
+
+    // EQ & Dynamics Controls
+    fun setBandGain(index: Int, gainDb: Float) {
+        _selectedBandIndex.value = index.coerceIn(0, 9)
+        viewModelScope.launch {
+            repo.updateBand(index = index, gainDb = gainDb)
+        }
+    }
+
+    fun setBandQFactor(index: Int, qFactor: Float) {
+        viewModelScope.launch {
+            repo.updateBand(index = index, qFactor = qFactor)
+        }
+    }
+
+    fun resetAllBandsFlat() {
+        viewModelScope.launch {
+            repo.resetBandsFlat()
+            _bannerMessage.value = "All 10 bands reset to 0.0 dB flat"
+        }
+    }
+
+    fun setPreampDb(preampDb: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(preampDb = preampDb, isModifiedFromPreset = true) }
+        }
+    }
+
+    fun setAutoPreamp(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(autoPreamp = enabled) }
+        }
+    }
+
+    fun setLimiterEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(limiterEnabled = enabled) }
+        }
+    }
+
+    fun setMbcEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(mbcEnabled = enabled) }
+        }
+    }
+
+    fun setBassBoostPercent(percent: Float) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(bassBoostPercent = percent.coerceIn(0f, 100f), isModifiedFromPreset = true)
+            }
+        }
+    }
+
+    fun setVirtualizerPercent(percent: Float) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(virtualizerPercent = percent.coerceIn(0f, 100f), isModifiedFromPreset = true)
+            }
+        }
+    }
+
+    fun setStageMode(mode: EqStageMode) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(stageMode = mode, isModifiedFromPreset = true) }
+        }
+    }
+
+    fun setAutoDeviceSwitch(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(autoDeviceSwitch = enabled) }
+        }
+    }
+
+    fun selectPreset(presetId: String) {
+        viewModelScope.launch {
+            val profile = app.deviceMonitor.currentOutput.value.profile
+            repo.applyPreset(presetId, profile)
+        }
+    }
+
+    fun saveAsCustomPreset(name: String) {
+        viewModelScope.launch {
+            val profile = app.deviceMonitor.currentOutput.value.profile
+            val created = repo.saveCustomPreset(name = name, currentOutputProfile = profile)
+            _bannerMessage.value = "Saved preset '${created.name}'"
+        }
+    }
+
+    fun renamePreset(presetId: String, newName: String) {
+        viewModelScope.launch {
+            repo.renameCustomPreset(presetId, newName)
+            _bannerMessage.value = "Preset renamed"
+        }
+    }
+
+    fun duplicatePreset(presetId: String) {
+        viewModelScope.launch {
+            val profile = app.deviceMonitor.currentOutput.value.profile
+            repo.duplicatePreset(presetId, profile)
+            _bannerMessage.value = "Duplicated preset to Custom list"
+        }
+    }
+
+    fun deletePreset(presetId: String) {
+        viewModelScope.launch {
+            repo.deleteCustomPreset(presetId)
+            _bannerMessage.value = "Deleted custom preset"
+        }
+    }
+
+    fun dismissDolbyAlert() {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(dolbyAlertDismissed = true) }
+        }
+    }
+
+    fun importAutoEqFromText(rawText: String, nameHint: String) {
+        viewModelScope.launch {
+            val parsed = withContext(Dispatchers.Default) {
+                AutoEqParser.parseAutoEqText(rawText, nameHint)
+            }
+            parsed.onSuccess { preset ->
+                repo.addImportedPreset(preset, app.deviceMonitor.currentOutput.value.profile)
+                _bannerMessage.value = "Imported AutoEQ preset '${preset.name}'"
+            }.onFailure { err ->
+                _bannerMessage.value = "Import failed: ${err.message}"
+            }
+        }
+    }
+
+    fun importAutoEqFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = uri.lastPathSegment
+                        ?.substringAfterLast('/')
+                        ?.substringAfterLast(':')
+                        ?.removeSuffix(".txt")
+                        ?: "AutoEQ Profile"
+                    val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                        it.readText()
+                    } ?: throw IllegalArgumentException("Unable to read selected file")
+                    fileName to content
+                }
+            }
+            result.onSuccess { (fileName, content) ->
+                importAutoEqFromText(content, fileName)
+            }.onFailure { err ->
+                _bannerMessage.value = "Could not open file: ${err.message}"
+            }
+        }
+    }
+
+    fun exportJsonBackupToUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val json = repo.exportBackupJson()
+            val writeResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                        writer.write(json)
+                    } ?: throw IllegalStateException("Cannot write to destination")
+                }
+            }
+            writeResult.onSuccess {
+                _bannerMessage.value = "Backup exported successfully"
+            }.onFailure { err ->
+                _bannerMessage.value = "Export failed: ${err.message}"
+            }
+        }
+    }
+
+    fun importJsonBackupFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                        it.readText()
+                    } ?: throw IllegalStateException("Cannot read backup file")
+                }
+            }
+            readResult.onSuccess { rawJson ->
+                repo.importBackupJson(rawJson).onSuccess { count ->
+                    _bannerMessage.value = "Restored backup ($count custom preset(s))"
+                }.onFailure { err ->
+                    _bannerMessage.value = "Invalid JSON backup: ${err.message}"
+                }
+            }.onFailure { err ->
+                _bannerMessage.value = "Restore failed: ${err.message}"
+            }
+        }
+    }
+
+    fun exportActiveGraphicEqText(): String {
+        val st = uiState.value
+        val tempPreset = EqPreset(
+            id = "export",
+            name = st.activePreset?.name ?: "Custom",
+            subtitle = "",
+            category = "Custom",
+            isBuiltIn = false,
+            bands = st.config.bands
+        )
+        return AutoEqParser.exportGraphicEqText(tempPreset)
+    }
+}

@@ -1,0 +1,469 @@
+package com.equiliser.dsp.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import com.equiliser.dsp.ui.theme.AppIcons
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.equiliser.dsp.model.DspConstants
+import com.equiliser.dsp.model.EqBandConfig
+import com.equiliser.dsp.model.EqStageMode
+import com.equiliser.dsp.ui.theme.AccentCyan
+import com.equiliser.dsp.ui.theme.AccentEmerald
+import com.equiliser.dsp.ui.theme.AmoledBorderSubtle
+import com.equiliser.dsp.ui.theme.AmoledCardSurface
+import com.equiliser.dsp.ui.theme.AmoledElevatedSurface
+import com.equiliser.dsp.ui.theme.TextMuted
+import com.equiliser.dsp.ui.theme.TextPrimary
+import com.equiliser.dsp.ui.theme.TextSecondary
+import java.util.Locale
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun EqualizerBandsSection(
+    bands: List<EqBandConfig>,
+    selectedBandIndex: Int,
+    stageMode: EqStageMode,
+    dspEnabled: Boolean,
+    onSelectBand: (Int) -> Unit,
+    onBandGainChange: (Int, Float) -> Unit,
+    onBandQChange: (Int, Float) -> Unit,
+    onStageModeChange: (EqStageMode) -> Unit,
+    onResetFlat: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val selectedBand = bands.getOrElse(selectedBandIndex) {
+        EqBandConfig(0, 31f, 0f, DspConstants.DEFAULT_Q_FACTOR)
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = AmoledCardSurface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, AmoledBorderSubtle)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = AppIcons.Tune,
+                        contentDescription = null,
+                        tint = AccentCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "10-BAND PARAMETRIC + GRAPHIC EQ",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                TextButton(onClick = onResetFlat) {
+                    Icon(
+                        imageVector = AppIcons.Refresh,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Flat 0 dB",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            // 10 Vertical Bipolar Faders
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                bands.forEachIndexed { idx, band ->
+                    VerticalBandFader(
+                        band = band,
+                        shortLabel = DspConstants.ISO_SHORT_LABELS.getOrElse(idx) { "${band.frequencyHz.toInt()}" },
+                        isSelected = idx == selectedBandIndex,
+                        dspEnabled = dspEnabled,
+                        onSelect = { onSelectBand(idx) },
+                        onGainChange = { newGain -> onBandGainChange(idx, newGain) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Selected Band Parametric Fine-Tuner (Gain + Q-Factor)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = AmoledElevatedSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, AmoledBorderSubtle)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "BAND ${selectedBandIndex + 1} • ${DspConstants.ISO_FULL_LABELS.getOrElse(selectedBandIndex) { "" }}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AccentCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "Gain %+.1f dB  |  Q %.2f",
+                                selectedBand.gainDb,
+                                selectedBand.qFactor
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AccentEmerald
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Precision Gain Slider + Step Nudge
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "GAIN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            modifier = Modifier.width(38.dp)
+                        )
+                        SmallStepChip(label = "-0.5") {
+                            onBandGainChange(selectedBandIndex, (selectedBand.gainDb - 0.5f).coerceIn(-12f, 12f))
+                        }
+                        Slider(
+                            value = selectedBand.gainDb,
+                            onValueChange = { onBandGainChange(selectedBandIndex, it) },
+                            valueRange = DspConstants.MIN_BAND_GAIN_DB..DspConstants.MAX_BAND_GAIN_DB,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 6.dp),
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentCyan,
+                                activeTrackColor = AccentCyan,
+                                inactiveTrackColor = AmoledBorderSubtle
+                            )
+                        )
+                        SmallStepChip(label = "+0.5") {
+                            onBandGainChange(selectedBandIndex, (selectedBand.gainDb + 0.5f).coerceIn(-12f, 12f))
+                        }
+                    }
+
+                    // Parametric Q-Factor Slider (0.5 Wide .. 4.0 Narrow)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Q-BW",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            modifier = Modifier.width(38.dp)
+                        )
+                        SmallStepChip(label = "1.41") {
+                            onBandQChange(selectedBandIndex, DspConstants.DEFAULT_Q_FACTOR)
+                        }
+                        Slider(
+                            value = selectedBand.qFactor,
+                            onValueChange = { onBandQChange(selectedBandIndex, it) },
+                            valueRange = DspConstants.MIN_Q_FACTOR..DspConstants.MAX_Q_FACTOR,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 6.dp),
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentEmerald,
+                                activeTrackColor = AccentEmerald,
+                                inactiveTrackColor = AmoledBorderSubtle
+                            )
+                        )
+                        Text(
+                            text = if (selectedBand.qFactor < 1.0f) "Wide" else if (selectedBand.qFactor > 2.4f) "Sharp" else "Bell",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                            modifier = Modifier.width(36.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    // Pre-EQ / Post-EQ Stage Routing Selector
+                    Text(
+                        text = "DSP FILTER STAGE ROUTING",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        EqStageMode.entries.forEach { mode ->
+                            val selected = mode == stageMode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onStageModeChange(mode) },
+                                label = {
+                                    Text(
+                                        text = mode.title,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AccentCyan.copy(alpha = 0.16f),
+                                    selectedLabelColor = AccentCyan,
+                                    containerColor = Color.Black,
+                                    labelColor = TextSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = AmoledBorderSubtle,
+                                    selectedBorderColor = AccentCyan.copy(alpha = 0.7f)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallStepChip(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun VerticalBandFader(
+    band: EqBandConfig,
+    shortLabel: String,
+    isSelected: Boolean,
+    dspEnabled: Boolean,
+    onSelect: () -> Unit,
+    onGainChange: (Float) -> Unit
+) {
+    val currentOnGainChange by rememberUpdatedState(onGainChange)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+
+    val accent = if (!dspEnabled) {
+        TextMuted
+    } else if (band.index < 4) {
+        AccentCyan
+    } else {
+        AccentEmerald
+    }
+
+    Column(
+        modifier = Modifier
+            .width(42.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isSelected) AmoledElevatedSurface else Color.Transparent)
+            .clickable { currentOnSelect() }
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = String.format(Locale.US, "%+.1f", band.gainDb),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (band.gainDb == 0f) TextMuted else accent,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Box(
+            modifier = Modifier
+                .width(34.dp)
+                .height(156.dp)
+                .pointerInput(band.index) {
+                    fun yToGain(y: Float): Float {
+                        val pad = 12.dp.toPx()
+                        val usable = (size.height - 2f * pad).coerceAtLeast(1f)
+                        val norm = ((y - pad) / usable).coerceIn(0f, 1f)
+                        val raw = 12f - norm * 24f
+                        return ((raw * 10f).roundToInt()) / 10f
+                    }
+                    detectTapGestures(
+                        onDoubleTap = {
+                            currentOnSelect()
+                            currentOnGainChange(0f)
+                        },
+                        onTap = { pos ->
+                            currentOnSelect()
+                            currentOnGainChange(yToGain(pos.y))
+                        }
+                    )
+                }
+                .pointerInput(band.index) {
+                    fun yToGain(y: Float): Float {
+                        val pad = 12.dp.toPx()
+                        val usable = (size.height - 2f * pad).coerceAtLeast(1f)
+                        val norm = ((y - pad) / usable).coerceIn(0f, 1f)
+                        val raw = 12f - norm * 24f
+                        return ((raw * 10f).roundToInt()) / 10f
+                    }
+                    detectDragGestures(
+                        onDragStart = { pos ->
+                            currentOnSelect()
+                            currentOnGainChange(yToGain(pos.y))
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            currentOnGainChange(yToGain(change.position.y))
+                        }
+                    )
+                }
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+            ) {
+                val pad = 12.dp.toPx()
+                val usableH = (size.height - 2f * pad).coerceAtLeast(1f)
+                val centerX = size.width / 2f
+                val centerY = pad + usableH / 2f
+                val trackW = 5.dp.toPx()
+
+                // Background rail
+                drawRoundRect(
+                    color = Color(0xFF151E27),
+                    topLeft = Offset(centerX - trackW / 2f, pad),
+                    size = Size(trackW, usableH),
+                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                )
+
+                // Zero dB tick
+                drawLine(
+                    color = Color(0xFF33465A),
+                    start = Offset(centerX - 8.dp.toPx(), centerY),
+                    end = Offset(centerX + 8.dp.toPx(), centerY),
+                    strokeWidth = 1.2.dp.toPx()
+                )
+
+                val norm = ((12f - band.gainDb.coerceIn(-12f, 12f)) / 24f).coerceIn(0f, 1f)
+                val thumbY = pad + norm * usableH
+
+                // Bipolar active segment from 0 dB center to thumb
+                val topSeg = min(centerY, thumbY)
+                val segH = kotlin.math.abs(thumbY - centerY).coerceAtLeast(1f)
+                drawRoundRect(
+                    color = accent,
+                    topLeft = Offset(centerX - trackW / 2f, topSeg),
+                    size = Size(trackW, segH),
+                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                )
+
+                // Thumb outer halo
+                if (isSelected) {
+                    drawCircle(
+                        color = accent.copy(alpha = 0.25f),
+                        radius = 11.dp.toPx(),
+                        center = Offset(centerX, thumbY)
+                    )
+                }
+
+                // Thumb cap
+                drawCircle(
+                    color = Color.Black,
+                    radius = 7.5.dp.toPx(),
+                    center = Offset(centerX, thumbY)
+                )
+                drawCircle(
+                    color = accent,
+                    radius = 5.8.dp.toPx(),
+                    center = Offset(centerX, thumbY)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = shortLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (isSelected) TextPrimary else TextSecondary,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+        )
+        Text(
+            text = String.format(Locale.US, "Q%.1f", band.qFactor),
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted
+        )
+    }
+}
