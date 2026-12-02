@@ -26,24 +26,57 @@ class EquiliserApp : Application() {
     lateinit var deviceMonitor: AudioDeviceMonitor
         private set
 
+    @Volatile
+    var isSessionActive: Boolean = false
+        private set
+
     override fun onCreate() {
         super.onCreate()
         repository = EquiliserRepository(this)
         dspEngine = DspEngineManager(this)
         visualizerEngine = AudioVisualizerEngine(this, dspEngine)
         deviceMonitor = AudioDeviceMonitor(this) { newProfile ->
-            appScope.launch {
-                repository.onOutputDeviceChanged(newProfile)
+            if (isSessionActive) {
+                appScope.launch {
+                    repository.onOutputDeviceChanged(newProfile)
+                }
             }
         }
-        deviceMonitor.start()
-        dspEngine.startCallbacks()
+
+        val initialCfg = repository.configFlow.value
+        if (initialCfg.permanentBackgroundMode) {
+            ensureSessionActive()
+        }
 
         appScope.launch {
             repository.configFlow.collect { cfg ->
-                dspEngine.applyConfig(cfg)
-                visualizerEngine.onConfigChanged(cfg)
+                if (cfg.permanentBackgroundMode && !isSessionActive) {
+                    ensureSessionActive()
+                }
+                if (isSessionActive) {
+                    dspEngine.applyConfig(cfg)
+                    visualizerEngine.onConfigChanged(cfg)
+                }
             }
         }
+    }
+
+    @Synchronized
+    fun ensureSessionActive() {
+        if (isSessionActive) return
+        isSessionActive = true
+        val cfg = repository.configFlow.value
+        deviceMonitor.start()
+        dspEngine.resumeSession(cfg)
+        visualizerEngine.onConfigChanged(cfg)
+        visualizerEngine.setSessionSuspended(false)
+    }
+
+    @Synchronized
+    fun onSwipedFromRecents() {
+        isSessionActive = false
+        visualizerEngine.forceStopAll()
+        dspEngine.stopAndReleaseAllImmediate()
+        deviceMonitor.stop()
     }
 }

@@ -131,14 +131,16 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshEnvironment(context: Context) {
+        app.ensureSessionActive()
         app.deviceMonitor.refresh()
         _dolbyStatus.value = DolbyConflictDetector.inspect(context)
         _permissions.value = inspectPermissions(context)
         app.visualizerEngine.refreshCaptureSession()
         val cfg = repo.configFlow.value
-        if (cfg.dspEnabled || cfg.edgeLightingEnabled) {
-            EquiliserDspService.ensureRunning(context)
+        if (!cfg.permanentBackgroundMode) {
+            EquiliserDspService.clearAllNotifications(context)
         }
+        EquiliserDspService.ensureRunning(context, cfg.permanentBackgroundMode)
     }
 
     fun setUiForegroundVisible(visible: Boolean) {
@@ -159,10 +161,10 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDspEnabled(enabled: Boolean) {
         viewModelScope.launch {
+            app.ensureSessionActive()
             repo.updateConfig { it.copy(dspEnabled = enabled) }
-            if (enabled) {
-                EquiliserDspService.ensureRunning(app)
-            }
+            val cfg = repo.configFlow.value
+            EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
         }
     }
 
@@ -172,14 +174,24 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun setStealthNotificationMode(stealth: Boolean) {
+    fun setPermanentBackgroundMode(context: Context, enabled: Boolean) {
         viewModelScope.launch {
-            repo.updateConfig { it.copy(stealthNotificationMode = stealth) }
-            EquiliserDspService.ensureRunning(app)
-            _bannerMessage.value = if (stealth) {
-                "Stealth Notification Mode ON (invisible status bar)"
+            if (enabled) {
+                app.ensureSessionActive()
+            }
+            repo.updateConfig { it.copy(permanentBackgroundMode = enabled) }
+            if (enabled) {
+                EquiliserDspService.ensureRunning(context, permanentBackground = true)
+                val perms = inspectPermissions(context)
+                _permissions.value = perms
+                if (!perms.isBatteryUnrestricted) {
+                    requestBatteryOptimizationWhitelist(context)
+                }
+                _bannerMessage.value = "Permanent Background Mode ON (runs even after Recents swipe)"
             } else {
-                "Interactive Notification Controls ON"
+                EquiliserDspService.clearAllNotifications(context)
+                EquiliserDspService.ensureRunning(context, permanentBackground = false)
+                _bannerMessage.value = "Auto-Stop on Recents Swipe ON • Zero notifications"
             }
         }
     }
@@ -246,20 +258,41 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // Reactive Screen Edge-Lighting Overlay Settings
+    // Reactive Screen Edge-Lighting Settings (Zero-Notification In-App Default + Optional Auto-Detaching Overlay)
     fun setEdgeLightingEnabled(context: Context, enabled: Boolean) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            repo.updateConfig { it.copy(edgeLightingEnabled = enabled) }
+            EquiliserDspService.ensureRunning(context, repo.configFlow.value.permanentBackgroundMode)
+        }
+    }
+
+    fun setEdgeOverlayOverOtherApps(context: Context, enabled: Boolean) {
         if (enabled && !Settings.canDrawOverlays(context)) {
             viewModelScope.launch {
-                repo.updateConfig { it.copy(edgeLightingEnabled = true) }
+                repo.updateConfig {
+                    it.copy(
+                        edgeLightingEnabled = true,
+                        edgeOverlayOverOtherApps = true
+                    )
+                }
             }
-            _bannerMessage.value = "Allow 'Display over other apps' to activate Reactive Edge Glow"
+            _bannerMessage.value = "Allow 'Display over other apps' for outside-app Edge Glow"
             openOverlayPermissionSettings(context)
             return
         }
         viewModelScope.launch {
-            repo.updateConfig { it.copy(edgeLightingEnabled = enabled) }
-            if (enabled) {
-                EquiliserDspService.ensureRunning(context)
+            repo.updateConfig {
+                it.copy(
+                    edgeLightingEnabled = if (enabled) true else it.edgeLightingEnabled,
+                    edgeOverlayOverOtherApps = enabled
+                )
+            }
+            EquiliserDspService.ensureRunning(context, repo.configFlow.value.permanentBackgroundMode)
+            _bannerMessage.value = if (enabled) {
+                "Outside-App Overlay ON (auto-detaches immediately when music pauses)"
+            } else {
+                "In-App Edge Glow Only (Zero system notifications)"
             }
         }
     }

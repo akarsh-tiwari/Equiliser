@@ -58,7 +58,7 @@ fun DynamicsAndSpatialSection(
     bassBoostPercent: Float,
     virtualizerPercent: Float,
     attachGlobalMix: Boolean,
-    stealthNotificationMode: Boolean,
+    permanentBackgroundMode: Boolean,
     isBatteryUnrestricted: Boolean,
     activeSessions: List<ActiveSessionInfo>,
     engineStatus: String,
@@ -69,7 +69,7 @@ fun DynamicsAndSpatialSection(
     onBassBoostChange: (Float) -> Unit,
     onVirtualizerChange: (Float) -> Unit,
     onAttachGlobalMixChange: (Boolean) -> Unit,
-    onStealthNotificationChange: (Boolean) -> Unit,
+    onPermanentBackgroundChange: (Boolean) -> Unit,
     onRequestBatteryWhitelist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -263,7 +263,7 @@ fun DynamicsAndSpatialSection(
             }
         }
 
-        // 3. Stealth Background Service & 24/7 Moto G82 Battery Guard
+        // 3. Background Lifecycle & Opt-In Permanent Background Mode
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = AmoledCardSurface,
@@ -285,16 +285,16 @@ fun DynamicsAndSpatialSection(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "STEALTH PERSISTENCE & BATTERY GUARD",
+                            text = "BACKGROUND LIFECYCLE & ZERO-NOTIF MODE",
                             style = MaterialTheme.typography.labelMedium,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
-                        text = if (isBatteryUnrestricted) "24/7 UNRESTRICTED" else "OPTIMIZED",
+                        text = if (permanentBackgroundMode) "PERMANENT 24/7" else "STOP ON SWIPE",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isBatteryUnrestricted) AccentEmerald else AccentAmber,
+                        color = if (permanentBackgroundMode) AccentEmerald else AccentCyan,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -302,11 +302,15 @@ fun DynamicsAndSpatialSection(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 ToggleSettingRow(
-                    title = "Stealth Notification Mode",
-                    subtitle = "IMPORTANCE_MIN • VISIBILITY_SECRET • Blank text & transparent icon so nothing shows in status bar",
-                    checked = stealthNotificationMode,
-                    onCheckedChange = onStealthNotificationChange,
-                    accent = AccentCyan
+                    title = "Permanent Background Mode",
+                    subtitle = if (permanentBackgroundMode) {
+                        "ON: Keeps DSP running 24/7 even after removing Equiliser from Recents"
+                    } else {
+                        "OFF: Zero notifications • Removing Equiliser from Recents completely stops app & DSP"
+                    },
+                    checked = permanentBackgroundMode,
+                    onCheckedChange = onPermanentBackgroundChange,
+                    accent = AccentEmerald
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -316,10 +320,10 @@ fun DynamicsAndSpatialSection(
                     subtitle = "Processes YouTube, JioHotstar, Chrome & system media alongside private player sessions",
                     checked = attachGlobalMix,
                     onCheckedChange = onAttachGlobalMixChange,
-                    accent = AccentEmerald
+                    accent = AccentCyan
                 )
 
-                if (!isBatteryUnrestricted) {
+                if (permanentBackgroundMode && !isBatteryUnrestricted) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -336,13 +340,13 @@ fun DynamicsAndSpatialSection(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = "Whitelist from Moto G82 Battery Manager",
+                                    text = "Grant Permanent Background Permission",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AccentAmber,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Prevents Android from killing the stealth DSP service during background playback",
+                                    text = "Allow unrestricted background battery usage on Moto G82 so 24/7 DSP stays alive",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary
                                 )
@@ -357,7 +361,7 @@ fun DynamicsAndSpatialSection(
                             ) {
                                 Icon(AppIcons.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text("Whitelist", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text("Allow", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

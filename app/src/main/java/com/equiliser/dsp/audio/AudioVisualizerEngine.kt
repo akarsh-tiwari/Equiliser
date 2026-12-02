@@ -60,11 +60,17 @@ class AudioVisualizerEngine(
     private val _frameFlow = MutableStateFlow(VisualizerFrame())
     val frameFlow: StateFlow<VisualizerFrame> = _frameFlow.asStateFlow()
 
+    private val _uiVisibleFlow = MutableStateFlow(false)
+    val uiVisibleFlow: StateFlow<Boolean> = _uiVisibleFlow.asStateFlow()
+
     @Volatile
     private var latestConfig: PersistedDspConfig = PersistedDspConfig()
 
     @Volatile
     private var uiVisible: Boolean = false
+
+    @Volatile
+    private var sessionSuspended: Boolean = true
 
     private var visualizer: Visualizer? = null
     private var attachedSessionId: Int = -999
@@ -87,9 +93,25 @@ class AudioVisualizerEngine(
     private var loopJob: Job? = null
     private val binEdgeFrequencies: FloatArray = computeLogBinEdges(BIN_COUNT, 24f, 17500f)
 
+    fun isUiVisible(): Boolean = uiVisible
+
     fun setUiVisible(visible: Boolean) {
         uiVisible = visible
+        _uiVisibleFlow.value = visible
         reconcileState()
+    }
+
+    fun setSessionSuspended(suspended: Boolean) {
+        sessionSuspended = suspended
+        if (suspended) {
+            stopLoopAndRelease()
+        } else {
+            reconcileState()
+        }
+    }
+
+    fun forceStopAll() {
+        setSessionSuspended(true)
     }
 
     fun onConfigChanged(config: PersistedDspConfig) {
@@ -108,11 +130,17 @@ class AudioVisualizerEngine(
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun shouldRunVisualizer(cfg: PersistedDspConfig): Boolean {
+        if (sessionSuspended) return false
+        val inAppNeed = uiVisible && (cfg.visualizerEnabled || cfg.edgeLightingEnabled)
+        val backgroundOverlayNeed = !uiVisible && cfg.edgeLightingEnabled && cfg.edgeOverlayOverOtherApps
+        return inAppNeed || backgroundOverlayNeed
+    }
+
     @Synchronized
     private fun reconcileState() {
         val cfg = latestConfig
-        val needVisualizer = (uiVisible && cfg.visualizerEnabled) || cfg.edgeLightingEnabled
-        if (!needVisualizer) {
+        if (!shouldRunVisualizer(cfg)) {
             stopLoopAndRelease()
             return
         }
@@ -272,8 +300,7 @@ class AudioVisualizerEngine(
         loopJob = engineScope.launch {
             while (isActive) {
                 val cfg = latestConfig
-                val needActive = (uiVisible && cfg.visualizerEnabled) || cfg.edgeLightingEnabled
-                if (!needActive) break
+                if (!shouldRunVisualizer(cfg)) break
 
                 val nowMs = SystemClock.elapsedRealtime()
                 val musicPlaying = runCatching { audioManager.isMusicActive }.getOrDefault(false)

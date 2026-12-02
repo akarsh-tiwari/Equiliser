@@ -25,8 +25,22 @@ class EdgeLightingOverlayController(context: Context) {
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(appContext)
 
-    fun sync(config: PersistedDspConfig, frame: VisualizerFrame) {
-        val shouldAttach = config.edgeLightingEnabled && canDrawOverlays()
+    fun sync(
+        config: PersistedDspConfig,
+        frame: VisualizerFrame,
+        uiVisible: Boolean,
+        sessionActive: Boolean
+    ) {
+        // Attach TYPE_APPLICATION_OVERLAY ONLY when user explicitly enabled Overlay Over Other Apps,
+        // app session is active, Equiliser UI is in background, and music is actively playing.
+        // Immediately removeViewImmediate on pause, UI foreground, or Recents swipe so Android's
+        // "displayed over other apps" system notification never lingers!
+        val shouldAttach = sessionActive &&
+            config.edgeLightingEnabled &&
+            config.edgeOverlayOverOtherApps &&
+            !uiVisible &&
+            frame.isAudioActive &&
+            canDrawOverlays()
         if (!shouldAttach) {
             detach()
             return

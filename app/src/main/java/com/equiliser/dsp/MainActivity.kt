@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.audiofx.AudioEffect
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -25,16 +24,6 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: EquiliserViewModel by viewModels()
 
-    private val runtimePermissionsLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        viewModel.refreshEnvironment(this)
-        val cfg = (application as EquiliserApp).repository.configFlow.value
-        if (cfg.dspEnabled || cfg.edgeLightingEnabled) {
-            EquiliserDspService.ensureRunning(this)
-        }
-    }
-
     private val recordAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -53,8 +42,16 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        val app = application as EquiliserApp
+        app.ensureSessionActive()
+        val initialCfg = app.repository.configFlow.value
+        if (!initialCfg.permanentBackgroundMode) {
+            EquiliserDspService.clearAllNotifications(this)
+        }
+        EquiliserDspService.ensureRunning(this, initialCfg.permanentBackgroundMode)
+
         handleIncomingAudioEffectIntent(intent)
-        requestStartupPermissionsAndStartService()
+        requestStartupAudioPermissionIfNeeded()
 
         setContent {
             EquiliserTheme {
@@ -108,6 +105,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        val app = application as EquiliserApp
+        app.ensureSessionActive()
+        val cfg = app.repository.configFlow.value
+        EquiliserDspService.ensureRunning(this, cfg.permanentBackgroundMode)
         viewModel.setUiForegroundVisible(true)
     }
 
@@ -128,37 +129,22 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingAudioEffectIntent(intent: Intent?) {
         if (intent?.action == AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL) {
+            val app = application as EquiliserApp
+            app.ensureSessionActive()
             val session = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
             val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: callingPackage
             if (session > 0) {
-                (application as EquiliserApp).dspEngine.onAppAudioSessionOpened(session, pkg)
+                app.dspEngine.onAppAudioSessionOpened(session, pkg)
             }
             setResult(RESULT_OK)
         }
     }
 
-    private fun requestStartupPermissionsAndStartService() {
-        val needed = ArrayList<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                needed.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
+    private fun requestStartupAudioPermissionIfNeeded() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-
-        if (needed.isNotEmpty()) {
-            runtimePermissionsLauncher.launch(needed.toTypedArray())
-        }
-
-        val cfg = (application as EquiliserApp).repository.configFlow.value
-        if (cfg.dspEnabled || cfg.edgeLightingEnabled) {
-            EquiliserDspService.ensureRunning(this)
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 }

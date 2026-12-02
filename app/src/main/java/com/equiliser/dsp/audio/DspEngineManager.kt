@@ -88,6 +88,9 @@ class DspEngineManager(context: Context) {
     @Volatile
     private var latestConfig: PersistedDspConfig = PersistedDspConfig()
 
+    @Volatile
+    private var sessionSuspended: Boolean = true
+
     private val _activeSessions = MutableStateFlow<List<ActiveSessionInfo>>(emptyList())
     val activeSessions: StateFlow<List<ActiveSessionInfo>> = _activeSessions.asStateFlow()
 
@@ -98,6 +101,7 @@ class DspEngineManager(context: Context) {
 
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            if (sessionSuspended) return
             dspScope.launch {
                 reconcileSessionsInternal()
             }
@@ -111,16 +115,33 @@ class DspEngineManager(context: Context) {
         }
     }
 
-    fun stopAndReleaseAll() {
+    fun resumeSession(config: PersistedDspConfig) {
+        latestConfig = config
+        sessionSuspended = false
+        startCallbacks()
+        applyConfig(config)
+    }
+
+    fun stopAndReleaseAllImmediate() {
+        sessionSuspended = true
         if (playbackCallbackRegistered) {
             playbackCallbackRegistered = false
             runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
         }
+        val snapshot = activeBundles.values.toList()
+        activeBundles.clear()
+        snapshot.forEach { it.releaseSafe() }
+        _activeSessions.value = emptyList()
+        _engineStatusMessage.value = "Stopped (Closed from Recents)"
         dspScope.launch {
             activeBundles.values.forEach { it.releaseSafe() }
             activeBundles.clear()
             publishSessionSnapshot()
         }
+    }
+
+    fun stopAndReleaseAll() {
+        stopAndReleaseAllImmediate()
     }
 
     /**
@@ -136,8 +157,9 @@ class DspEngineManager(context: Context) {
         if (sessionId <= 0) return
         val pkg = packageName?.takeIf { it.isNotBlank() } ?: "media.session.$sessionId"
         knownAppSessions[sessionId] = pkg
+        if (sessionSuspended) return
         dspScope.launch {
-            if (latestConfig.dspEnabled) {
+            if (!sessionSuspended && latestConfig.dspEnabled) {
                 attachOrUpdateSessionInternal(sessionId, pkg)
                 publishSessionSnapshot()
             }
@@ -155,7 +177,9 @@ class DspEngineManager(context: Context) {
 
     fun applyConfig(config: PersistedDspConfig) {
         latestConfig = config
+        if (sessionSuspended) return
         dspScope.launch {
+            if (sessionSuspended) return@launch
             reconcileSessionsInternal()
             if (config.dspEnabled) {
                 applyParametersToAllBundles(config)
@@ -165,6 +189,13 @@ class DspEngineManager(context: Context) {
     }
 
     private fun reconcileSessionsInternal() {
+        if (sessionSuspended) {
+            activeBundles.values.forEach { it.releaseSafe() }
+            activeBundles.clear()
+            _engineStatusMessage.value = "Stopped (Closed from Recents)"
+            publishSessionSnapshot()
+            return
+        }
         val cfg = latestConfig
         if (!cfg.dspEnabled) {
             activeBundles.values.forEach { it.releaseSafe() }

@@ -8,19 +8,31 @@ import androidx.core.content.ContextCompat
 import com.equiliser.dsp.EquiliserApp
 import com.equiliser.dsp.service.EquiliserDspService
 
+/**
+ * Listens for player audio sessions and boot events.
+ * Respects user preference: ignores background session/boot wakeups unless either
+ * the Equiliser app session is currently active OR `permanentBackgroundMode` is explicitly enabled.
+ */
 class AudioSessionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         val app = context.applicationContext as? EquiliserApp ?: return
+        val cfg = app.repository.configFlow.value
 
         when (action) {
             AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
+                if (!cfg.permanentBackgroundMode && !app.isSessionActive) {
+                    return
+                }
                 val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
                 val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
                 if (sessionId > 0) {
+                    if (cfg.permanentBackgroundMode) {
+                        app.ensureSessionActive()
+                    }
                     app.dspEngine.onAppAudioSessionOpened(sessionId, pkg)
-                    if (app.repository.configFlow.value.dspEnabled) {
+                    if (cfg.dspEnabled && cfg.permanentBackgroundMode) {
                         val svcIntent = Intent(context, EquiliserDspService::class.java).apply {
                             this.action = EquiliserDspService.ACTION_SESSION_OPENED
                             putExtra(EquiliserDspService.EXTRA_SESSION_ID, sessionId)
@@ -39,8 +51,9 @@ class AudioSessionReceiver : BroadcastReceiver() {
             }
 
             Intent.ACTION_BOOT_COMPLETED -> {
-                if (app.repository.configFlow.value.dspEnabled) {
-                    EquiliserDspService.ensureRunning(context)
+                if (cfg.permanentBackgroundMode && cfg.dspEnabled) {
+                    app.ensureSessionActive()
+                    EquiliserDspService.ensureRunning(context, permanentBackground = true)
                 }
             }
         }

@@ -1,5 +1,6 @@
 package com.equiliser.dsp.ui
 
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,9 +51,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.equiliser.dsp.audio.DolbyConflictDetector
 import com.equiliser.dsp.model.EqPreset
 import com.equiliser.dsp.model.OutputDeviceProfile
+import com.equiliser.dsp.model.PersistedDspConfig
+import com.equiliser.dsp.model.VisualizerFrame
+import com.equiliser.dsp.overlay.EdgeLightingOverlayView
 import com.equiliser.dsp.ui.components.DynamicsAndSpatialSection
 import com.equiliser.dsp.ui.components.EdgeLightingCard
 import com.equiliser.dsp.ui.components.EqualizerBandsSection
@@ -74,6 +80,7 @@ import com.equiliser.dsp.ui.theme.TextPrimary
 import com.equiliser.dsp.ui.theme.TextSecondary
 import com.equiliser.dsp.viewmodel.EquiliserUiState
 import com.equiliser.dsp.viewmodel.EquiliserViewModel
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,149 +108,166 @@ fun EquiliserScreen(
         }
     }
 
-    Scaffold(
-        containerColor = AmoledPitchBlack,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(AmoledPitchBlack)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(PaddingValues(bottom = innerPadding.calculateBottomPadding()))
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // 1. AMOLED Header + Stealth Status + Master DSP Power Switch
-            HeaderBar(
-                dspEnabled = state.config.dspEnabled,
-                stealthMode = state.config.stealthNotificationMode,
-                outputProfile = state.connectedOutput.profile,
-                outputDeviceName = state.connectedOutput.deviceName,
-                onToggleDsp = { viewModel.setDspEnabled(!state.config.dspEnabled) }
-            )
-
-            // 2. Moto G82 Dolby Atmos Conflict Alert Card (Dismissible + 1-Tap Sound/Dolby Settings)
-            if (state.dolbyStatus.isDetected && !state.config.dolbyAlertDismissed) {
-                DolbyConflictCard(
-                    label = state.dolbyStatus.label,
-                    details = state.dolbyStatus.details,
-                    onOpenDolbySettings = { DolbyConflictDetector.launchDolbyOrSoundSettings(context) },
-                    onDismiss = { viewModel.dismissDolbyAlert() }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = AmoledPitchBlack,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AmoledPitchBlack)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(PaddingValues(bottom = innerPadding.calculateBottomPadding()))
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 1. AMOLED Header + Zero-Notification Status + Master DSP Power Switch
+                HeaderBar(
+                    dspEnabled = state.config.dspEnabled,
+                    permanentBackgroundMode = state.config.permanentBackgroundMode,
+                    outputProfile = state.connectedOutput.profile,
+                    outputDeviceName = state.connectedOutput.deviceName,
+                    onToggleDsp = { viewModel.setDspEnabled(!state.config.dspEnabled) }
                 )
+
+                // 2. Moto G82 Dolby Atmos Conflict Alert Card (Dismissible + 1-Tap Sound/Dolby Settings)
+                if (state.dolbyStatus.isDetected && !state.config.dolbyAlertDismissed) {
+                    DolbyConflictCard(
+                        label = state.dolbyStatus.label,
+                        details = state.dolbyStatus.details,
+                        onOpenDolbySettings = { DolbyConflictDetector.launchDolbyOrSoundSettings(context) },
+                        onDismiss = { viewModel.dismissDolbyAlert() }
+                    )
+                }
+
+                // 3. 16+ Pro Audiophile Preset Selector + Output Device Auto-Switch
+                PresetAndOutputCard(
+                    allPresets = state.allPresets,
+                    activePreset = state.activePreset,
+                    isModified = state.config.isModifiedFromPreset,
+                    autoDeviceSwitch = state.config.autoDeviceSwitch,
+                    outputDeviceName = state.connectedOutput.deviceName,
+                    onSelectPreset = { viewModel.selectPreset(it) },
+                    onOpenManager = { showPresetSheet = true },
+                    onQuickSave = { showSaveDialog = true },
+                    onToggleAutoDevice = { viewModel.setAutoDeviceSwitch(it) }
+                )
+
+                // 4. Multi-Style Live Audio Visualizer (8 Modes + Sensitivity, Speed & Palettes)
+                LiveVisualizerCard(
+                    frameFlow = viewModel.visualizerFrame,
+                    enabled = state.config.visualizerEnabled,
+                    style = state.config.visualizerStyle,
+                    palette = state.config.visualizerPalette,
+                    sensitivity = state.config.visualizerSensitivity,
+                    smoothing = state.config.visualizerSmoothing,
+                    hasRecordAudioPermission = state.permissions.hasRecordAudio,
+                    onToggleEnabled = { viewModel.setVisualizerEnabled(it) },
+                    onSelectStyle = { viewModel.setVisualizerStyle(it) },
+                    onSelectPalette = { viewModel.setVisualizerPalette(it) },
+                    onSensitivityChange = { viewModel.setVisualizerSensitivity(it) },
+                    onSmoothingChange = { viewModel.setVisualizerSmoothing(it) },
+                    onRequestAudioPermission = onRequestRecordAudioPermission
+                )
+
+                // 5. Reactive pOLED Screen Edge Glow (In-App Zero-Notification Default + Optional Auto-Detaching Overlay)
+                EdgeLightingCard(
+                    enabled = state.config.edgeLightingEnabled,
+                    overlayOverOtherApps = state.config.edgeOverlayOverOtherApps,
+                    canDrawOverlays = state.permissions.canDrawOverlays,
+                    triggerMode = state.config.edgeTriggerMode,
+                    thicknessDp = state.config.edgeThicknessDp,
+                    glowBlurDp = state.config.edgeGlowBlurDp,
+                    opacity = state.config.edgeOpacity,
+                    speed = state.config.edgeSpeed,
+                    colorTheme = state.config.edgeColorTheme,
+                    customColorArgb = state.config.edgeCustomColorArgb,
+                    onToggleEnabled = { enabled ->
+                        if (enabled && !state.permissions.hasRecordAudio) {
+                            onRequestRecordAudioPermission()
+                        }
+                        viewModel.setEdgeLightingEnabled(context, enabled)
+                    },
+                    onToggleOverlayOverOtherApps = { enabled ->
+                        if (enabled && !state.permissions.hasRecordAudio) {
+                            onRequestRecordAudioPermission()
+                        }
+                        viewModel.setEdgeOverlayOverOtherApps(context, enabled)
+                    },
+                    onRequestOverlayPermission = { viewModel.openOverlayPermissionSettings(context) },
+                    onTriggerModeChange = { viewModel.setEdgeTriggerMode(it) },
+                    onThicknessChange = { viewModel.setEdgeThicknessDp(it) },
+                    onGlowBlurChange = { viewModel.setEdgeGlowBlurDp(it) },
+                    onOpacityChange = { viewModel.setEdgeOpacity(it) },
+                    onSpeedChange = { viewModel.setEdgeSpeed(it) },
+                    onColorThemeChange = { viewModel.setEdgeColorTheme(it) },
+                    onCustomColorChange = { viewModel.setEdgeCustomColorArgb(it) }
+                )
+
+                // 6. Interactive Real-Time Bezier Frequency Response Graph
+                FrequencyResponseGraph(
+                    bands = state.config.bands,
+                    bassBoostPercent = state.config.bassBoostPercent,
+                    effectivePreampDb = state.effectivePreampDb,
+                    netOutputPeakDb = state.netOutputPeakDb,
+                    limiterEnabled = state.config.limiterEnabled,
+                    dspEnabled = state.config.dspEnabled,
+                    stageMode = state.config.stageMode,
+                    selectedBandIndex = state.selectedBandIndex,
+                    onSelectBand = { viewModel.selectBand(it) }
+                )
+
+                // 7. 10-Band Parametric + Graphic Equalizer Faders & Stage Routing
+                EqualizerBandsSection(
+                    bands = state.config.bands,
+                    selectedBandIndex = state.selectedBandIndex,
+                    stageMode = state.config.stageMode,
+                    dspEnabled = state.config.dspEnabled,
+                    onSelectBand = { viewModel.selectBand(it) },
+                    onBandGainChange = { idx, db -> viewModel.setBandGain(idx, db) },
+                    onBandQChange = { idx, q -> viewModel.setBandQFactor(idx, q) },
+                    onStageModeChange = { mode -> viewModel.setStageMode(mode) },
+                    onResetFlat = { viewModel.resetAllBandsFlat() }
+                )
+
+                // 8. Anti-Clipping Preamp, 4-Band MBC, Limiter, Bass Shelf, Stereo Widener & Background Lifecycle
+                DynamicsAndSpatialSection(
+                    preampDb = state.config.preampDb,
+                    effectivePreampDb = state.effectivePreampDb,
+                    autoPreamp = state.config.autoPreamp,
+                    limiterEnabled = state.config.limiterEnabled,
+                    mbcEnabled = state.config.mbcEnabled,
+                    bassBoostPercent = state.config.bassBoostPercent,
+                    virtualizerPercent = state.config.virtualizerPercent,
+                    attachGlobalMix = state.config.attachGlobalMix,
+                    permanentBackgroundMode = state.config.permanentBackgroundMode,
+                    isBatteryUnrestricted = state.permissions.isBatteryUnrestricted,
+                    activeSessions = state.activeSessions,
+                    engineStatus = state.engineStatus,
+                    onPreampChange = { viewModel.setPreampDb(it) },
+                    onAutoPreampChange = { viewModel.setAutoPreamp(it) },
+                    onLimiterChange = { viewModel.setLimiterEnabled(it) },
+                    onMbcChange = { viewModel.setMbcEnabled(it) },
+                    onBassBoostChange = { viewModel.setBassBoostPercent(it) },
+                    onVirtualizerChange = { viewModel.setVirtualizerPercent(it) },
+                    onAttachGlobalMixChange = { viewModel.setAttachGlobalMix(it) },
+                    onPermanentBackgroundChange = { viewModel.setPermanentBackgroundMode(context, it) },
+                    onRequestBatteryWhitelist = { viewModel.requestBatteryOptimizationWhitelist(context) }
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
             }
+        }
 
-            // 3. 16+ Pro Audiophile Preset Selector + Output Device Auto-Switch
-            PresetAndOutputCard(
-                allPresets = state.allPresets,
-                activePreset = state.activePreset,
-                isModified = state.config.isModifiedFromPreset,
-                autoDeviceSwitch = state.config.autoDeviceSwitch,
-                outputDeviceName = state.connectedOutput.deviceName,
-                onSelectPreset = { viewModel.selectPreset(it) },
-                onOpenManager = { showPresetSheet = true },
-                onQuickSave = { showSaveDialog = true },
-                onToggleAutoDevice = { viewModel.setAutoDeviceSwitch(it) }
+        // Zero-Notification In-App Reactive Edge Glow (no SYSTEM_ALERT_WINDOW needed!)
+        if (state.config.edgeLightingEnabled) {
+            InAppEdgeGlowOverlay(
+                config = state.config,
+                frameFlow = viewModel.visualizerFrame
             )
-
-            // 4. Multi-Style Live Audio Visualizer (8 Modes + Sensitivity, Speed & Palettes)
-            LiveVisualizerCard(
-                frameFlow = viewModel.visualizerFrame,
-                enabled = state.config.visualizerEnabled,
-                style = state.config.visualizerStyle,
-                palette = state.config.visualizerPalette,
-                sensitivity = state.config.visualizerSensitivity,
-                smoothing = state.config.visualizerSmoothing,
-                hasRecordAudioPermission = state.permissions.hasRecordAudio,
-                onToggleEnabled = { viewModel.setVisualizerEnabled(it) },
-                onSelectStyle = { viewModel.setVisualizerStyle(it) },
-                onSelectPalette = { viewModel.setVisualizerPalette(it) },
-                onSensitivityChange = { viewModel.setVisualizerSensitivity(it) },
-                onSmoothingChange = { viewModel.setVisualizerSmoothing(it) },
-                onRequestAudioPermission = onRequestRecordAudioPermission
-            )
-
-            // 5. System-Wide Reactive Screen Edge-Lighting Overlay (Bass & Vocal Border)
-            EdgeLightingCard(
-                enabled = state.config.edgeLightingEnabled,
-                canDrawOverlays = state.permissions.canDrawOverlays,
-                triggerMode = state.config.edgeTriggerMode,
-                thicknessDp = state.config.edgeThicknessDp,
-                glowBlurDp = state.config.edgeGlowBlurDp,
-                opacity = state.config.edgeOpacity,
-                speed = state.config.edgeSpeed,
-                colorTheme = state.config.edgeColorTheme,
-                customColorArgb = state.config.edgeCustomColorArgb,
-                onToggleEnabled = { enabled ->
-                    if (enabled && !state.permissions.hasRecordAudio) {
-                        onRequestRecordAudioPermission()
-                    }
-                    viewModel.setEdgeLightingEnabled(context, enabled)
-                },
-                onRequestOverlayPermission = { viewModel.openOverlayPermissionSettings(context) },
-                onTriggerModeChange = { viewModel.setEdgeTriggerMode(it) },
-                onThicknessChange = { viewModel.setEdgeThicknessDp(it) },
-                onGlowBlurChange = { viewModel.setEdgeGlowBlurDp(it) },
-                onOpacityChange = { viewModel.setEdgeOpacity(it) },
-                onSpeedChange = { viewModel.setEdgeSpeed(it) },
-                onColorThemeChange = { viewModel.setEdgeColorTheme(it) },
-                onCustomColorChange = { viewModel.setEdgeCustomColorArgb(it) }
-            )
-
-            // 6. Interactive Real-Time Bezier Frequency Response Graph
-            FrequencyResponseGraph(
-                bands = state.config.bands,
-                bassBoostPercent = state.config.bassBoostPercent,
-                effectivePreampDb = state.effectivePreampDb,
-                netOutputPeakDb = state.netOutputPeakDb,
-                limiterEnabled = state.config.limiterEnabled,
-                dspEnabled = state.config.dspEnabled,
-                stageMode = state.config.stageMode,
-                selectedBandIndex = state.selectedBandIndex,
-                onSelectBand = { viewModel.selectBand(it) }
-            )
-
-            // 7. 10-Band Parametric + Graphic Equalizer Faders & Stage Routing
-            EqualizerBandsSection(
-                bands = state.config.bands,
-                selectedBandIndex = state.selectedBandIndex,
-                stageMode = state.config.stageMode,
-                dspEnabled = state.config.dspEnabled,
-                onSelectBand = { viewModel.selectBand(it) },
-                onBandGainChange = { idx, db -> viewModel.setBandGain(idx, db) },
-                onBandQChange = { idx, q -> viewModel.setBandQFactor(idx, q) },
-                onStageModeChange = { mode -> viewModel.setStageMode(mode) },
-                onResetFlat = { viewModel.resetAllBandsFlat() }
-            )
-
-            // 8. Anti-Clipping Preamp, 4-Band MBC, Limiter, Bass Shelf, Stereo Widener & Stealth Service
-            DynamicsAndSpatialSection(
-                preampDb = state.config.preampDb,
-                effectivePreampDb = state.effectivePreampDb,
-                autoPreamp = state.config.autoPreamp,
-                limiterEnabled = state.config.limiterEnabled,
-                mbcEnabled = state.config.mbcEnabled,
-                bassBoostPercent = state.config.bassBoostPercent,
-                virtualizerPercent = state.config.virtualizerPercent,
-                attachGlobalMix = state.config.attachGlobalMix,
-                stealthNotificationMode = state.config.stealthNotificationMode,
-                isBatteryUnrestricted = state.permissions.isBatteryUnrestricted,
-                activeSessions = state.activeSessions,
-                engineStatus = state.engineStatus,
-                onPreampChange = { viewModel.setPreampDb(it) },
-                onAutoPreampChange = { viewModel.setAutoPreamp(it) },
-                onLimiterChange = { viewModel.setLimiterEnabled(it) },
-                onMbcChange = { viewModel.setMbcEnabled(it) },
-                onBassBoostChange = { viewModel.setBassBoostPercent(it) },
-                onVirtualizerChange = { viewModel.setVirtualizerPercent(it) },
-                onAttachGlobalMixChange = { viewModel.setAttachGlobalMix(it) },
-                onStealthNotificationChange = { viewModel.setStealthNotificationMode(it) },
-                onRequestBatteryWhitelist = { viewModel.requestBatteryOptimizationWhitelist(context) }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 
@@ -307,9 +331,30 @@ fun EquiliserScreen(
 }
 
 @Composable
+private fun InAppEdgeGlowOverlay(
+    config: PersistedDspConfig,
+    frameFlow: StateFlow<VisualizerFrame>
+) {
+    val frame by frameFlow.collectAsStateWithLifecycle()
+    AndroidView(
+        factory = { ctx ->
+            EdgeLightingOverlayView(ctx).apply {
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+        },
+        update = { view ->
+            view.updateState(config, frame)
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
 private fun HeaderBar(
     dspEnabled: Boolean,
-    stealthMode: Boolean,
+    permanentBackgroundMode: Boolean,
     outputProfile: OutputDeviceProfile,
     outputDeviceName: String,
     onToggleDsp: () -> Unit
@@ -338,8 +383,8 @@ private fun HeaderBar(
                     Text(
                         text = when {
                             !dspEnabled -> "BYPASSED"
-                            stealthMode -> "STEALTH DSP ON"
-                            else -> "64-BIT DSP ON"
+                            permanentBackgroundMode -> "24/7 PERMANENT DSP"
+                            else -> "ZERO-NOTIF DSP ON"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (dspEnabled) AccentEmerald else TextMuted,

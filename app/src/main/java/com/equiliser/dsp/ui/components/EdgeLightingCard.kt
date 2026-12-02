@@ -74,6 +74,7 @@ private val CUSTOM_NEON_SWATCHES = listOf(
 @Composable
 fun EdgeLightingCard(
     enabled: Boolean,
+    overlayOverOtherApps: Boolean,
     canDrawOverlays: Boolean,
     triggerMode: EdgeTriggerMode,
     thicknessDp: Float,
@@ -83,6 +84,7 @@ fun EdgeLightingCard(
     colorTheme: EdgeColorTheme,
     customColorArgb: Long,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleOverlayOverOtherApps: (Boolean) -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onTriggerModeChange: (EdgeTriggerMode) -> Unit,
     onThicknessChange: (Float) -> Unit,
@@ -108,7 +110,7 @@ fun EdgeLightingCard(
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
             width = 1.dp,
-            color = if (enabled && canDrawOverlays) AccentCyan.copy(alpha = 0.55f) else AmoledBorderSubtle
+            color = if (enabled) AccentCyan.copy(alpha = 0.55f) else AmoledBorderSubtle
         )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -132,16 +134,18 @@ fun EdgeLightingCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "REACTIVE EDGE GLOW (SYSTEM-WIDE)",
+                            text = "REACTIVE pOLED EDGE GLOW",
                             style = MaterialTheme.typography.labelMedium,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (enabled) {
-                                "${triggerMode.shortLabel} • ${colorTheme.title} • Auto-hides on pause"
-                            } else {
-                                "Sleek pOLED bass & vocal border light over Spotify, YouTube & Home"
+                            text = when {
+                                !enabled -> "Zero-notification pOLED bass & vocal border light"
+                                overlayOverOtherApps && canDrawOverlays ->
+                                    "${triggerMode.shortLabel} • Outside-App Overlay (Auto-detaches on pause)"
+                                else ->
+                                    "${triggerMode.shortLabel} • In-App Mode (0 System Notifications)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (enabled) AccentEmerald else TextMuted
@@ -168,7 +172,7 @@ fun EdgeLightingCard(
                     }
 
                     Switch(
-                        checked = enabled && canDrawOverlays,
+                        checked = enabled,
                         onCheckedChange = onToggleEnabled,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.Black,
@@ -181,7 +185,7 @@ fun EdgeLightingCard(
                 }
             }
 
-            if (enabled && !canDrawOverlays) {
+            if (enabled && overlayOverOtherApps && !canDrawOverlays) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -197,7 +201,7 @@ fun EdgeLightingCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Grant 'Display over other apps' so Edge Glow renders across all apps.",
+                            text = "Grant 'Display over other apps' for outside-app Edge Glow (or keep OFF for 0-notification In-App Glow).",
                             style = MaterialTheme.typography.labelSmall,
                             color = AccentAmber,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -225,6 +229,42 @@ fun EdgeLightingCard(
                     border = BorderStroke(1.dp, AmoledBorderSubtle)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Overlay Over Other Apps (Spotify / YouTube)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (overlayOverOtherApps) {
+                                        "ON: Shows over other apps ONLY while music plays; detaches immediately on pause"
+                                    } else {
+                                        "OFF: In-App Edge Glow only • Zero Android 'displayed over other apps' notification"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                            }
+                            Switch(
+                                checked = overlayOverOtherApps && canDrawOverlays,
+                                onCheckedChange = onToggleOverlayOverOtherApps,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.Black,
+                                    checkedTrackColor = AccentCyan,
+                                    uncheckedThumbColor = TextSecondary,
+                                    uncheckedTrackColor = Color.Black,
+                                    uncheckedBorderColor = AmoledBorderSubtle
+                                )
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "FREQUENCY TRIGGER MODE",
                             style = MaterialTheme.typography.labelSmall,
