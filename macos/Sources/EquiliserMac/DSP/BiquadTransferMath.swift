@@ -1,0 +1,137 @@
+import Foundation
+
+/// Exact 64-bit RBJ Biquad Peaking & Sub-Bass Shelf coefficient generator
+/// formatted directly for Apple Silicon Accelerate `vDSP_biquadm_CreateSetupD`.
+public enum BiquadTransferMath {
+
+    public struct NormalizedSection: Equatable {
+        public let b0: Double
+        public let b1: Double
+        public let b2: Double
+        public let a1: Double
+        public let a2: Double
+
+        public static let identity = NormalizedSection(b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0)
+    }
+
+    public static func peakingSection(
+        centerHz: Double,
+        gainDb: Double,
+        qFactor: Double,
+        sampleRate: Double
+    ) -> NormalizedSection {
+        guard abs(gainDb) >= 0.005 else { return .identity }
+        let fs = max(sampleRate, 8000.0)
+        let fc = min(max(centerHz, 16.0), fs * 0.46)
+        let q = min(max(qFactor, DspConstants.minQFactor), DspConstants.maxQFactor)
+        let a = pow(10.0, gainDb / 40.0)
+        let w0 = 2.0 * Double.pi * fc / fs
+        let cosW0 = cos(w0)
+        let alpha = sin(w0) / (2.0 * q)
+
+        let b0 = 1.0 + alpha * a
+        let b1 = -2.0 * cosW0
+        let b2 = 1.0 - alpha * a
+        let a0 = 1.0 + alpha / a
+        let a1 = -2.0 * cosW0
+        let a2 = 1.0 - alpha / a
+
+        return NormalizedSection(
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0
+        )
+    }
+
+    public static func subBassShelfSection(
+        bassBoostPercent: Double,
+        sampleRate: Double
+    ) -> NormalizedSection {
+        let shelfDb = (min(max(bassBoostPercent, 0.0), 100.0) / 100.0) * 7.5
+        guard shelfDb >= 0.02 else { return .identity }
+        let fs = max(sampleRate, 8000.0)
+        let fc = 85.0
+        let q = 0.72
+        let a = pow(10.0, shelfDb / 40.0)
+        let w0 = 2.0 * Double.pi * fc / fs
+        let cosW0 = cos(w0)
+        let alpha = sin(w0) / (2.0 * q)
+        let twoSqrt = 2.0 * sqrt(a) * alpha
+
+        let b0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrt)
+        let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
+        let b2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrt)
+        let a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrt
+        let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
+        let a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrt
+
+        return NormalizedSection(
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0
+        )
+    }
+
+    public static func sectionMagnitudeDb(_ s: NormalizedSection, freqHz: Double, sampleRate: Double) -> Double {
+        let w = 2.0 * Double.pi * min(max(freqHz, 16.0), sampleRate * 0.48) / sampleRate
+        let c1 = cos(w)
+        let s1 = sin(w)
+        let c2 = cos(2.0 * w)
+        let s2 = sin(2.0 * w)
+
+        let numRe = s.b0 + s.b1 * c1 + s.b2 * c2
+        let numIm = -(s.b1 * s1 + s.b2 * s2)
+        let denRe = 1.0 + s.a1 * c1 + s.a2 * c2
+        let denIm = -(s.a1 * s1 + s.a2 * s2)
+
+        let magSq = max((numRe * numRe + numIm * numIm) / max(denRe * denRe + denIm * denIm, 1e-18), 1e-18)
+        return 10.0 * log10(magSq)
+    }
+
+    public static func compositeResponseCurve(
+        bands: [EqBandConfig],
+        bassBoostPercent: Double,
+        sampleRate: Double = 48000.0,
+        pointCount: Int = 200
+    ) -> [(freqHz: Double, gainDb: Double)] {
+        let shelf = subBassShelfSection(bassBoostPercent: bassBoostPercent, sampleRate: sampleRate)
+        let peaks = bands.filter(\.enabled).map {
+            peakingSection(centerHz: $0.frequencyHz, gainDb: $0.gainDb, qFactor: $0.qFactor, sampleRate: sampleRate)
+        }
+        let lnMin = log(20.0)
+        let lnMax = log(20000.0)
+
+        return (0..<pointCount).map { idx in
+            let t = Double(idx) / Double(max(pointCount - 1, 1))
+            let f = exp(lnMin + t * (lnMax - lnMin))
+            var total = sectionMagnitudeDb(shelf, freqHz: f, sampleRate: sampleRate)
+            for p in peaks {
+                total += sectionMagnitudeDb(p, freqHz: f, sampleRate: sampleRate)
+            }
+            return (f, total)
+        }
+    }
+
+    public static func maxPositivePeakDb(bands: [EqBandConfig], bassBoostPercent: Double) -> Double {
+        let curve = compositeResponseCurve(bands: bands, bassBoostPercent: bassBoostPercent, pointCount: 160)
+        return max(0.0, curve.map(\.gainDb).max() ?? 0.0)
+    }
+
+    public static func effectivePreampDb(
+        manualPreampDb: Double,
+        autoPreamp: Bool,
+        bands: [EqBandConfig],
+        bassBoostPercent: Double
+    ) -> Double {
+        let clampedManual = min(max(manualPreampDb, DspConstants.minPreampDb), DspConstants.maxPreampDb)
+        guard autoPreamp else { return clampedManual }
+        let peak = maxPositivePeakDb(bands: bands, bassBoostPercent: bassBoostPercent)
+        let attenuation = peak > 0.05 ? (peak + 0.2) : 0.0
+        let headroomSafe = min(clampedManual - attenuation, -attenuation)
+        return min(max(headroomSafe, -24.0), DspConstants.maxPreampDb)
+    }
+}

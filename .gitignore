@@ -8,3 +8,6 @@ local.properties
 *.jks
 .DS_Store
 .gravitas/
+macos/.build/
+macos/.swiftpm/
+dist/

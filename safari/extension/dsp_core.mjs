@@ -1,0 +1,752 @@
+// Equiliser DSP Core — Universal Apple Silicon Safari WebKit & Cross-Platform Engine (v2.2.0)
+// Shared by Safari Web Extension, Safari Hi-Res Web Studio, and automated test suite.
+
+export const ISO_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+export const ISO_SHORT_LABELS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+export const ISO_FULL_LABELS = [
+  "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz",
+  "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"
+];
+
+export const DEFAULT_Q = 1.41;
+
+function makeBands(gains, qs = []) {
+  return ISO_FREQUENCIES.map((frequencyHz, index) => ({
+    index,
+    frequencyHz,
+    gainDb: Math.round(Math.max(-12, Math.min(12, gains[index] ?? 0)) * 10) / 10,
+    qFactor: Math.round(Math.max(0.5, Math.min(4.0, qs[index] ?? DEFAULT_Q)) * 100) / 100,
+    enabled: true
+  }));
+}
+
+export const LEGACY_PRESET_ALIASES = {
+  harman_target: "harman_over_ear_2018",
+  autoeq_tws: "harman_ie_tws",
+  clean_sub_bass: "sub_bass_cannon_808",
+  crystal_vocals: "podcast_clear_speech",
+  acoustic_soundstage: "acoustic_ghazal_unplugged",
+  cinema_gaming: "dolby_cinema_pro",
+  night_loudness: "lofi_chill_fletcher"
+};
+
+export const BUILT_IN_PRESETS = [
+  {
+    id: "m4_air_speakers_master",
+    name: "MacBook Air M4 (4-Speaker Studio)",
+    subtitle: "Calibrated for M4 Air 4-speaker array: controlled 62 Hz warmth, -1.8 dB @ 250 Hz desk-reflection cut & holographic vocal clarity",
+    category: "Apple Silicon",
+    isBuiltIn: true,
+    bands: makeBands(
+      [1.4, 3.8, 1.2, -1.8, -0.8, 0.8, 2.4, 2.6, 1.8, 2.6],
+      [1.10, 1.05, 1.35, 1.75, 1.50, 1.30, 1.20, 1.28, 1.45, 0.92]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 10,
+    virtualizerPercent: 22,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "harman_over_ear_2018",
+    name: "Harman Over-Ear 2018 Reference",
+    subtitle: "Gold-standard audiophile target for M4 3.5mm high-impedance jack: clean sub-bass shelf, zero 250 Hz mud & silky highs",
+    category: "Audiophile",
+    isBuiltIn: true,
+    bands: makeBands(
+      [4.2, 3.6, 0.8, -1.0, 0.0, 0.7, 2.6, 2.8, 1.2, 2.0],
+      [0.85, 1.05, 1.40, 1.65, 1.41, 1.35, 1.18, 1.28, 1.55, 0.90]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 12,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "harman_ie_tws",
+    name: "Harman IE (In-Ear / TWS Master)",
+    subtitle: "Fixes bloated wireless mid-bass (-2.8 dB @ 125–250 Hz), fills hollow mids & tames 8 kHz sibilance",
+    category: "Audiophile",
+    isBuiltIn: true,
+    bands: makeBands(
+      [2.8, 1.0, -2.6, -2.8, 0.4, 1.8, 3.2, 2.9, -1.8, 1.6],
+      [0.95, 1.25, 1.30, 1.40, 1.41, 1.30, 1.20, 1.35, 2.30, 1.05]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 6,
+    virtualizerPercent: 14,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "crinacle_ief_sub",
+    name: "Crinacle IEF Neutral + Sub-Bass Boost",
+    subtitle: "Dead-flat studio midrange with tactile sub-bass kick below 80 Hz and linear upper-harmonic extension",
+    category: "Audiophile",
+    isBuiltIn: true,
+    bands: makeBands(
+      [5.0, 3.8, 0.4, -0.4, 0.0, 0.2, 1.6, 1.8, 0.4, 1.2],
+      [0.82, 1.05, 1.60, 1.75, 1.41, 1.41, 1.30, 1.40, 1.65, 1.00]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 20,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "sony_xm5_warm",
+    name: "Sony WH-1000XM5 Warm Signature",
+    subtitle: "Lush analog low-end warmth, full-bodied vocals & smooth fatigue-free treble roll-off",
+    category: "Signature",
+    isBuiltIn: true,
+    bands: makeBands(
+      [4.0, 4.4, 2.6, 1.0, -0.4, 0.6, 1.8, 1.2, -0.8, 0.6],
+      [0.90, 1.00, 1.20, 1.35, 1.41, 1.35, 1.25, 1.40, 1.60, 1.00]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 18,
+    virtualizerPercent: 18,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "airpods_pro_2_adaptive",
+    name: "Apple AirPods Pro 2 Adaptive Curve",
+    subtitle: "Balanced vocal-forward clarity, tight controlled punch & effortless top-octave air on macOS Safari",
+    category: "Signature",
+    isBuiltIn: true,
+    bands: makeBands(
+      [3.0, 2.4, 0.2, -1.2, 0.5, 1.6, 2.8, 2.4, 1.0, 2.2],
+      [0.95, 1.15, 1.45, 1.60, 1.35, 1.25, 1.20, 1.35, 1.50, 0.95]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 8,
+    virtualizerPercent: 15,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "sennheiser_hd600_800s",
+    name: "Sennheiser HD600 / HD800S Soundstage",
+    subtitle: "Reference open-back timbre, lifelike midrange intimacy & hyper-detailed holographic staging",
+    category: "Audiophile",
+    isBuiltIn: true,
+    bands: makeBands(
+      [2.4, 1.8, 0.4, 0.0, 0.8, 1.4, 2.2, 2.6, 3.0, 3.4],
+      [0.90, 1.15, 1.41, 1.41, 1.25, 1.20, 1.25, 1.30, 1.20, 0.88]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 5,
+    virtualizerPercent: 38,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "dolby_cinema_pro",
+    name: "Dolby Atmos Cinema Pro (Spatial)",
+    subtitle: "Expansive M/S surround stage, crisp 1–4 kHz movie dialogue & theatrical LFE sub-bass rumble",
+    category: "Cinema & Spatial",
+    isBuiltIn: true,
+    bands: makeBands(
+      [5.4, 4.0, -1.6, -1.8, 0.6, 2.4, 3.5, 3.8, 2.8, 2.4],
+      [0.88, 1.08, 1.55, 1.65, 1.40, 1.25, 1.20, 1.22, 1.35, 1.00]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 25,
+    virtualizerPercent: 52,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "sub_bass_cannon_808",
+    name: "Pure Sub-Bass Cannon (Clean 808s)",
+    subtitle: "Massive +7.5 dB @ 31 Hz & +5.5 dB @ 62 Hz with tight -2.5 dB @ 250 Hz anti-mud vocal cut",
+    category: "Bass & Club",
+    isBuiltIn: true,
+    bands: makeBands(
+      [7.5, 5.5, 1.0, -2.5, -0.8, 0.5, 1.6, 2.0, 1.6, 1.4],
+      [0.82, 1.02, 1.45, 1.85, 1.50, 1.41, 1.35, 1.35, 1.40, 1.05]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 35,
+    virtualizerPercent: 10,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "punchy_club_edm",
+    name: "Punchy Club & EDM Festival",
+    subtitle: "Visceral 62 Hz chest slam, clean vocal drop, sparkling 8–16 kHz hi-hats & wide festival stereo",
+    category: "Bass & Club",
+    isBuiltIn: true,
+    bands: makeBands(
+      [5.8, 6.2, 2.2, -1.8, -1.0, 0.8, 2.2, 3.0, 3.8, 3.6],
+      [0.90, 1.12, 1.35, 1.75, 1.45, 1.40, 1.30, 1.25, 1.20, 0.92]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 26,
+    virtualizerPercent: 32,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "bollywood_hindi_vocals",
+    name: "Bollywood & Hindi Vocals Master",
+    subtitle: "Silky lead vocals forward (1.5–3.5 kHz), punchy tabla/dholak transients & lush harmonium/strings",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [3.2, 3.8, 1.4, -1.4, 0.8, 2.4, 3.6, 3.2, 1.8, 2.6],
+      [0.95, 1.15, 1.35, 1.70, 1.35, 1.20, 1.15, 1.25, 1.45, 0.95]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 14,
+    virtualizerPercent: 22,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "acoustic_ghazal_unplugged",
+    name: "Acoustic, Ghazal & Unplugged",
+    subtitle: "Intimate wood/tabla resonance, airy 8–16 kHz string shimmer & zero artificial bass bloat",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [1.2, 2.0, 1.4, 0.4, 0.8, 1.6, 2.4, 2.6, 3.6, 3.8],
+      [1.00, 1.15, 1.30, 1.41, 1.35, 1.25, 1.25, 1.25, 1.12, 0.88]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 4,
+    virtualizerPercent: 30,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "lofi_chill_fletcher",
+    name: "Lo-Fi Chill & Late Night (Fletcher-Munson)",
+    subtitle: "Cozy equal-loudness low-volume warmth with plush sub-bass & soft rolled-off upper treble",
+    category: "Cinema & Spatial",
+    isBuiltIn: true,
+    bands: makeBands(
+      [4.8, 3.8, 2.0, 0.4, -0.8, -1.4, -1.0, -0.4, 1.4, 1.8],
+      [0.88, 1.05, 1.25, 1.40, 1.40, 1.30, 1.35, 1.45, 1.30, 1.00]
+    ),
+    preampDb: -1.0,
+    autoPreamp: true,
+    bassBoostPercent: 16,
+    virtualizerPercent: 16,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "podcast_clear_speech",
+    name: "Podcast & Clear Speech",
+    subtitle: "Cuts 31–125 Hz AC/traffic rumble and elevates 2–4 kHz consonant intelligibility",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [-6.5, -4.5, -2.2, -0.8, 1.4, 3.4, 4.2, 3.8, 0.8, -0.6],
+      [0.85, 1.05, 1.35, 1.55, 1.35, 1.20, 1.15, 1.25, 1.80, 1.20]
+    ),
+    preampDb: 0.5,
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "competitive_gaming_fps",
+    name: "Competitive Gaming (Footsteps & Directional)",
+    subtitle: "Tames booming 62–125 Hz explosions & sharpens 2–8 kHz footsteps, reloads & spatial cues",
+    category: "Cinema & Spatial",
+    isBuiltIn: true,
+    bands: makeBands(
+      [-2.5, -3.5, -3.0, -1.2, 0.8, 2.2, 4.2, 4.6, 3.8, 1.8],
+      [1.00, 1.20, 1.35, 1.50, 1.40, 1.30, 1.18, 1.20, 1.30, 1.15]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 48,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "rock_metal_clarity",
+    name: "Rock & Metal Clarity",
+    subtitle: "Tightens fast double-kick drums, adds 1–4 kHz electric guitar crunch & controls cymbal glare",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [3.8, 4.2, 0.8, -2.2, -0.6, 2.0, 3.4, 3.2, 1.0, 2.4],
+      [0.92, 1.15, 1.45, 1.85, 1.50, 1.30, 1.22, 1.30, 1.90, 0.95]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 14,
+    virtualizerPercent: 18,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "studio_flat",
+    name: "Studio Flat Reference (0.0 dB)",
+    subtitle: "Pure uncolored 0.0 dB bit-accurate reference path with active -0.1 dBFS anti-clipping limiter",
+    category: "Audiophile",
+    isBuiltIn: true,
+    bands: makeBands([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  }
+];
+
+export function resolveCanonicalPresetId(id) {
+  if (!id || typeof id !== "string") return "m4_air_speakers_master";
+  return LEGACY_PRESET_ALIASES[id] || id;
+}
+
+export function defaultConfig() {
+  const m4 = BUILT_IN_PRESETS[0];
+  return {
+    dspEnabled: true,
+    attachGlobalMix: true,
+    activePresetId: m4.id,
+    isModifiedFromPreset: false,
+    bands: m4.bands.map((b) => ({ ...b })),
+    preampDb: m4.preampDb,
+    autoPreamp: true,
+    bassBoostPercent: m4.bassBoostPercent,
+    virtualizerPercent: m4.virtualizerPercent,
+    limiterEnabled: true,
+    mbcEnabled: true,
+    stageMode: m4.stageMode,
+    permanentBackgroundMode: false,
+    stealthNotificationMode: true,
+    visualizerEnabled: true,
+    visualizerStyle: "BEZIER_FLUID_WAVE",
+    visualizerPalette: "CYAN_EMERALD",
+    visualizerSensitivity: 1.15,
+    visualizerSmoothing: 0.58,
+    edgeLightingEnabled: false,
+    edgeOverlayOverOtherApps: false,
+    edgeTriggerMode: "FULL_SPECTRUM",
+    edgeThicknessDp: 2.6,
+    edgeGlowBlurDp: 12.0,
+    edgeOpacity: 0.85,
+    edgeSpeed: 1.0,
+    edgeColorTheme: "CYBER_CYAN",
+    edgeCustomColorArgb: 0xff00e5ff,
+    autoDeviceSwitch: true,
+    devicePresetMap: {
+      SPEAKER: "m4_air_speakers_master",
+      WIRED_HEADPHONES: "harman_over_ear_2018",
+      BLUETOOTH: "airpods_pro_2_adaptive",
+      USB_DAC: "crinacle_ief_sub"
+    },
+    customPresets: []
+  };
+}
+
+export function sanitizeConfig(raw) {
+  const base = defaultConfig();
+  if (!raw || typeof raw !== "object") return base;
+  const bands = Array.isArray(raw.bands) && raw.bands.length === 10
+    ? raw.bands.map((b, idx) => ({
+        index: idx,
+        frequencyHz: ISO_FREQUENCIES[idx],
+        gainDb: Math.round(Math.max(-12, Math.min(12, Number(b.gainDb) || 0)) * 10) / 10,
+        qFactor: Math.round(Math.max(0.5, Math.min(4.0, Number(b.qFactor) || DEFAULT_Q)) * 100) / 100,
+        enabled: b.enabled !== false
+      }))
+    : base.bands;
+
+  return {
+    ...base,
+    ...raw,
+    activePresetId: resolveCanonicalPresetId(raw.activePresetId),
+    bands,
+    preampDb: Math.max(-15, Math.min(15, Number(raw.preampDb) || 0)),
+    bassBoostPercent: Math.max(0, Math.min(100, Number(raw.bassBoostPercent) || 0)),
+    virtualizerPercent: Math.max(0, Math.min(100, Number(raw.virtualizerPercent) || 0)),
+    customPresets: Array.isArray(raw.customPresets) ? raw.customPresets : []
+  };
+}
+
+// RBJ Biquad Magnitude Evaluation (48 kHz Reference)
+export function peakingSectionCoeffs(centerHz, gainDb, qFactor, sampleRate = 48000) {
+  if (Math.abs(gainDb) < 0.005) {
+    return { b0: 1, b1: 0, b2: 0, a1: 0, a2: 0 };
+  }
+  const fs = Math.max(sampleRate, 8000);
+  const fc = Math.max(16, Math.min(fs * 0.46, centerHz));
+  const q = Math.max(0.5, Math.min(4.0, qFactor));
+  const A = Math.pow(10, gainDb / 40);
+  const w0 = (2 * Math.PI * fc) / fs;
+  const cosW0 = Math.cos(w0);
+  const alpha = Math.sin(w0) / (2 * q);
+
+  const b0 = 1 + alpha * A;
+  const b1 = -2 * cosW0;
+  const b2 = 1 - alpha * A;
+  const a0 = 1 + alpha / A;
+  const a1 = -2 * cosW0;
+  const a2 = 1 - alpha / A;
+
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+export function subBassShelfCoeffs(bassBoostPercent, sampleRate = 48000) {
+  const shelfDb = (Math.max(0, Math.min(100, bassBoostPercent)) / 100) * 7.5;
+  if (shelfDb < 0.02) {
+    return { b0: 1, b1: 0, b2: 0, a1: 0, a2: 0 };
+  }
+  const fs = Math.max(sampleRate, 8000);
+  const fc = 85.0;
+  const q = 0.72;
+  const A = Math.pow(10, shelfDb / 40);
+  const w0 = (2 * Math.PI * fc) / fs;
+  const cosW0 = Math.cos(w0);
+  const alpha = Math.sin(w0) / (2 * q);
+  const twoSqrt = 2 * Math.sqrt(A) * alpha;
+
+  const b0 = A * ((A + 1) - (A - 1) * cosW0 + twoSqrt);
+  const b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
+  const b2 = A * ((A + 1) - (A - 1) * cosW0 - twoSqrt);
+  const a0 = (A + 1) + (A - 1) * cosW0 + twoSqrt;
+  const a1 = -2 * ((A - 1) + (A + 1) * cosW0);
+  const a2 = (A + 1) + (A - 1) * cosW0 - twoSqrt;
+
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+export function evalSectionMagnitudeDb(s, freqHz, sampleRate = 48000) {
+  const w = (2 * Math.PI * Math.max(16, Math.min(sampleRate * 0.48, freqHz))) / sampleRate;
+  const c1 = Math.cos(w);
+  const s1 = Math.sin(w);
+  const c2 = Math.cos(2 * w);
+  const s2 = Math.sin(2 * w);
+
+  const numRe = s.b0 + s.b1 * c1 + s.b2 * c2;
+  const numIm = -(s.b1 * s1 + s.b2 * s2);
+  const denRe = 1 + s.a1 * c1 + s.a2 * c2;
+  const denIm = -(s.a1 * s1 + s.a2 * s2);
+
+  const magSq = Math.max((numRe * numRe + numIm * numIm) / Math.max(denRe * denRe + denIm * denIm, 1e-18), 1e-18);
+  return 10 * Math.log10(magSq);
+}
+
+export function compositeResponseCurve(bands, bassBoostPercent = 0, pointCount = 160, sampleRate = 48000) {
+  const shelf = subBassShelfCoeffs(bassBoostPercent, sampleRate);
+  const peaks = (bands || [])
+    .filter((b) => b.enabled !== false)
+    .map((b) => peakingSectionCoeffs(b.frequencyHz, b.gainDb, b.qFactor, sampleRate));
+
+  const lnMin = Math.log(20);
+  const lnMax = Math.log(20000);
+  const out = [];
+  for (let i = 0; i < pointCount; i++) {
+    const t = i / Math.max(pointCount - 1, 1);
+    const freqHz = Math.exp(lnMin + t * (lnMax - lnMin));
+    let gainDb = evalSectionMagnitudeDb(shelf, freqHz, sampleRate);
+    for (const p of peaks) {
+      gainDb += evalSectionMagnitudeDb(p, freqHz, sampleRate);
+    }
+    out.push({ freqHz, gainDb });
+  }
+  return out;
+}
+
+export function maxPositivePeakDb(bands, bassBoostPercent = 0) {
+  const curve = compositeResponseCurve(bands, bassBoostPercent, 140);
+  let maxDb = 0;
+  for (const pt of curve) {
+    if (pt.gainDb > maxDb) maxDb = pt.gainDb;
+  }
+  return maxDb;
+}
+
+export function effectivePreampDb(manualPreampDb, autoPreamp, bands, bassBoostPercent = 0) {
+  const clamped = Math.max(-15, Math.min(15, Number(manualPreampDb) || 0));
+  if (!autoPreamp) return clamped;
+  const peak = maxPositivePeakDb(bands, bassBoostPercent);
+  const headroomCeiling = peak > 0.05 ? -(peak + 0.2) : 0;
+  const safe = Math.min(clamped - (peak > 0.05 ? peak + 0.2 : 0), headroomCeiling);
+  return Math.max(-24, Math.min(15, Math.round(safe * 10) / 10));
+}
+
+// AutoEQ Parser & Exporter (`GraphicEQ:` + Parametric APO)
+export function parseAutoEqText(rawText, suggestedName = "AutoEQ Import") {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) {
+    throw new Error("Empty AutoEQ text file");
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+
+  const graphicLine = lines.find((l) => /^graphiceq:/i.test(l));
+  if (graphicLine) {
+    const payload = graphicLine.slice(graphicLine.indexOf(":") + 1).trim();
+    const points = parseFreqPairs(payload);
+    if (points.length < 3) {
+      throw new Error("GraphicEQ line requires at least 3 valid frequency-gain pairs");
+    }
+    return buildPresetFromPoints(points, suggestedName);
+  }
+
+  const filterRegex = /Filter\s+\d+\s*:\s*ON\s+(PK|PEQ|LSC|LS|HSC|HS)\s+Fc\s+([0-9.]+)\s*Hz\s+Gain\s+([+-]?[0-9.]+)\s*dB(?:\s+(?:Q|BW\s+Oct)\s+([0-9.]+))?/i;
+  const preampRegex = /Preamp\s*:\s*([+-]?[0-9.]+)\s*dB/i;
+  const filters = [];
+  let explicitPreamp = 0;
+
+  for (const line of lines) {
+    const pm = line.match(preampRegex);
+    if (pm) explicitPreamp = parseFloat(pm[1]) || 0;
+    const fm = line.match(filterRegex);
+    if (fm) {
+      filters.push({
+        type: fm[1].toUpperCase(),
+        fc: parseFloat(fm[2]),
+        gainDb: parseFloat(fm[3]),
+        q: fm[4] ? parseFloat(fm[4]) : 0.707
+      });
+    }
+  }
+
+  if (filters.length > 0) {
+    return buildPresetFromApoFilters(filters, explicitPreamp, suggestedName);
+  }
+
+  const fallback = parseFreqPairs(trimmed);
+  if (fallback.length >= 5) {
+    return buildPresetFromPoints(fallback, suggestedName);
+  }
+
+  throw new Error("Unrecognized AutoEQ format. Expected 'GraphicEQ:' or Parametric APO filters.");
+}
+
+function parseFreqPairs(payload) {
+  const map = new Map();
+  for (const seg of payload.split(/[;\n]/)) {
+    const tokens = seg.trim().split(/[\s,]+/).filter(Boolean);
+    if (tokens.length < 2) continue;
+    const freqHz = Number(tokens[0]);
+    const gainDb = Number(tokens[1]);
+    if (Number.isFinite(freqHz) && Number.isFinite(gainDb) && freqHz >= 10 && freqHz <= 24000 && gainDb >= -40 && gainDb <= 40) {
+      map.set(freqHz, gainDb);
+    }
+  }
+  return Array.from(map.entries())
+    .map(([freqHz, gainDb]) => ({ freqHz, gainDb }))
+    .sort((a, b) => a.freqHz - b.freqHz);
+}
+
+function interpolateLogFreq(points, targetHz) {
+  if (targetHz <= points[0].freqHz) return points[0].gainDb;
+  if (targetHz >= points[points.length - 1].freqHz) return points[points.length - 1].gainDb;
+  const targetLn = Math.log(targetHz);
+  for (let i = 0; i < points.length - 1; i++) {
+    const l = points[i];
+    const r = points[i + 1];
+    if (targetHz >= l.freqHz && targetHz <= r.freqHz) {
+      const span = Math.max(Math.log(r.freqHz) - Math.log(l.freqHz), 1e-9);
+      const t = Math.max(0, Math.min(1, (targetLn - Math.log(l.freqHz)) / span));
+      return l.gainDb + t * (r.gainDb - l.gainDb);
+    }
+  }
+  return 0;
+}
+
+function buildPresetFromPoints(points, suggestedName) {
+  const gains = points.map((p) => p.gainDb);
+  const maxGain = Math.max(...gains);
+  const minGain = Math.min(...gains);
+  let offset = 0;
+  if (maxGain <= 0.2 && minGain < -6.0) {
+    const mids = points.filter((p) => p.freqHz >= 100 && p.freqHz <= 6000);
+    const avg = mids.length > 0
+      ? mids.reduce((acc, p) => acc + p.gainDb, 0) / mids.length
+      : (maxGain + minGain) / 2;
+    offset = -avg;
+  }
+
+  const bands = ISO_FREQUENCIES.map((frequencyHz, index) => {
+    const raw = interpolateLogFreq(points, frequencyHz) + offset;
+    return {
+      index,
+      frequencyHz,
+      gainDb: Math.round(Math.max(-12, Math.min(12, raw)) * 10) / 10,
+      qFactor: points.length > 20 ? 1.41 : 1.35,
+      enabled: true
+    };
+  });
+
+  const cleanName = String(suggestedName || "AutoEQ Import").replace(/\.txt$/i, "").trim() || "AutoEQ Import";
+  const randomSuffix = Math.random().toString(16).slice(2, 10);
+  return {
+    id: `custom_${randomSuffix}`,
+    name: cleanName,
+    subtitle: `Imported from ${points.length}-band AutoEQ GraphicEQ profile`,
+    category: "Imported",
+    isBuiltIn: false,
+    bands,
+    preampDb: 0,
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  };
+}
+
+function evaluateApoFilterDb(filter, evalHz) {
+  if (Math.abs(filter.gainDb) < 0.01) return 0;
+  const fs = 48000;
+  const A = Math.pow(10, filter.gainDb / 40);
+  const w0 = (2 * Math.PI * Math.max(20, Math.min(20000, filter.fc))) / fs;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const q = Math.max(0.2, Math.min(10, filter.q));
+  const alpha = sinW0 / (2 * q);
+
+  let b0, b1, b2, a0, a1, a2;
+  if (filter.type === "LSC" || filter.type === "LS") {
+    const twoSqrt = 2 * Math.sqrt(A) * alpha;
+    b0 = A * ((A + 1) - (A - 1) * cosW0 + twoSqrt);
+    b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
+    b2 = A * ((A + 1) - (A - 1) * cosW0 - twoSqrt);
+    a0 = (A + 1) + (A - 1) * cosW0 + twoSqrt;
+    a1 = -2 * ((A - 1) + (A + 1) * cosW0);
+    a2 = (A + 1) + (A - 1) * cosW0 - twoSqrt;
+  } else if (filter.type === "HSC" || filter.type === "HS") {
+    const twoSqrt = 2 * Math.sqrt(A) * alpha;
+    b0 = A * ((A + 1) + (A - 1) * cosW0 + twoSqrt);
+    b1 = -2 * A * ((A - 1) + (A + 1) * cosW0);
+    b2 = A * ((A + 1) + (A - 1) * cosW0 - twoSqrt);
+    a0 = (A + 1) - (A - 1) * cosW0 + twoSqrt;
+    a1 = 2 * ((A - 1) - (A + 1) * cosW0);
+    a2 = (A + 1) - (A - 1) * cosW0 - twoSqrt;
+  } else {
+    b0 = 1 + alpha * A;
+    b1 = -2 * cosW0;
+    b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A;
+    a1 = -2 * cosW0;
+    a2 = 1 - alpha / A;
+  }
+
+  return evalSectionMagnitudeDb(
+    { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 },
+    evalHz,
+    fs
+  );
+}
+
+function buildPresetFromApoFilters(filters, explicitPreamp, suggestedName) {
+  const bands = ISO_FREQUENCIES.map((frequencyHz, index) => {
+    let sumDb = 0;
+    for (const f of filters) sumDb += evaluateApoFilterDb(f, frequencyHz);
+    let nearestPeak = null;
+    let bestDist = Infinity;
+    for (const f of filters) {
+      if (f.type === "PK" || f.type === "PEQ") {
+        const d = Math.abs(Math.log(f.fc) - Math.log(frequencyHz));
+        if (d < bestDist) {
+          bestDist = d;
+          nearestPeak = f;
+        }
+      }
+    }
+    const tunedQ = nearestPeak && bestDist < 0.25
+      ? Math.max(0.5, Math.min(4.0, nearestPeak.q))
+      : DEFAULT_Q;
+
+    return {
+      index,
+      frequencyHz,
+      gainDb: Math.round(Math.max(-12, Math.min(12, sumDb)) * 10) / 10,
+      qFactor: Math.round(tunedQ * 100) / 100,
+      enabled: true
+    };
+  });
+
+  const cleanName = String(suggestedName || "AutoEQ Parametric").replace(/\.txt$/i, "").trim() || "AutoEQ Parametric";
+  const randomSuffix = Math.random().toString(16).slice(2, 10);
+  return {
+    id: `custom_${randomSuffix}`,
+    name: cleanName,
+    subtitle: `Imported from ${filters.length}-filter Parametric AutoEQ profile`,
+    category: "Imported",
+    isBuiltIn: false,
+    bands,
+    preampDb: explicitPreamp < 0 ? 0 : Math.max(-15, Math.min(15, explicitPreamp)),
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  };
+}
+
+export function exportGraphicEqText(preset) {
+  const pairs = (preset.bands || []).map((b, idx) => {
+    const f = Math.round(b.frequencyHz || ISO_FREQUENCIES[idx]);
+    const g = Number(b.gainDb || 0).toFixed(1);
+    return `${f} ${g}`;
+  });
+  return `GraphicEQ: ${pairs.join("; ")}\n`;
+}
+
+export function createBackupPayload(config) {
+  const clean = sanitizeConfig(config);
+  return {
+    version: 3,
+    exportedAtEpochMs: Date.now(),
+    activePresetId: clean.activePresetId,
+    autoDeviceSwitch: clean.autoDeviceSwitch,
+    devicePresetMap: clean.devicePresetMap,
+    customPresets: clean.customPresets,
+    currentConfig: clean
+  };
+}
+
+export function mergeBackupPayload(currentConfig, rawJsonString) {
+  const parsed = typeof rawJsonString === "string" ? JSON.parse(rawJsonString) : rawJsonString;
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Invalid JSON backup payload");
+  }
+  const incomingPresets = Array.isArray(parsed.customPresets) ? parsed.customPresets : [];
+  const base = parsed.currentConfig ? sanitizeConfig(parsed.currentConfig) : sanitizeConfig(currentConfig);
+  const existingIds = new Set((base.customPresets || []).map((p) => p.id));
+  for (const p of incomingPresets) {
+    if (p && p.id && !existingIds.has(p.id)) {
+      base.customPresets.push({ ...p, isBuiltIn: false });
+      existingIds.add(p.id);
+    }
+  }
+  if (parsed.devicePresetMap && typeof parsed.devicePresetMap === "object") {
+    base.devicePresetMap = { ...base.devicePresetMap, ...parsed.devicePresetMap };
+  }
+  return sanitizeConfig(base);
+}

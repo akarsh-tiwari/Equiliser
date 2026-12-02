@@ -1,0 +1,378 @@
+import Accelerate
+import Foundation
+
+/// Lock-guarded, zero-allocation realtime Apple Silicon `Accelerate` (`vDSP`) 64-bit Audio DSP Kernel.
+///
+/// Signal Chain on Apple M-Series (`arm64` NEON/AMX):
+/// 1. Headroom-compensated Preamp (`effectivePreampDb`)
+/// 2. 11-Section 64-bit `vDSP_biquadD` Cascade (`<90 Hz` Sub-Bass Shelf + 10 Parametric RBJ Peaking Bands)
+/// 3. 4-Band-inspired Soft-Knee Dynamic Contour (`mbcEnabled`)
+/// 4. Phase-Coherent Mid/Side Stereo Soundstage Widener (`virtualizerPercent`)
+/// 5. Stereo-Linked `-0.1 dBFS` (`0.98855`) Fast-Attack Brickwall Peak Limiter (`limiterEnabled`)
+/// 6. 1024-Point Hann-Windowed `vDSP_DFT` Spectrum & Waveform Analyzer for ProMotion 60/120Hz UI
+public final class AccelerateDspKernel {
+
+    private static let sectionCount = 11 // 1 Sub-Bass Low-Shelf + 10 ISO Peaking Bands
+    private static let fftLength = 1024
+    private static let maxFrames = 4096
+
+    private let lock = NSLock()
+
+    private var sampleRate: Double = 48000.0
+    private var config: PersistedDspConfig = PersistedDspConfig()
+
+    private var biquadSetup: vDSP_biquad_SetupD?
+    private var delayLeft = [Double](repeating: 0.0, count: 2 * sectionCount + 2)
+    private var delayRight = [Double](repeating: 0.0, count: 2 * sectionCount + 2)
+
+    private var leftDoubleIn = [Double](repeating: 0.0, count: maxFrames)
+    private var rightDoubleIn = [Double](repeating: 0.0, count: maxFrames)
+    private var leftDoubleOut = [Double](repeating: 0.0, count: maxFrames)
+    private var rightDoubleOut = [Double](repeating: 0.0, count: maxFrames)
+
+    private var linearPreamp: Double = 1.0
+    private var stereoWidthFactor: Double = 1.0
+    private var limiterEnvelope: Double = 1.0
+    private var compressorEnvelope: Double = 0.0
+
+    // FFT & Visualizer Ring Buffer
+    private let dftRealSetup: vDSP_DFT_Setup?
+    private var hannWindow = [Float](repeating: 0.0, count: fftLength)
+    private var monoRing = [Float](repeating: 0.0, count: fftLength)
+    private var ringWriteIndex: Int = 0
+    private var fftWindowed = [Float](repeating: 0.0, count: fftLength)
+    private var fftImagZero = [Float](repeating: 0.0, count: fftLength)
+    private var fftOutReal = [Float](repeating: 0.0, count: fftLength)
+    private var fftOutImag = [Float](repeating: 0.0, count: fftLength)
+
+    private let logBinEdges: [Double]
+    private var smoothBins = [Float](repeating: 0.0, count: DspConstants.visualizerBinCount)
+    private var peakHoldBins = [Float](repeating: 0.0, count: DspConstants.visualizerBinCount)
+    private var smoothWave = [Float](repeating: 0.0, count: DspConstants.visualizerWavePoints)
+    private var smoothBass: Float = 0.0
+    private var smoothVocal: Float = 0.0
+    private var smoothHigh: Float = 0.0
+    private var phaseAccumulator: Float = 0.0
+    private var lastActiveAudioTimestamp: TimeInterval = 0.0
+
+    public init(sampleRate: Double = 48000.0) {
+        self.sampleRate = max(sampleRate, 8000.0)
+        self.dftRealSetup = vDSP_DFT_zop_CreateSetup(
+            nil,
+            vDSP_Length(Self.fftLength),
+            .FORWARD
+        )
+        vDSP_hann_window(&hannWindow, vDSP_Length(Self.fftLength), Int32(vDSP_HANN_NORM))
+
+        let lnMin = log(24.0)
+        let lnMax = log(17500.0)
+        self.logBinEdges = (0...DspConstants.visualizerBinCount).map { idx in
+            let t = Double(idx) / Double(DspConstants.visualizerBinCount)
+            return exp(lnMin + t * (lnMax - lnMin))
+        }
+
+        rebuildFilterSetupLocked()
+    }
+
+    deinit {
+        if let setup = biquadSetup {
+            vDSP_biquad_DestroySetupD(setup)
+        }
+        if let dft = dftRealSetup {
+            vDSP_DFT_DestroySetup(dft)
+        }
+    }
+
+    public func updateConfig(_ newConfig: PersistedDspConfig, sampleRate newRate: Double? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let rateChanged: Bool
+        if let nr = newRate, abs(nr - sampleRate) > 1.0 {
+            sampleRate = max(nr, 8000.0)
+            rateChanged = true
+        } else {
+            rateChanged = false
+        }
+
+        let filtersChanged = rateChanged ||
+            config.bands != newConfig.bands ||
+            abs(config.bassBoostPercent - newConfig.bassBoostPercent) > 0.05 ||
+            config.stageMode != newConfig.stageMode
+
+        config = newConfig
+
+        let effDb = BiquadTransferMath.effectivePreampDb(
+            manualPreampDb: newConfig.preampDb,
+            autoPreamp: newConfig.autoPreamp,
+            bands: newConfig.bands,
+            bassBoostPercent: newConfig.bassBoostPercent
+        )
+        linearPreamp = pow(10.0, effDb / 20.0)
+        // 0% -> 1.0x normal stereo; 100% -> 1.85x holographic M/S soundstage width
+        stereoWidthFactor = 1.0 + (min(max(newConfig.virtualizerPercent, 0.0), 100.0) / 100.0) * 0.85
+
+        if filtersChanged {
+            rebuildFilterSetupLocked()
+        }
+    }
+
+    private func rebuildFilterSetupLocked() {
+        var flatCoeffs = [Double]()
+        flatCoeffs.reserveCapacity(5 * Self.sectionCount)
+
+        let shelf = BiquadTransferMath.subBassShelfSection(
+            bassBoostPercent: config.bassBoostPercent,
+            sampleRate: sampleRate
+        )
+        flatCoeffs.append(contentsOf: [shelf.b0, shelf.b1, shelf.b2, shelf.a1, shelf.a2])
+
+        for i in 0..<10 {
+            let section: BiquadTransferMath.NormalizedSection
+            if i < config.bands.count && config.bands[i].enabled {
+                let b = config.bands[i]
+                section = BiquadTransferMath.peakingSection(
+                    centerHz: b.frequencyHz,
+                    gainDb: b.gainDb,
+                    qFactor: b.qFactor,
+                    sampleRate: sampleRate
+                )
+            } else {
+                section = .identity
+            }
+            flatCoeffs.append(contentsOf: [section.b0, section.b1, section.b2, section.a1, section.a2])
+        }
+
+        let oldSetup = biquadSetup
+        biquadSetup = flatCoeffs.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return nil }
+            return vDSP_biquad_CreateSetupD(base, vDSP_Length(Self.sectionCount))
+        }
+        if let old = oldSetup {
+            vDSP_biquad_DestroySetupD(old)
+        }
+    }
+
+    /// Processes planar Float32 stereo buffers in-place on CoreAudio's realtime thread.
+    public func processStereoInPlace(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) {
+        guard frameCount > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+
+        let count = min(frameCount, Self.maxFrames)
+        let cfg = config
+
+        if !cfg.dspEnabled {
+            ingestVisualizerSamplesLocked(left: left, right: right, count: count)
+            return
+        }
+
+        // Convert Float32 -> Float64 via vDSP_vspdp
+        vDSP_vspdp(left, 1, &leftDoubleIn, 1, vDSP_Length(count))
+        vDSP_vspdp(right, 1, &rightDoubleIn, 1, vDSP_Length(count))
+
+        // Apply headroom-safe Preamp via vDSP_vsmulD
+        var gain = linearPreamp
+        vDSP_vsmulD(leftDoubleIn, 1, &gain, &leftDoubleIn, 1, vDSP_Length(count))
+        vDSP_vsmulD(rightDoubleIn, 1, &gain, &rightDoubleIn, 1, vDSP_Length(count))
+
+        // Execute 11-section 64-bit cascaded biquad EQ on Apple Silicon SIMD units
+        if let setup = biquadSetup {
+            vDSP_biquadD(setup, &delayLeft, leftDoubleIn, 1, &leftDoubleOut, 1, vDSP_Length(count))
+            vDSP_biquadD(setup, &delayRight, rightDoubleIn, 1, &rightDoubleOut, 1, vDSP_Length(count))
+        } else {
+            for i in 0..<count {
+                leftDoubleOut[i] = leftDoubleIn[i]
+                rightDoubleOut[i] = rightDoubleIn[i]
+            }
+        }
+
+        let useMbc = cfg.mbcEnabled
+        let useLimiter = cfg.limiterEnabled
+        let width = stereoWidthFactor
+        let useWidth = width > 1.005
+
+        // -0.1 dBFS ceiling = 10^(-0.1 / 20) = 0.9885530946569389
+        let ceiling = 0.9885530946569389
+        let attackCoeff = exp(-1.0 / (0.001 * sampleRate))   // 1.0 ms fast brickwall attack
+        let releaseCoeff = exp(-1.0 / (0.060 * sampleRate))  // 60.0 ms smooth musical release
+        let compAttack = exp(-1.0 / (0.008 * sampleRate))
+        let compRelease = exp(-1.0 / (0.095 * sampleRate))
+
+        for i in 0..<count {
+            var l = leftDoubleOut[i]
+            var r = rightDoubleOut[i]
+
+            // Gentle studio soft-knee dynamic glue
+            if useMbc {
+                let det = max(abs(l), abs(r))
+                if det > compressorEnvelope {
+                    compressorEnvelope = compAttack * compressorEnvelope + (1.0 - compAttack) * det
+                } else {
+                    compressorEnvelope = compRelease * compressorEnvelope + (1.0 - compRelease) * det
+                }
+                if compressorEnvelope > 0.22 {
+                    let overRatio = compressorEnvelope / 0.22
+                    let compGain = pow(overRatio, -0.24) * 1.04
+                    l *= compGain
+                    r *= compGain
+                }
+            }
+
+            // Phase-coherent Mid/Side stereo soundstage widener
+            if useWidth {
+                let mid = 0.5 * (l + r)
+                let side = 0.5 * (l - r) * width
+                l = mid + side
+                r = mid - side
+            }
+
+            // Stereo-linked -0.1 dBFS Brickwall Peak Limiter
+            if useLimiter {
+                let peak = max(abs(l), abs(r))
+                let targetGain = peak > ceiling ? (ceiling / peak) : 1.0
+                if targetGain < limiterEnvelope {
+                    limiterEnvelope = attackCoeff * limiterEnvelope + (1.0 - attackCoeff) * targetGain
+                } else {
+                    limiterEnvelope = releaseCoeff * limiterEnvelope + (1.0 - releaseCoeff) * targetGain
+                }
+                l *= limiterEnvelope
+                r *= limiterEnvelope
+            }
+
+            left[i] = Float(min(max(l, -0.999), 0.999))
+            right[i] = Float(min(max(r, -0.999), 0.999))
+        }
+
+        ingestVisualizerSamplesLocked(left: left, right: right, count: count)
+    }
+
+    private func ingestVisualizerSamplesLocked(
+        left: UnsafePointer<Float>,
+        right: UnsafePointer<Float>,
+        count: Int
+    ) {
+        var peakSignal: Float = 0.0
+        for i in 0..<count {
+            let mono = 0.5 * (left[i] + right[i])
+            monoRing[ringWriteIndex] = mono
+            ringWriteIndex = (ringWriteIndex + 1) & (Self.fftLength - 1)
+            let a = abs(mono)
+            if a > peakSignal { peakSignal = a }
+        }
+        if peakSignal > 0.0025 {
+            lastActiveAudioTimestamp = ProcessInfo.processInfo.systemUptime
+        }
+    }
+
+    /// Computes the latest 32-bin logarithmic FFT & 64-point waveform frame on demand for the UI.
+    public func snapshotVisualizerFrame() -> VisualizerFrame {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let active = (now - lastActiveAudioTimestamp) < 0.45
+        let cfg = config
+        let sens = Float(min(max(cfg.visualizerSensitivity, 0.4), 2.5))
+        let smooth = Float(min(max(cfg.visualizerSmoothing, 0.15), 0.85))
+        let attackAlpha = min(max(0.28 + smooth * 0.55, 0.20), 0.88)
+        let releaseAlpha = min(max(0.08 + smooth * 0.28, 0.08), 0.42)
+
+        var targetBins = [Float](repeating: 0.0, count: DspConstants.visualizerBinCount)
+        var targetWave = [Float](repeating: 0.0, count: DspConstants.visualizerWavePoints)
+
+        if active, let dft = dftRealSetup {
+            // Unwrap ring buffer in chronological order and apply Hann window
+            for i in 0..<Self.fftLength {
+                let idx = (ringWriteIndex + i) & (Self.fftLength - 1)
+                fftWindowed[i] = monoRing[idx] * hannWindow[i]
+            }
+
+            let step = Self.fftLength / DspConstants.visualizerWavePoints
+            for w in 0..<DspConstants.visualizerWavePoints {
+                let idx = (ringWriteIndex + w * step) & (Self.fftLength - 1)
+                targetWave[w] = min(max(monoRing[idx] * sens * 1.4, -1.0), 1.0)
+            }
+
+            vDSP_DFT_Execute(dft, fftWindowed, fftImagZero, &fftOutReal, &fftOutImag)
+
+            let half = Self.fftLength / 2
+            let binHz = sampleRate / Double(Self.fftLength)
+            for b in 0..<DspConstants.visualizerBinCount {
+                let lowHz = logBinEdges[b]
+                let highHz = logBinEdges[b + 1]
+                let startK = max(1, Int(lowHz / binHz))
+                let endK = max(startK, min(half - 1, Int(highHz / binHz)))
+                var sumMag: Float = 0.0
+                var countK: Int = 0
+                if startK <= endK {
+                    for k in startK...endK {
+                        let mag = hypot(fftOutReal[k], fftOutImag[k]) / Float(Self.fftLength)
+                        sumMag += mag
+                        countK += 1
+                    }
+                }
+                let avgMag = countK > 0 ? (sumMag / Float(countK)) : 0.0
+                let pinkTilt = 1.0 + (Float(b) / Float(DspConstants.visualizerBinCount)) * 1.35
+                let scaled = avgMag > 0.00015
+                    ? min(max((20.0 * log10(avgMag * pinkTilt * 420.0 + 1.0)) / 34.0, 0.0), 1.0)
+                    : 0.0
+                targetBins[b] = min(max(scaled * sens, 0.0), 1.0)
+            }
+        }
+
+        for i in 0..<DspConstants.visualizerBinCount {
+            let cur = smoothBins[i]
+            let tgt = targetBins[i]
+            let alpha = tgt > cur ? attackAlpha : releaseAlpha
+            let next = cur + (tgt - cur) * alpha
+            smoothBins[i] = next < 0.004 ? 0.0 : min(max(next, 0.0), 1.0)
+            if smoothBins[i] >= peakHoldBins[i] {
+                peakHoldBins[i] = smoothBins[i]
+            } else {
+                peakHoldBins[i] = max(peakHoldBins[i] - 0.014, smoothBins[i])
+            }
+        }
+
+        for i in 0..<DspConstants.visualizerWavePoints {
+            smoothWave[i] += (targetWave[i] - smoothWave[i]) * 0.48
+            if abs(smoothWave[i]) < 0.003 { smoothWave[i] = 0.0 }
+        }
+
+        let bassAvg = smoothBins[0..<8].reduce(0, +) / 8.0
+        let vocalAvg = smoothBins[15..<24].reduce(0, +) / 9.0
+        let highAvg = smoothBins[24..<31].reduce(0, +) / 7.0
+
+        let tgtBass = min(max(bassAvg * 1.22, 0.0), 1.0)
+        let tgtVocal = min(max(vocalAvg * 1.18, 0.0), 1.0)
+        let tgtHigh = min(max(highAvg * 1.20, 0.0), 1.0)
+
+        smoothBass += (tgtBass - smoothBass) * (tgtBass > smoothBass ? 0.55 : 0.20)
+        smoothVocal += (tgtVocal - smoothVocal) * (tgtVocal > smoothVocal ? 0.50 : 0.22)
+        smoothHigh += (tgtHigh - smoothHigh) * (tgtHigh > smoothHigh ? 0.50 : 0.24)
+
+        let rms = sqrt(smoothBass * smoothBass * 0.45 + smoothVocal * smoothVocal * 0.35 + smoothHigh * smoothHigh * 0.20)
+
+        if active {
+            let speed = Float(min(max(cfg.edgeSpeed, 0.3), 2.5))
+            phaseAccumulator = (phaseAccumulator + (0.032 + smoothBass * 0.045) * speed)
+                .truncatingRemainder(dividingBy: 2.0 * Float.pi)
+        }
+
+        return VisualizerFrame(
+            spectrum: smoothBins,
+            peakHold: peakHoldBins,
+            waveform: smoothWave,
+            subBassLevel: smoothBass < 0.005 ? 0.0 : smoothBass,
+            vocalMidLevel: smoothVocal < 0.005 ? 0.0 : smoothVocal,
+            highShimmerLevel: smoothHigh < 0.005 ? 0.0 : smoothHigh,
+            overallRms: rms < 0.005 ? 0.0 : min(max(rms, 0.0), 1.0),
+            isAudioActive: active,
+            phaseRad: phaseAccumulator
+        )
+    }
+}

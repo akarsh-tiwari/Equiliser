@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Equiliser DSP — Safari M-Series</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="glass-shell">
+    <header class="topbar">
+      <div>
+        <div class="brand-row">
+          <span class="brand">EQUILISER</span>
+          <span id="statusPill" class="pill active">SAFARI vDSP ON</span>
+        </div>
+        <div id="activePresetSubtitle" class="subtitle">Apple Silicon M-Series WebKit Audio Engine</div>
+      </div>
+      <button id="powerBtn" class="power-btn active" title="Toggle Safari DSP">⏻</button>
+    </header>
+
+    <section class="preset-bar">
+      <select id="presetSelect" aria-label="Select EQ Preset"></select>
+      <button id="resetFlatBtn" class="ghost-btn" title="Reset 10 bands to 0 dB">Flat</button>
+      <button id="saveCustomBtn" class="ghost-btn accent" title="Save custom curve">+ Save</button>
+    </section>
+
+    <section class="canvas-card">
+      <div class="card-head">
+        <span>FREQUENCY RESPONSE &amp; LIVE SPECTRUM</span>
+        <span id="preampReadout" class="mono">Preamp -2.8 dB • -0.1 dBFS SAFE</span>
+      </div>
+      <canvas id="eqCanvas" width="400" height="118"></canvas>
+    </section>
+
+    <section class="faders-card">
+      <div class="card-head">
+        <span>10-BAND PARAMETRIC EQ</span>
+        <label class="q-inline">
+          <span id="selectedBandLabel">62 Hz Q: 1.05</span>
+          <input id="qSlider" type="range" min="0.50" max="4.00" step="0.05" value="1.41" />
+        </label>
+      </div>
+      <div id="fadersGrid" class="faders-grid"></div>
+    </section>
+
+    <section class="controls-grid">
+      <div class="mini-card">
+        <div class="slider-row">
+          <span>Sub-Bass (&lt;90 Hz)</span>
+          <strong id="bassVal">10%</strong>
+        </div>
+        <input id="bassSlider" type="range" min="0" max="100" step="1" value="10" />
+
+        <div class="slider-row">
+          <span>M/S Soundstage</span>
+          <strong id="spatialVal">22%</strong>
+        </div>
+        <input id="spatialSlider" type="range" min="0" max="100" step="1" value="22" />
+      </div>
+
+      <div class="mini-card toggles-col">
+        <label class="toggle-line">
+          <span>Auto-Preamp Guard</span>
+          <input id="autoPreampChk" type="checkbox" checked />
+        </label>
+        <label class="toggle-line">
+          <span>-0.1 dBFS Limiter</span>
+          <input id="limiterChk" type="checkbox" checked />
+        </label>
+        <label class="toggle-line">
+          <span>Safari Edge Glow</span>
+          <input id="edgeGlowChk" type="checkbox" />
+        </label>
+      </div>
+    </section>
+
+    <footer class="footer-actions">
+      <label class="ghost-btn file-btn">
+        Import AutoEQ
+        <input id="autoEqInput" type="file" accept=".txt,text/plain" hidden />
+      </label>
+      <button id="exportJsonBtn" class="ghost-btn">Export JSON</button>
+      <label class="ghost-btn file-btn">
+        Restore JSON
+        <input id="importJsonInput" type="file" accept=".json,application/json" hidden />
+      </label>
+    </footer>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

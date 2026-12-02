@@ -335,6 +335,25 @@ object BuiltInPresets {
             virtualizerPercent = 0f,
             limiterEnabled = true,
             stageMode = EqStageMode.POST_EQ_ONLY
+        ),
+
+        // 17. Apple MacBook Air M4 (4-Speaker Studio Reference — Cross-Platform Sync)
+        EqPreset(
+            id = "m4_air_speakers_master",
+            name = "MacBook Air M4 (4-Speaker Studio)",
+            subtitle = "Calibrated for M4 Air 4-speaker array: controlled 62 Hz warmth, -1.8 dB @ 250 Hz desk-reflection cut & holographic vocal clarity",
+            category = "Apple Silicon",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(1.4f, 3.8f, 1.2f, -1.8f, -0.8f, 0.8f, 2.4f, 2.6f, 1.8f, 2.6f),
+                qs = floatArrayOf(1.10f, 1.05f, 1.35f, 1.75f, 1.50f, 1.30f, 1.20f, 1.28f, 1.45f, 0.92f)
+            ),
+            preampDb = 0.0f,
+            autoPreamp = true,
+            bassBoostPercent = 10f,
+            virtualizerPercent = 22f,
+            limiterEnabled = true,
+            stageMode = EqStageMode.DUAL_PRE_POST
         )
     )
 

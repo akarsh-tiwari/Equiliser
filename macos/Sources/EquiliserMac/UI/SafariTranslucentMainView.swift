@@ -1,0 +1,671 @@
+import AppKit
+import SwiftUI
+
+/// Native macOS Sonoma / Sequoia `NSVisualEffectView` Liquid-Glass Vibrancy Backdrop (Safari aesthetic).
+public struct SafariVibrancyBackground: NSViewRepresentable {
+    public var material: NSVisualEffectView.Material
+    public var blendingMode: NSVisualEffectView.BlendingMode
+
+    public init(
+        material: NSVisualEffectView.Material = .underWindowBackground,
+        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    ) {
+        self.material = material
+        self.blendingMode = blendingMode
+    }
+
+    public func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    public func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+    }
+}
+
+public struct SafariTranslucentMainView: View {
+    @ObservedObject public var store: EquiliserStore
+    @State private var presetSearch: String = ""
+    @State private var selectedCategory: String = "All"
+    @State private var newPresetName: String = ""
+    @State private var showSavePopover: Bool = false
+
+    private let categories = [
+        "All", "Apple Silicon", "Audiophile", "Signature", "Bass & Club", "Genre & Vocal", "Cinema & Spatial", "Custom"
+    ]
+
+    public init(store: EquiliserStore) {
+        self.store = store
+    }
+
+    private var filteredPresets: [EqPreset] {
+        store.allPresets.filter { preset in
+            let matchesCategory: Bool = {
+                if selectedCategory == "All" { return true }
+                if selectedCategory == "Custom" { return !preset.isBuiltIn }
+                return preset.category == selectedCategory
+            }()
+            let matchesQuery = presetSearch.trimmingCharacters(in: .whitespaces).isEmpty ||
+                preset.name.localizedCaseInsensitiveContains(presetSearch) ||
+                preset.subtitle.localizedCaseInsensitiveContains(presetSearch)
+            return matchesCategory && matchesQuery
+        }
+    }
+
+    public var body: some View {
+        ZStack {
+            SafariVibrancyBackground(material: .underWindowBackground, blendingMode: .behindWindow)
+                .ignoresSafeArea()
+
+            NavigationSplitView {
+                presetSidebar
+                    .navigationSplitViewColumnWidth(min: 245, ideal: 270, max: 320)
+            } detail: {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        safariUnifiedHeaderBar
+                        if let banner = store.bannerMessage {
+                            statusBanner(banner)
+                        }
+                        MacFrequencyResponseGraphView(
+                            bands: store.config.bands,
+                            bassBoostPercent: store.config.bassBoostPercent,
+                            effectivePreampDb: store.effectivePreampDb,
+                            netPeakDb: store.netPeakDb,
+                            limiterEnabled: store.config.limiterEnabled,
+                            dspEnabled: store.config.dspEnabled,
+                            selectedBandIndex: store.selectedBandIndex,
+                            onSelectBand: { store.selectedBandIndex = $0 }
+                        )
+                        parametricChannelStripSection
+                        visualizerAndAuditionDeck
+                        dynamicsSpatialAndLifecycleGrid
+                    }
+                    .padding(18)
+                }
+            }
+
+            if store.config.edgeLightingEnabled {
+                MacEdgeGlowBorderView(
+                    config: store.config,
+                    frame: store.visualizerFrame,
+                    cornerRadius: 12
+                )
+                .ignoresSafeArea()
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    // MARK: - Left Safari Vibrancy Preset Sidebar
+
+    private var presetSidebar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "cpu")
+                    .foregroundStyle(.cyan)
+                Text("M-Series Presets (\(store.allPresets.count))")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                Spacer()
+                Button {
+                    newPresetName = (store.activePreset?.name ?? "M4 Curve") + " Custom"
+                    showSavePopover = true
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundStyle(.mint)
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showSavePopover) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Save Custom Preset")
+                            .font(.headline)
+                        TextField("Preset Name", text: $newPresetName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                        HStack {
+                            Spacer()
+                            Button("Cancel") { showSavePopover = false }
+                            Button("Save") {
+                                store.saveCustomPreset(name: newPresetName)
+                                showSavePopover = false
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+
+            TextField("Search Harman, M4, 808, Vocals…", text: $presetSearch)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 12)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(categories, id: \.self) { cat in
+                        Button {
+                            selectedCategory = cat
+                        } label: {
+                            Text(cat)
+                                .font(.system(size: 11, weight: selectedCategory == cat ? .bold : .medium))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(selectedCategory == cat ? Color.cyan.opacity(0.24) : Color.white.opacity(0.06))
+                                )
+                                .foregroundStyle(selectedCategory == cat ? Color.cyan : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+
+            List(filteredPresets) { preset in
+                let isSelected = preset.id == store.config.activePresetId
+                Button {
+                    store.selectPreset(preset.id)
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(isSelected ? Color.mint : Color.white.opacity(0.15))
+                            .frame(width: 7, height: 7)
+                            .padding(.top, 5)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(preset.name)
+                                .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
+                                .foregroundStyle(isSelected ? .white : .primary)
+                            Text(preset.subtitle)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                        if !preset.isBuiltIn {
+                            Button {
+                                store.deleteCustomPreset(preset.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+            }
+            .listStyle(.sidebar)
+
+            Divider()
+
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Button {
+                        store.importAutoEqFilePanel()
+                    } label: {
+                        Label("Import AutoEQ", systemImage: "waveform.badge.plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+
+                    Button {
+                        store.exportCrossPlatformBackupPanel()
+                    } label: {
+                        Label("Export JSON", systemImage: "square.and.arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                }
+
+                Button {
+                    store.importCrossPlatformBackupPanel()
+                } label: {
+                    Label("Restore Android / Safari JSON Backup", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11))
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+            }
+            .padding(10)
+        }
+    }
+
+    // MARK: - Top Safari Unified Capsule Toolbar
+
+    private var safariUnifiedHeaderBar: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text("EQUILISER")
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                    Text(store.config.dspEnabled ? "M-SERIES vDSP ACTIVE" : "BYPASSED")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(store.config.dspEnabled ? Color.mint.opacity(0.20) : Color.white.opacity(0.08))
+                        )
+                        .foregroundStyle(store.config.dspEnabled ? Color.mint : Color.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    Label(
+                        "\(store.connectedOutput.deviceName) • \(Int(store.connectedOutput.sampleRateHz / 1000)) kHz",
+                        systemImage: outputIconName(store.connectedOutput.profile)
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.cyan)
+
+                    if let preset = store.activePreset {
+                        Text("• \(preset.name)\(store.config.isModifiedFromPreset ? " (Edited)" : "")")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Spacer()
+
+            Toggle(isOn: Binding(
+                get: { store.config.autoDeviceSwitch },
+                set: { store.setAutoDeviceSwitch($0) }
+            )) {
+                Text("Auto-Route")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            Button {
+                store.setDspEnabled(!store.config.dspEnabled)
+            } label: {
+                Label(store.config.dspEnabled ? "DSP ON" : "Bypassed", systemImage: "power")
+                    .font(.system(size: 12, weight: .bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule().fill(store.config.dspEnabled ? Color.cyan.opacity(0.25) : Color.white.opacity(0.08))
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.white.opacity(0.05))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                )
+        )
+    }
+
+    private func statusBanner(_ message: String) -> some View {
+        HStack {
+            Image(systemName: "sparkles")
+                .foregroundStyle(.mint)
+            Text(message)
+                .font(.system(size: 12, weight: .medium))
+            Spacer()
+            Button("Dismiss") {
+                store.bannerMessage = nil
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.cyan.opacity(0.14))
+        )
+    }
+
+    // MARK: - 10-Band Parametric Channel Strip
+
+    private var parametricChannelStripSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("10-BAND PARAMETRIC EQUALIZER (31 Hz – 16 kHz)", systemImage: "slider.vertical.3")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if store.selectedBandIndex < store.config.bands.count {
+                    let selBand = store.config.bands[store.selectedBandIndex]
+                    HStack(spacing: 8) {
+                        Text("\(DspConstants.isoFullLabels[selBand.index]) Q-Factor: \(String(format: "%.2f", selBand.qFactor))")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.mint)
+                        Slider(
+                            value: Binding(
+                                get: { selBand.qFactor },
+                                set: { store.updateBandQ(index: selBand.index, qFactor: $0) }
+                            ),
+                            in: DspConstants.minQFactor...DspConstants.maxQFactor
+                        )
+                        .frame(width: 120)
+                    }
+                }
+                Button("Reset Flat") {
+                    store.resetFlat()
+                }
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(store.config.bands) { band in
+                    let isSelected = band.index == store.selectedBandIndex
+                    VStack(spacing: 6) {
+                        Text(String(format: "%+.1f", band.gainDb))
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(isSelected ? .cyan : .secondary)
+
+                        GeometryReader { geo in
+                            let h = geo.size.height
+                            let norm = CGFloat((band.gainDb - DspConstants.minBandGainDb) / (DspConstants.maxBandGainDb - DspConstants.minBandGainDb))
+                            let thumbY = (1.0 - norm) * (h - 16) + 8
+
+                            ZStack {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.08))
+                                    .frame(width: 6)
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.22))
+                                    .frame(width: 14, height: 1)
+                                Circle()
+                                    .fill(isSelected ? Color.cyan : Color.mint)
+                                    .frame(width: 15, height: 15)
+                                    .shadow(color: .cyan.opacity(0.5), radius: isSelected ? 5 : 1)
+                                    .position(x: geo.size.width * 0.5, y: thumbY)
+                            }
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { value in
+                                        let clampedY = min(max(value.location.y, 8), h - 8)
+                                        let ratio = 1.0 - Double((clampedY - 8) / max(h - 16, 1))
+                                        let db = DspConstants.minBandGainDb + ratio * (DspConstants.maxBandGainDb - DspConstants.minBandGainDb)
+                                        store.updateBandGain(index: band.index, gainDb: db)
+                                    }
+                            )
+                        }
+                        .frame(height: 150)
+
+                        Text(DspConstants.isoShortLabels[band.index])
+                            .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
+                            .foregroundStyle(isSelected ? .white : .secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(isSelected ? Color.cyan.opacity(0.10) : Color.white.opacity(0.02))
+                    )
+                    .onTapGesture {
+                        store.selectedBandIndex = band.index
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - 8-Mode ProMotion Visualizer + Hi-Res Audition & Loopback Deck
+
+    private var visualizerAndAuditionDeck: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("PROMOTION 8-MODE LIVE SPECTRUM & HI-RES ENGINE", systemImage: "waveform.circle.fill")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Spacer()
+
+                Picker("Mode", selection: Binding(
+                    get: { store.config.visualizerStyle },
+                    set: { store.setVisualizerStyle($0) }
+                )) {
+                    ForEach(VisualizerStyle.allCases) { mode in
+                        Text(mode.shortLabel).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 135)
+
+                Picker("Palette", selection: Binding(
+                    get: { store.config.visualizerPalette },
+                    set: { store.setVisualizerPalette($0) }
+                )) {
+                    ForEach(VisualizerPalette.allCases) { pal in
+                        Text(pal.title).tag(pal)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 155)
+            }
+
+            if store.config.visualizerEnabled {
+                MacLiveVisualizerView(
+                    frame: store.visualizerFrame,
+                    style: store.config.visualizerStyle,
+                    palette: store.config.visualizerPalette
+                )
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    store.openReferenceAudioFilePanel()
+                } label: {
+                    Label("Open FLAC / ALAC / MP3", systemImage: "music.note.list")
+                }
+
+                if store.loadedTrackTitle != nil {
+                    Button {
+                        store.toggleReferencePlayback()
+                    } label: {
+                        Label(
+                            store.isPlayingReferenceFile ? "Pause (\(store.loadedTrackTitle ?? ""))" : "Play (\(store.loadedTrackTitle ?? ""))",
+                            systemImage: store.isPlayingReferenceFile ? "pause.fill" : "play.fill"
+                        )
+                    }
+                }
+
+                Button {
+                    store.toggleSystemLoopback()
+                } label: {
+                    Label(
+                        store.isSystemLoopbackActive ? "Stop Loopback Bridge" : "Start System Loopback (BlackHole)",
+                        systemImage: "cable.connector.horizontal"
+                    )
+                }
+
+                Spacer()
+
+                Text("Safari Web Extension included in safari/extension")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - Dynamics, Spatial, Edge Glow & Zero-Notification Lifecycle Grid
+
+    private var dynamicsSpatialAndLifecycleGrid: some View {
+        HStack(alignment: .top, spacing: 14) {
+            // Left card: Preamp, MBC, Brickwall Limiter & Spatial
+            VStack(alignment: .leading, spacing: 10) {
+                Label("DYNAMICS, SUB-BASS SHELF & M/S SOUNDSTAGE", systemImage: "shield.lefthalf.filled")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Text("Manual Preamp")
+                        .font(.system(size: 12))
+                    Spacer()
+                    Text(String(format: "%+.1f dB (Net %+.1f dB)", store.config.preampDb, store.effectivePreampDb))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.mint)
+                }
+                Slider(
+                    value: Binding(get: { store.config.preampDb }, set: { store.setPreampDb($0) }),
+                    in: DspConstants.minPreampDb...DspConstants.maxPreampDb
+                )
+
+                HStack {
+                    Text("Sub-Bass Shelf (< 90 Hz)")
+                        .font(.system(size: 12))
+                    Spacer()
+                    Text("\(Int(store.config.bassBoostPercent))%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.cyan)
+                }
+                Slider(
+                    value: Binding(get: { store.config.bassBoostPercent }, set: { store.setBassBoost($0) }),
+                    in: 0...100
+                )
+
+                HStack {
+                    Text("Mid/Side Holographic Soundstage")
+                        .font(.system(size: 12))
+                    Spacer()
+                    Text("\(Int(store.config.virtualizerPercent))%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.mint)
+                }
+                Slider(
+                    value: Binding(get: { store.config.virtualizerPercent }, set: { store.setVirtualizer($0) }),
+                    in: 0...100
+                )
+
+                Toggle("Auto-Preamp Anti-Clipping Headroom", isOn: Binding(
+                    get: { store.config.autoPreamp },
+                    set: { store.setAutoPreamp($0) }
+                ))
+                .font(.system(size: 12))
+
+                Toggle("Soft-Knee Multi-Band Dynamic Glue", isOn: Binding(
+                    get: { store.config.mbcEnabled },
+                    set: { store.setMbcEnabled($0) }
+                ))
+                .font(.system(size: 12))
+
+                Toggle("Brickwall Peak Limiter (-0.1 dBFS)", isOn: Binding(
+                    get: { store.config.limiterEnabled },
+                    set: { store.setLimiterEnabled($0) }
+                ))
+                .font(.system(size: 12))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                    )
+            )
+
+            // Right card: Reactive Liquid-Glass Edge Glow & Lifecycle Policy
+            VStack(alignment: .leading, spacing: 10) {
+                Label("LIQUID-GLASS EDGE GLOW & APP LIFECYCLE", systemImage: "sparkles.rectangle.stack")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+
+                Toggle("Reactive Window Edge Glow (0 Notifications)", isOn: Binding(
+                    get: { store.config.edgeLightingEnabled },
+                    set: { store.setEdgeLightingEnabled($0) }
+                ))
+                .font(.system(size: 12, weight: .medium))
+
+                Toggle("Full-Screen Notched Bezel Glow (Auto-Hides on Pause)", isOn: Binding(
+                    get: { store.config.edgeOverlayOverOtherApps },
+                    set: { store.setEdgeBezelOverlay($0) }
+                ))
+                .font(.system(size: 12))
+
+                Picker("Trigger", selection: Binding(
+                    get: { store.config.edgeTriggerMode },
+                    set: { store.setEdgeTriggerMode($0) }
+                )) {
+                    ForEach(EdgeTriggerMode.allCases) { m in
+                        Text(m.shortLabel).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Picker("Edge Theme", selection: Binding(
+                    get: { store.config.edgeColorTheme },
+                    set: { store.setEdgeColorTheme($0) }
+                )) {
+                    ForEach(EdgeColorTheme.allCases) { t in
+                        Text(t.title).tag(t)
+                    }
+                }
+
+                Divider()
+
+                Toggle("Keep Alive in macOS Menu Bar After Closing Window", isOn: Binding(
+                    get: { store.config.permanentBackgroundMode },
+                    set: { store.setKeepAliveInMenuBar($0) }
+                ))
+                .font(.system(size: 12, weight: .semibold))
+
+                Text(
+                    store.config.permanentBackgroundMode
+                        ? "ON: Keeps Equiliser icon in Menu Bar so DSP continues after Cmd+W."
+                        : "OFF (Default): Zero notifications & zero background daemons — closing window completely quits Equiliser."
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+                    )
+            )
+        }
+    }
+
+    private func outputIconName(_ profile: MacOutputProfile) -> String {
+        switch profile {
+        case .SPEAKER: return "laptopcomputer"
+        case .WIRED_HEADPHONES: return "headphones"
+        case .BLUETOOTH: return "airpodspro"
+        case .USB_DAC: return "cable.connector"
+        }
+    }
+}
