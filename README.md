@@ -88,10 +88,33 @@ On Apple Silicon macOS 14+:
 # - EquiliserMac/build/Equiliser-Pro-v1.0.0-macOS-M4.dmg
 ```
 
-### Windows 10 / 11 Standalone `.exe` & Installers (NSIS / MSI)
-On Windows 10/11 (or automatically via GitHub Actions [build-windows.yml](.github/workflows/build-windows.yml)):
+### Windows 10 & Windows 11 Installation Guide (For Users)
+
+#### Option 1: Install via Installer or Portable `.exe` (Recommended)
+1. Download the latest Windows build from **GitHub Releases** (or the `Equiliser-Windows-x64` artifact in **GitHub Actions**):
+   - **Installer (Recommended):** `Equiliser-Setup-1.0.0.exe` (NSIS) or `Equiliser-1.0.0.msi`
+   - **Portable (No Install):** `Equiliser.exe`
+2. Double-click `Equiliser-Setup-1.0.0.exe` (if Windows SmartScreen shows a warning for an unsigned build, click **More info → Run anyway**).
+3. Follow the installer wizard (it creates Desktop & Start Menu shortcuts automatically).
+4. Launch **Equiliser Pro**:
+   - **System Tray:** Closing the window (`✕`) minimizes Equiliser to the Windows notification area (System Tray). Right-click the tray icon to toggle DSP, switch presets, enable **Launch at Windows Startup**, or **Quit**.
+   - **Power Efficiency:** Visualizers and multi-monitor edge lighting automatically pause when audio stops or when minimized to the tray.
+
+#### Option 2: Enable System-Wide Parametric EQ Across All Windows Apps (Optional)
+- Real-time WASAPI Loopback visualizers, multi-monitor edge lighting, and 2.5s preset preview work immediately out of the box.
+- To apply the 10-band parametric EQ & Bass Boost **system-wide** across browsers, Spotify, games, and calls:
+  1. Install [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) on Windows and select your playback device(s) in its Configurator (reboot if prompted).
+  2. Open `C:\Program Files\EqualizerAPO\config\config.txt` and add:
+     ```txt
+     Include: equiliser_live.txt
+     ```
+  3. Equiliser Pro automatically updates `equiliser_live.txt` in real time whenever you change bands, preamp, bass boost, or presets.
+
+#### Option 3: Build from Source on Windows 10 / 11 (For Developers)
+**Prerequisites:** [Node.js 22+](https://nodejs.org/), Python 3, and **Visual Studio Build Tools** (with *"Desktop development with C++"* workload).
 ```bash
-cd windows
+git clone https://github.com/akarsh-tiwari/Equiliser.git
+cd Equiliser/windows
 npm install
 npm test
 npx node-gyp rebuild
