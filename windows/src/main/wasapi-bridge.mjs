@@ -1,0 +1,109 @@
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+let nativeAddon = null;
+let loadError = null;
+
+function tryLoadNative() {
+  if (nativeAddon || loadError) return nativeAddon;
+  const candidates = [
+    path.resolve(__dirname, "../../build/Release/wasapi_dsp.node"),
+    path.resolve(process.resourcesPath || "", "app.asar.unpacked/build/Release/wasapi_dsp.node")
+  ];
+  for (const candidate of candidates) {
+    try {
+      nativeAddon = require(candidate);
+      return nativeAddon;
+    } catch (err) {
+      loadError = err;
+    }
+  }
+  return null;
+}
+
+export class WasapiBridge {
+  constructor() {
+    this.addon = tryLoadNative();
+    this.capturing = false;
+  }
+
+  isNativeAvailable() {
+    return Boolean(this.addon);
+  }
+
+  listDevices() {
+    if (this.addon) {
+      try {
+        const list = this.addon.listDevices();
+        if (Array.isArray(list) && list.length > 0) return list;
+      } catch {
+        // fall through to default stub
+      }
+    }
+    return [
+      {
+        id: "default-windows-output",
+        name: "Windows Default Audio Output (WASAPI)",
+        isDefault: true
+      }
+    ];
+  }
+
+  startCapture(deviceId = "") {
+    if (!this.addon) return false;
+    try {
+      this.capturing = Boolean(this.addon.startCapture(deviceId || ""));
+      return this.capturing;
+    } catch {
+      this.capturing = false;
+      return false;
+    }
+  }
+
+  stopCapture() {
+    if (!this.addon) {
+      this.capturing = false;
+      return true;
+    }
+    try {
+      this.addon.stopCapture();
+    } catch {
+      // ignore on shutdown
+    }
+    this.capturing = false;
+    return true;
+  }
+
+  updateDspConfig(config) {
+    if (!this.addon) return false;
+    try {
+      return Boolean(this.addon.updateDspConfig(config));
+    } catch {
+      return false;
+    }
+  }
+
+  getSpectrumFrame() {
+    if (this.addon) {
+      try {
+        return this.addon.getSpectrumFrame();
+      } catch {
+        // fall through
+      }
+    }
+    return {
+      bins: new Array(32).fill(0),
+      bassEnergy: 0,
+      vocalEnergy: 0,
+      rmsDbfs: -90,
+      isPlaying: false,
+      sampleRate: 48000,
+      channels: 2,
+      apoActive: false
+    };
+  }
+}

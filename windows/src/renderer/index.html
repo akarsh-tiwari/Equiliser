@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Equiliser Pro — Windows</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-theme="AMOLED_PITCH_BLACK">
+  <div class="app-shell">
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <img src="../../assets/icon.png" alt="Equiliser Pro" />
+        <span class="brand-title">EQUILISER PRO</span>
+        <span class="badge" id="wasapiBadge">WASAPI 64-BIT</span>
+        <span class="muted" id="statusText">Ready</span>
+      </div>
+      <div class="titlebar-actions">
+        <button class="btn" id="previewBtn">▶ Preview 2.5s</button>
+        <button class="btn primary" id="masterToggleBtn">DSP: ON</button>
+        <button class="win-btn" id="minBtn" title="Minimize">─</button>
+        <button class="win-btn" id="maxBtn" title="Maximize">□</button>
+        <button class="win-btn close" id="closeBtn" title="Close to Tray">✕</button>
+      </div>
+    </header>
+
+    <div class="main-layout">
+      <aside class="sidebar">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Windows Audio Output</span>
+          </div>
+          <select id="deviceSelect" style="width:100%; margin-bottom:8px;"></select>
+          <div class="muted" id="apoStatusText">Equalizer APO: checking…</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Presets (18 + Custom)</span>
+          </div>
+          <div class="preset-list" id="presetList"></div>
+          <div class="row-wrap" style="margin-top:10px;">
+            <button class="btn" id="importAutoEqBtn">Import AutoEQ</button>
+            <button class="btn" id="exportGraphicBtn">Export APO</button>
+            <button class="btn" id="exportBackupBtn">Backup JSON</button>
+            <button class="btn" id="importBackupBtn">Restore JSON</button>
+          </div>
+          <input type="file" id="autoEqFileInput" accept=".txt" hidden />
+          <input type="file" id="backupFileInput" accept=".json" hidden />
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Tray & Power</span>
+          </div>
+          <label class="switch-row">
+            <span>Launch at Windows Startup</span>
+            <input type="checkbox" id="startupToggle" />
+          </label>
+          <label class="switch-row">
+            <span>Minimize to System Tray</span>
+            <input type="checkbox" id="trayToggle" />
+          </label>
+          <label class="switch-row">
+            <span>Pause Visuals on Silence/Tray</span>
+            <input type="checkbox" id="idlePauseToggle" />
+          </label>
+          <label class="switch-row">
+            <span>Equalizer APO System Sync</span>
+            <input type="checkbox" id="apoToggle" />
+          </label>
+          <label class="switch-row">
+            <span>Button Pop Sounds</span>
+            <input type="checkbox" id="popSoundToggle" />
+          </label>
+        </div>
+      </aside>
+
+      <main class="content">
+        <section class="card">
+          <div class="card-header">
+            <span class="card-title">Real-Time FFT Visualizer</span>
+            <div class="row-wrap">
+              <select id="vizStyleSelect"></select>
+              <select id="vizPaletteSelect"></select>
+              <label class="switch-row" style="gap:6px;">
+                <span>Enabled</span>
+                <input type="checkbox" id="vizEnabledToggle" />
+              </label>
+            </div>
+          </div>
+          <canvas id="vizCanvas" class="viz-canvas"></canvas>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <span class="card-title">10-Band Parametric Equalizer</span>
+            <div class="row-wrap">
+              <select id="stageModeSelect">
+                <option value="DUAL_PRE_POST">Pre + Post Hybrid</option>
+                <option value="POST_EQ_ONLY">Post-EQ Linear</option>
+                <option value="PRE_EQ_ONLY">Pre-EQ Dynamic</option>
+              </select>
+              <button class="btn" id="flatResetBtn">Flatten</button>
+            </div>
+          </div>
+          <canvas id="curveCanvas" class="curve-canvas"></canvas>
+          <div class="eq-grid" id="eqGrid"></div>
+        </section>
+
+        <div class="two-col">
+          <section class="card">
+            <div class="card-header">
+              <span class="card-title">Dynamics & Spatial DSP</span>
+            </div>
+            <div class="slider-row">
+              <label><span>Preamp</span><span id="preampVal">0.0 dB</span></label>
+              <input type="range" id="preampSlider" min="-15" max="15" step="0.5" />
+            </div>
+            <label class="switch-row">
+              <span>Auto-Preamp Headroom</span>
+              <input type="checkbox" id="autoPreampToggle" />
+            </label>
+            <div class="slider-row">
+              <label><span>Bass Boost</span><span id="bassBoostVal">0%</span></label>
+              <input type="range" id="bassBoostSlider" min="0" max="100" step="1" />
+            </div>
+            <div class="slider-row">
+              <label><span>Virtualizer / Soundstage</span><span id="virtualizerVal">0%</span></label>
+              <input type="range" id="virtualizerSlider" min="0" max="100" step="1" />
+            </div>
+            <label class="switch-row">
+              <span>-0.1 dBFS Brickwall Limiter</span>
+              <input type="checkbox" id="limiterToggle" />
+            </label>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <span class="card-title">Themes & Multi-Monitor Edge Glow</span>
+            </div>
+            <div class="slider-row">
+              <label><span>Background Theme</span></label>
+              <select id="themeSelect"></select>
+            </div>
+            <div class="row-wrap" id="customThemePickers" style="margin-bottom:8px; display:none;">
+              <label class="muted">Start <input type="color" id="customBgStart" /></label>
+              <label class="muted">End <input type="color" id="customBgEnd" /></label>
+              <label class="muted">Accent <input type="color" id="customAccent" /></label>
+            </div>
+            <label class="switch-row">
+              <span>Reactive Screen-Edge Lighting</span>
+              <input type="checkbox" id="edgeEnabledToggle" />
+            </label>
+            <label class="switch-row">
+              <span>Multi-Monitor Edge Sync</span>
+              <input type="checkbox" id="edgeMultiMonToggle" />
+            </label>
+            <div class="row-wrap" style="margin:6px 0;">
+              <select id="edgeTriggerSelect"></select>
+              <select id="edgeColorSelect"></select>
+            </div>
+            <div class="slider-row">
+              <label><span>Edge Thickness</span><span id="edgeThickVal">4 px</span></label>
+              <input type="range" id="edgeThickSlider" min="1" max="10" step="1" />
+            </div>
+            <div class="slider-row">
+              <label><span>Beat Sensitivity</span><span id="edgeSensVal">1.25x</span></label>
+              <input type="range" id="edgeSensSlider" min="0.5" max="2.5" step="0.05" />
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -17,3 +17,6 @@ EquiliserMac/.build/
 EquiliserMac/.swiftpm/
 EquiliserMac/build/
 dist/
+windows/node_modules/
+windows/dist/
+windows/build/

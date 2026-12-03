@@ -6,11 +6,12 @@
 
 # Equiliser Pro v1.0.0 — Cross-Platform Audiophile DSP Suite
 
-**Google Play–Ready Android 15 (API 35) System-Wide Parametric EQ, VoIP Call Clarity DSP & Apple Silicon M4 Native Menu Bar Companion**
+**Google Play–Ready Android 15 (API 35) System-Wide Parametric EQ, Apple Silicon M4 Native Menu Bar Companion & Windows 10/11 WASAPI Desktop Studio**
 
 [![Android Target](https://img.shields.io/badge/Android-API%2035%20%7C%20minSdk%2028-00E676?style=flat-square&logo=android&logoColor=white)](app/build.gradle.kts)
 [![Security](https://img.shields.io/badge/Security-R8%20Full%20Mode%20%2B%20AES--256--GCM-00E5FF?style=flat-square)](PRIVACY_POLICY.md)
 [![macOS Silicon](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon%20M4%20Menu%20Bar-7C4DFF?style=flat-square&logo=apple&logoColor=white)](EquiliserMac/Package.swift)
+[![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-WASAPI%2064--Bit%20DSP%20%2B%20Tray-0078D4?style=flat-square&logo=windows&logoColor=white)](windows/package.json)
 [![Privacy](https://img.shields.io/badge/Network%20Access-Zero%20INTERNET%20Permission-00E676?style=flat-square)](PRIVACY_POLICY.md)
 
 </div>
@@ -53,8 +54,14 @@
 - **Native Login & Cross-Platform Sync:** Uses `SMAppService.mainApp` for Launch at Login and shares all **18** built-in presets (including **MacBook Air M4 4-Speaker Studio** and **Call Clarity & Voice Boost**) + JSON preset import/export across Android, macOS, and Safari.
 
 ### Part 3: Full macOS Studio App & Safari Extension (`macos/`, `safari/`)
-- **18 Synced Built-In Presets:** Identical RBJ biquad parameters across Android Kotlin, `EquiliserMac`, `macos/`, and `safari/`.
+- **18 Synced Built-In Presets:** Identical RBJ biquad parameters across Android Kotlin, `EquiliserMac`, `macos/`, `windows/`, and `safari/`.
 - **6 Adaptive Background Themes:** Pure AMOLED Black (`#000000`), Frosted Glass, Midnight Cyberpunk, Warm Studio Amber, Clean Light Silver, and Custom Gradient/Solid Picker.
+
+### Part 4: Windows 10 & Windows 11 Desktop App (`windows/`)
+- **Native WASAPI Loopback & 64-Bit DSP (`windows/native/wasapi_dsp.cc`):** Hooks into Windows system audio output via `IAudioClient` (`AUDCLNT_STREAMFLAGS_LOOPBACK`) on an MMCSS `"Pro Audio"` thread, with 64-bit RBJ biquad filtering, Equalizer APO live filter sync (`equiliser_live.txt`), AutoEQ `.txt` import, GraphicEQ export, and 2.5s Web Audio live preset preview.
+- **System Tray & Power Efficiency:** Runs quietly from the Windows System Tray (Toggle Equalizer, Switch Presets, Open Full UI, Launch at Windows Startup, Quit) and automatically pauses visualizers and edge-lighting overlays on audio silence or when minimized to the tray.
+- **Frameless AMOLED UI & Multi-Monitor Edge Lighting:** Custom frameless title bar, 6 background themes, 8 selectable visualizers, button pop SFX (`ui_pop.ogg`), branded splash logo, and per-display click-through reactive screen-edge lighting via `screen.getAllDisplays()`.
+- **Automated Cloud Builds:** GitHub Actions ([build-windows.yml](.github/workflows/build-windows.yml)) compiles the native WASAPI addon and packages standalone `Equiliser.exe`, NSIS (`Equiliser-Setup-1.0.0.exe`), and MSI (`Equiliser-1.0.0.msi`) on `windows-latest`.
 
 ---
 
@@ -81,9 +88,24 @@ On Apple Silicon macOS 14+:
 # - EquiliserMac/build/Equiliser-Pro-v1.0.0-macOS-M4.dmg
 ```
 
+### Windows 10 / 11 Standalone `.exe` & Installers (NSIS / MSI)
+On Windows 10/11 (or automatically via GitHub Actions [build-windows.yml](.github/workflows/build-windows.yml)):
+```bash
+cd windows
+npm install
+npm test
+npx node-gyp rebuild
+npx electron-builder --win portable nsis msi
+# Outputs in windows/dist/:
+# - Equiliser.exe (Standalone portable executable)
+# - Equiliser-Setup-1.0.0.exe (NSIS Installer)
+# - Equiliser-1.0.0.msi (Windows MSI Installer)
+```
+
 ### Cross-Platform Parity & Safari Tests
 ```bash
 bash -n EquiliserMac/build_mac.sh
+node --test windows/tests/windows_dsp.test.mjs
 node --test safari/tests/dsp_engine.test.mjs
 python3 macos/scripts/verify_macos_sources.py
 ```

@@ -1,0 +1,73 @@
+{
+  "name": "equiliser-windows",
+  "version": "1.0.0",
+  "description": "Equiliser Pro for Windows 10 & 11 — System-wide WASAPI DSP, 10-Band Parametric EQ, Reactive Multi-Monitor Edge Lighting & System Tray",
+  "main": "src/main/main.mjs",
+  "type": "module",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.mjs",
+    "build:native": "node-gyp rebuild",
+    "pack": "electron-builder --dir",
+    "dist:win": "electron-builder --win portable nsis msi"
+  },
+  "dependencies": {
+    "node-addon-api": "^8.3.0"
+  },
+  "devDependencies": {
+    "electron": "^34.3.0",
+    "electron-builder": "^25.1.8",
+    "node-gyp": "^11.1.0"
+  },
+  "build": {
+    "appId": "com.equiliser.dsp.windows",
+    "productName": "Equiliser",
+    "copyright": "Copyright © 2026 Equiliser Pro",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "build/Release/*.node",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "build/Release/*.node",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "msi",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Equiliser.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Equiliser Pro",
+      "artifactName": "Equiliser-Setup-${version}.exe"
+    },
+    "msi": {
+      "artifactName": "Equiliser-${version}.msi"
+    }
+  }
+}
