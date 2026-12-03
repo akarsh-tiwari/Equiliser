@@ -276,6 +276,7 @@ public final class EquiliserStore: ObservableObject {
         var next = config
         mutate(&next)
         next = Self.sanitized(next)
+        guard next != config else { return }
         config = next
         audioEngine.syncParameters(next)
         reconcileDisplayTimer()
@@ -344,6 +345,7 @@ public final class EquiliserStore: ObservableObject {
     }
 
     public func setKeepAliveInMenuBar(_ enabled: Bool) {
+        guard config.permanentBackgroundMode != enabled else { return }
         persistAndSync { $0.permanentBackgroundMode = enabled }
         if !enabled {
             NSApp.setActivationPolicy(.regular)

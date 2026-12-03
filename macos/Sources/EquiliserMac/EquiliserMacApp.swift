@@ -95,7 +95,12 @@ struct EquiliserMacApp: App {
             systemImage: store.config.dspEnabled ? "waveform.circle.fill" : "waveform.circle",
             isInserted: Binding(
                 get: { store.config.permanentBackgroundMode },
-                set: { store.setKeepAliveInMenuBar($0) }
+                set: { newValue in
+                    guard store.config.permanentBackgroundMode != newValue else { return }
+                    DispatchQueue.main.async {
+                        store.setKeepAliveInMenuBar(newValue)
+                    }
+                }
             )
         ) {
             StatsMenuBarPopoverView(store: store)
