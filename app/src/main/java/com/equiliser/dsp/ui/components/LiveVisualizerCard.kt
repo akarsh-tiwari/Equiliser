@@ -1,5 +1,6 @@
 package com.equiliser.dsp.ui.components
 
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -130,9 +132,11 @@ fun LiveVisualizerCard(
     onSensitivityChange: (Float) -> Unit,
     onSmoothingChange: (Float) -> Unit,
     onRequestAudioPermission: () -> Unit,
+    onUiTap: (View?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalEquiliserTokens.current
+    val view = LocalView.current
     var showSettings by remember { mutableStateOf(false) }
 
     Surface(
@@ -179,7 +183,10 @@ fun LiveVisualizerCard(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(AccentAmber.copy(alpha = 0.16f))
-                                .clickable(onClick = onRequestAudioPermission)
+                                .clickable {
+                                    onUiTap(view)
+                                    onRequestAudioPermission()
+                                }
                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -204,7 +211,10 @@ fun LiveVisualizerCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (showSettings) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.elevatedSurface)
-                            .clickable { showSettings = !showSettings }
+                            .clickable {
+                                onUiTap(view)
+                                showSettings = !showSettings
+                            }
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         Text(
@@ -216,7 +226,10 @@ fun LiveVisualizerCard(
 
                     Switch(
                         checked = enabled,
-                        onCheckedChange = onToggleEnabled,
+                        onCheckedChange = {
+                            onUiTap(view)
+                            onToggleEnabled(it)
+                        },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
                             checkedTrackColor = tokens.accentPrimary,
@@ -251,7 +264,10 @@ fun LiveVisualizerCard(
                         val selected = mode == style
                         FilterChip(
                             selected = selected,
-                            onClick = { onSelectStyle(mode) },
+                            onClick = {
+                                onUiTap(view)
+                                onSelectStyle(mode)
+                            },
                             label = {
                                 Text(
                                     text = mode.shortLabel,
@@ -341,7 +357,10 @@ fun LiveVisualizerCard(
                                     val sel = pal == palette
                                     FilterChip(
                                         selected = sel,
-                                        onClick = { onSelectPalette(pal) },
+                                        onClick = {
+                                            onUiTap(view)
+                                            onSelectPalette(pal)
+                                        },
                                         label = { Text(pal.title, style = MaterialTheme.typography.labelSmall) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = tokens.accentSecondary.copy(alpha = 0.18f),

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,6 +30,7 @@ import com.equiliser.dsp.model.VisualizerPalette
 import com.equiliser.dsp.model.VisualizerStyle
 import com.equiliser.dsp.preset.AutoEqParser
 import com.equiliser.dsp.preset.BuiltInPresets
+import com.equiliser.dsp.security.IntegrityReport
 import com.equiliser.dsp.service.EquiliserDspService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,7 +61,16 @@ data class EquiliserUiState(
     val effectivePreampDb: Float = 0f,
     val maxPeakBoostDb: Float = 0f,
     val netOutputPeakDb: Float = 0f,
-    val isClippingRisk: Boolean = false
+    val isClippingRisk: Boolean = false,
+    val isCallActive: Boolean = false,
+    val isPreviewPlaying: Boolean = false,
+    val integrityReport: IntegrityReport = IntegrityReport(
+        validSignature = true,
+        packageIntact = true,
+        hookDetected = false,
+        debuggerAttached = false,
+        installerSource = null
+    )
 )
 
 class EquiliserViewModel(application: Application) : AndroidViewModel(application) {
@@ -80,11 +91,17 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         repo.configFlow,
         app.deviceMonitor.currentOutput,
         app.dspEngine.activeSessions,
-        app.dspEngine.engineStatusMessage,
+        combine(
+            app.dspEngine.engineStatusMessage,
+            app.dspEngine.isCallActiveFlow,
+            app.uiSoundController.isPreviewPlaying
+        ) { statusMsg, callActive, previewPlaying ->
+            Triple(statusMsg, callActive, previewPlaying)
+        },
         combine(_selectedBandIndex, _dolbyStatus, _permissions) { idx, dolby, perms ->
             Triple(idx, dolby, perms)
         }
-    ) { cfg, output, sessions, statusMsg, (selectedIdx, dolby, perms) ->
+    ) { cfg, output, sessions, (statusMsg, callActive, previewPlaying), (selectedIdx, dolby, perms) ->
         val allPresets = BuiltInPresets.ALL + cfg.customPresets
         val activePreset = repo.findPreset(cfg.activePresetId, cfg.customPresets)
         val maxBoost = BiquadMath.maxPositivePeakDb(cfg.bands, cfg.bassBoostPercent)
@@ -108,7 +125,10 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
             effectivePreampDb = effPreamp,
             maxPeakBoostDb = maxBoost,
             netOutputPeakDb = netPeak,
-            isClippingRisk = netPeak > 0.15f
+            isClippingRisk = netPeak > 0.15f,
+            isCallActive = callActive,
+            isPreviewPlaying = previewPlaying,
+            integrityReport = app.integrityReport
         )
     }.stateIn(
         scope = viewModelScope,
@@ -369,19 +389,31 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setEdgeThicknessDp(dp: Float) {
         viewModelScope.launch {
-            repo.updateConfig { it.copy(edgeThicknessDp = dp.coerceIn(1.5f, 6.0f)) }
+            repo.updateConfig { it.copy(edgeThicknessDp = dp.coerceIn(1.0f, 8.0f)) }
+        }
+    }
+
+    fun setEdgeCornerRadiusDp(dp: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgeCornerRadiusDp = dp.coerceIn(0f, 48f)) }
         }
     }
 
     fun setEdgeGlowBlurDp(dp: Float) {
         viewModelScope.launch {
-            repo.updateConfig { it.copy(edgeGlowBlurDp = dp.coerceIn(0f, 24f)) }
+            repo.updateConfig { it.copy(edgeGlowBlurDp = dp.coerceIn(0f, 28f)) }
         }
     }
 
     fun setEdgeOpacity(opacity: Float) {
         viewModelScope.launch {
             repo.updateConfig { it.copy(edgeOpacity = opacity.coerceIn(0.15f, 1.0f)) }
+        }
+    }
+
+    fun setEdgePulseSensitivity(sensitivity: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(edgePulseSensitivity = sensitivity.coerceIn(0.4f, 2.5f)) }
         }
     }
 
@@ -406,6 +438,103 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
+    }
+
+    fun setEdgeCustomStop2Argb(colorArgb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    edgeCustomStop2Argb = colorArgb,
+                    edgeColorTheme = EdgeColorTheme.CUSTOM
+                )
+            }
+        }
+    }
+
+    fun setEdgeCustomStop3Argb(colorArgb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    edgeCustomStop3Argb = colorArgb,
+                    edgeColorTheme = EdgeColorTheme.CUSTOM
+                )
+            }
+        }
+    }
+
+    fun setEdgeUseThreeStops(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    edgeUseThreeStops = enabled,
+                    edgeColorTheme = EdgeColorTheme.CUSTOM
+                )
+            }
+        }
+    }
+
+    fun setEdgeBassColorArgb(colorArgb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    edgeBassColorArgb = colorArgb,
+                    edgeColorTheme = EdgeColorTheme.SPLIT_BASS_VOCAL
+                )
+            }
+        }
+    }
+
+    fun setEdgeVocalColorArgb(colorArgb: Long) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(
+                    edgeVocalColorArgb = colorArgb,
+                    edgeColorTheme = EdgeColorTheme.SPLIT_BASS_VOCAL
+                )
+            }
+        }
+    }
+
+    fun setCallClarityEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            repo.updateConfig { it.copy(callClarityEnabled = enabled) }
+            _bannerMessage.value = if (enabled) {
+                "Call Clarity & Voice Boost ON (auto-switches during phone/VoIP calls)"
+            } else {
+                "Call Clarity & Voice Boost OFF"
+            }
+        }
+    }
+
+    fun setUiSoundsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(uiSoundsEnabled = enabled) }
+        }
+    }
+
+    fun setAutoPreviewOnPresetTap(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(autoPreviewOnPresetTap = enabled) }
+        }
+    }
+
+    fun playUiTap(view: View?) {
+        app.uiSoundController.playTap(view, repo.configFlow.value.uiSoundsEnabled)
+    }
+
+    fun triggerPresetPreview() {
+        app.ensureSessionActive()
+        app.uiSoundController.triggerPreview(app.dspEngine)
+    }
+
+    fun stopPresetPreview() {
+        app.uiSoundController.stopPreview(app.dspEngine)
+    }
+
+    override fun onCleared() {
+        app.uiSoundController.stopPreview(app.dspEngine)
+        super.onCleared()
     }
 
     // EQ & Dynamics Controls
@@ -485,6 +614,12 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val profile = app.deviceMonitor.currentOutput.value.profile
             repo.applyPreset(presetId, profile)
+            if (repo.configFlow.value.autoPreviewOnPresetTap &&
+                presetId != BuiltInPresets.CALL_VOICE_PRESET_ID
+            ) {
+                app.ensureSessionActive()
+                app.uiSoundController.triggerPreview(app.dspEngine)
+            }
         }
     }
 

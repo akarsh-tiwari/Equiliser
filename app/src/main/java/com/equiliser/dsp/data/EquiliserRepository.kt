@@ -16,6 +16,7 @@ import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerPalette
 import com.equiliser.dsp.model.VisualizerStyle
 import com.equiliser.dsp.preset.BuiltInPresets
+import com.equiliser.dsp.security.EncryptedPreferenceVault
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +39,7 @@ class EquiliserRepository(private val appContext: Context) {
     private val prettyGson: Gson = GsonBuilder().setPrettyPrinting().create()
 
     private object Keys {
+        val ENCRYPTED_CONFIG_V4 = stringPreferencesKey("encrypted_dsp_config_v4")
         val CONFIG_V3_JSON = stringPreferencesKey("persisted_dsp_config_v3")
         val CONFIG_JSON = stringPreferencesKey("persisted_dsp_config_v2")
         val LEGACY_CONFIG_JSON = stringPreferencesKey("persisted_dsp_config_v1")
@@ -85,15 +87,15 @@ class EquiliserRepository(private val appContext: Context) {
 
     val configFlow: StateFlow<PersistedDspConfig> = appContext.equiliserDataStore.data
         .map { prefs ->
+            val v4Decrypted = EncryptedPreferenceVault.decrypt(prefs[Keys.ENCRYPTED_CONFIG_V4])
             val v3Raw = prefs[Keys.CONFIG_V3_JSON]
-            val raw = v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
+            val raw = v4Decrypted ?: v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
             if (raw.isNullOrBlank()) {
                 defaultInitialConfig()
             } else {
                 runCatching {
                     val parsed = sanitizeConfig(gson.fromJson(raw, PersistedDspConfig::class.java))
-                    if (v3Raw == null) {
-                        // One-time upgrade from v2.x -> v2.3.0 defaults: silent background persistence & idle power guard
+                    if (v4Decrypted == null && v3Raw == null) {
                         parsed.copy(
                             permanentBackgroundMode = true,
                             ultraLowBatteryMode = true
@@ -134,11 +136,17 @@ class EquiliserRepository(private val appContext: Context) {
 
         val cleanSens = if (cfg.visualizerSensitivity <= 0.05f) 1.15f else cfg.visualizerSensitivity.coerceIn(0.4f, 2.5f)
         val cleanSmooth = if (cfg.visualizerSmoothing <= 0.05f) 0.55f else cfg.visualizerSmoothing.coerceIn(0.15f, 0.85f)
-        val cleanThick = if (cfg.edgeThicknessDp <= 0.2f) 2.6f else cfg.edgeThicknessDp.coerceIn(1.5f, 6.0f)
-        val cleanBlur = if (cfg.edgeGlowBlurDp < 0f) 12.0f else cfg.edgeGlowBlurDp.coerceIn(0.0f, 24.0f)
+        val cleanThick = if (cfg.edgeThicknessDp <= 0.2f) 2.6f else cfg.edgeThicknessDp.coerceIn(1.0f, 8.0f)
+        val cleanCorner = cfg.edgeCornerRadiusDp.coerceIn(0.0f, 48.0f)
+        val cleanBlur = if (cfg.edgeGlowBlurDp < 0f) 12.0f else cfg.edgeGlowBlurDp.coerceIn(0.0f, 28.0f)
         val cleanOpacity = if (cfg.edgeOpacity <= 0.05f) 0.85f else cfg.edgeOpacity.coerceIn(0.15f, 1.0f)
+        val cleanPulseSens = if (cfg.edgePulseSensitivity <= 0.05f) 1.15f else cfg.edgePulseSensitivity.coerceIn(0.4f, 2.5f)
         val cleanSpeed = if (cfg.edgeSpeed <= 0.05f) 1.0f else cfg.edgeSpeed.coerceIn(0.3f, 2.5f)
         val cleanCustomColor = if (cfg.edgeCustomColorArgb == 0L) 0xFF00E5FFL else cfg.edgeCustomColorArgb
+        val cleanCustomStop2 = if (cfg.edgeCustomStop2Argb == 0L) 0xFFFF2E93L else cfg.edgeCustomStop2Argb
+        val cleanCustomStop3 = if (cfg.edgeCustomStop3Argb == 0L) 0xFF00E676L else cfg.edgeCustomStop3Argb
+        val cleanBassColor = if (cfg.edgeBassColorArgb == 0L) 0xFFFF1744L else cfg.edgeBassColorArgb
+        val cleanVocalColor = if (cfg.edgeVocalColorArgb == 0L) 0xFF00E5FFL else cfg.edgeVocalColorArgb
         val cleanBgPrimary = if (cfg.customBackgroundPrimaryArgb == 0L) 0xFF0A101DL else cfg.customBackgroundPrimaryArgb
         val cleanBgSecondary = if (cfg.customBackgroundSecondaryArgb == 0L) 0xFF1A0B2EL else cfg.customBackgroundSecondaryArgb
         val cleanThemeAccent = if (cfg.customThemeAccentArgb == 0L) 0xFF00E5FFL else cfg.customThemeAccentArgb
@@ -159,24 +167,31 @@ class EquiliserRepository(private val appContext: Context) {
             visualizerSmoothing = cleanSmooth,
             edgeTriggerMode = cfg.edgeTriggerMode ?: EdgeTriggerMode.FULL_SPECTRUM,
             edgeThicknessDp = cleanThick,
+            edgeCornerRadiusDp = cleanCorner,
             edgeGlowBlurDp = cleanBlur,
             edgeOpacity = cleanOpacity,
+            edgePulseSensitivity = cleanPulseSens,
             edgeSpeed = cleanSpeed,
             edgeColorTheme = cfg.edgeColorTheme ?: EdgeColorTheme.ADAPTIVE_THEME,
-            edgeCustomColorArgb = cleanCustomColor
+            edgeCustomColorArgb = cleanCustomColor,
+            edgeCustomStop2Argb = cleanCustomStop2,
+            edgeCustomStop3Argb = cleanCustomStop3,
+            edgeBassColorArgb = cleanBassColor,
+            edgeVocalColorArgb = cleanVocalColor
         )
     }
 
     suspend fun updateConfig(transform: (PersistedDspConfig) -> PersistedDspConfig) {
         appContext.equiliserDataStore.edit { prefs ->
+            val v4Decrypted = EncryptedPreferenceVault.decrypt(prefs[Keys.ENCRYPTED_CONFIG_V4])
             val v3Raw = prefs[Keys.CONFIG_V3_JSON]
-            val currentRaw = v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
+            val currentRaw = v4Decrypted ?: v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
             val current = if (currentRaw.isNullOrBlank()) {
                 defaultInitialConfig()
             } else {
                 runCatching {
                     val parsed = sanitizeConfig(gson.fromJson(currentRaw, PersistedDspConfig::class.java))
-                    if (v3Raw == null) {
+                    if (v4Decrypted == null && v3Raw == null) {
                         parsed.copy(permanentBackgroundMode = true, ultraLowBatteryMode = true)
                     } else {
                         parsed
@@ -185,8 +200,10 @@ class EquiliserRepository(private val appContext: Context) {
             }
             val updated = sanitizeConfig(transform(current))
             val encoded = gson.toJson(updated)
-            prefs[Keys.CONFIG_V3_JSON] = encoded
-            prefs[Keys.CONFIG_JSON] = encoded
+            prefs[Keys.ENCRYPTED_CONFIG_V4] = EncryptedPreferenceVault.encrypt(encoded)
+            prefs.remove(Keys.CONFIG_V3_JSON)
+            prefs.remove(Keys.CONFIG_JSON)
+            prefs.remove(Keys.LEGACY_CONFIG_JSON)
         }
     }
 
@@ -386,7 +403,7 @@ class EquiliserRepository(private val appContext: Context) {
     fun exportBackupJson(): String {
         val current = configFlow.value
         val payload = EquiliserBackupPayload(
-            version = 3,
+            version = 4,
             exportedAtEpochMs = System.currentTimeMillis(),
             activePresetId = current.activePresetId,
             autoDeviceSwitch = current.autoDeviceSwitch,

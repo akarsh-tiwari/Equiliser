@@ -4,20 +4,19 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 5 stylized glowing DSP spectrum bars + smooth wave -->
     <path
         android:fillColor="#00E5FF"
-        android:pathData="M30,44h5v24h-5z" />
+        android:pathData="M31,45c0,-1.4 1.1,-2.5 2.5,-2.5s2.5,1.1 2.5,2.5v18c0,1.4 -1.1,2.5 -2.5,2.5s-2.5,-1.1 -2.5,-2.5z" />
     <path
         android:fillColor="#00E676"
-        android:pathData="M41,34h5v40h-5z" />
+        android:pathData="M41.5,35c0,-1.4 1.1,-2.5 2.5,-2.5s2.5,1.1 2.5,2.5v38c0,1.4 -1.1,2.5 -2.5,2.5s-2.5,-1.1 -2.5,-2.5z" />
     <path
         android:fillColor="#00E5FF"
-        android:pathData="M52,28h5v52h-5z" />
+        android:pathData="M51.5,28c0,-1.4 1.1,-2.5 2.5,-2.5s2.5,1.1 2.5,2.5v52c0,1.4 -1.1,2.5 -2.5,2.5s-2.5,-1.1 -2.5,-2.5z" />
     <path
         android:fillColor="#00E676"
-        android:pathData="M63,37h5v34h-5z" />
+        android:pathData="M61.5,37c0,-1.4 1.1,-2.5 2.5,-2.5s2.5,1.1 2.5,2.5v34c0,1.4 -1.1,2.5 -2.5,2.5s-2.5,-1.1 -2.5,-2.5z" />
     <path
         android:fillColor="#00E5FF"
-        android:pathData="M74,46h5v20h-5z" />
+        android:pathData="M72,46c0,-1.4 1.1,-2.5 2.5,-2.5s2.5,1.1 2.5,2.5v16c0,1.4 -1.1,2.5 -2.5,2.5s-2.5,-1.1 -2.5,-2.5z" />
 </vector>

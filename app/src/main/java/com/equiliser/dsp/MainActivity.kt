@@ -1,10 +1,14 @@
 package com.equiliser.dsp
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.audiofx.AudioEffect
 import android.os.Bundle
+import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,7 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.equiliser.dsp.service.EquiliserDspService
 import com.equiliser.dsp.ui.EquiliserScreen
@@ -38,6 +42,31 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { splashProvider ->
+            val iconView = splashProvider.iconView
+            val fadeOut = ObjectAnimator.ofFloat(splashProvider.view, View.ALPHA, 1f, 0f).apply {
+                duration = 220L
+                interpolator = DecelerateInterpolator()
+            }
+            val scaleX = ObjectAnimator.ofFloat(iconView, View.SCALE_X, 1f, 1.08f).apply {
+                duration = 220L
+                interpolator = DecelerateInterpolator()
+            }
+            val scaleY = ObjectAnimator.ofFloat(iconView, View.SCALE_Y, 1f, 1.08f).apply {
+                duration = 220L
+                interpolator = DecelerateInterpolator()
+            }
+            fadeOut.addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    splashProvider.remove()
+                }
+            })
+            fadeOut.start()
+            scaleX.start()
+            scaleY.start()
+        }
+
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK)
@@ -53,7 +82,6 @@ class MainActivity : ComponentActivity() {
         EquiliserDspService.ensureRunning(this, initialCfg.permanentBackgroundMode)
 
         handleIncomingAudioEffectIntent(intent)
-        requestStartupAudioPermissionIfNeeded()
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -155,14 +183,6 @@ class MainActivity : ComponentActivity() {
                 app.dspEngine.onAppAudioSessionOpened(session, pkg)
             }
             setResult(RESULT_OK)
-        }
-    }
-
-    private fun requestStartupAudioPermissionIfNeeded() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 }

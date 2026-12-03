@@ -1,3 +1,6 @@
+import com.android.build.gradle.internal.api.BaseVariantOutputImpl
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -12,21 +15,62 @@ android {
         applicationId = "com.equiliser.dsp"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.3.0"
+        versionCode = 6
+        versionName = "1.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    base {
+        archivesName.set("Equiliser-Pro-v${defaultConfig.versionName}")
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksFile = rootProject.file("release-keystore.jks")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("EQUILISER_STORE_PASS") ?: "EquiliserPro2026!"
+                keyAlias = System.getenv("EQUILISER_KEY_ALIAS") ?: "equiliser_pro_key"
+                keyPassword = System.getenv("EQUILISER_KEY_PASS") ?: "EquiliserPro2026!"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            val relSigning = signingConfigs.findByName("release")
+            if (relSigning?.storeFile != null) {
+                signingConfig = relSigning
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        debug {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    applicationVariants.all {
+        val ver = versionName ?: "1.0.0"
+        val bt = buildType.name
+        outputs.all {
+            (this as? BaseVariantOutputImpl)?.outputFileName = "Equiliser-Pro-v${ver}-${bt}.apk"
         }
     }
 
@@ -41,6 +85,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -50,8 +95,19 @@ android {
     }
 }
 
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        val relApk = layout.buildDirectory.file("outputs/apk/release/Equiliser-Pro-v1.0.0-release.apk").get().asFile
+        val signedCopy = File(relApk.parentFile, "Equiliser-Pro-v1.0.0-signed.apk")
+        if (relApk.exists()) {
+            relApk.copyTo(signedCopy, overwrite = true)
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -7,6 +7,8 @@ import com.equiliser.dsp.model.EqStageMode
 
 object BuiltInPresets {
 
+    const val CALL_VOICE_PRESET_ID = "call_voice_clarity"
+
     private fun bandsFrom(
         gains: FloatArray,
         qs: FloatArray = FloatArray(10) { DspConstants.DEFAULT_Q_FACTOR }
@@ -354,6 +356,25 @@ object BuiltInPresets {
             virtualizerPercent = 22f,
             limiterEnabled = true,
             stageMode = EqStageMode.DUAL_PRE_POST
+        ),
+
+        // 18. Call Clarity & Voice Boost (Automatic during Cellular / VoIP calls)
+        EqPreset(
+            id = "call_voice_clarity",
+            name = "Call Clarity & Voice Boost",
+            subtitle = "Low-latency call tuning: attenuates <150 Hz wind/rumble & lifts 1–4 kHz speech articulation",
+            category = "Voice & Calls",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(-8.5f, -6.5f, -3.5f, -1.2f, 1.0f, 3.2f, 4.6f, 4.2f, 1.0f, -2.0f),
+                qs = floatArrayOf(0.85f, 1.05f, 1.35f, 1.55f, 1.35f, 1.18f, 1.15f, 1.25f, 1.65f, 1.10f)
+            ),
+            preampDb = 0.0f,
+            autoPreamp = true,
+            bassBoostPercent = 0f,
+            virtualizerPercent = 0f,
+            limiterEnabled = true,
+            stageMode = EqStageMode.PRE_EQ_ONLY
         )
     )
 

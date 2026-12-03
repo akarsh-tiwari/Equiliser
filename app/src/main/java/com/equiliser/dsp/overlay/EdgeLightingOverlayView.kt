@@ -18,17 +18,13 @@ import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.ui.theme.resolveEdgeSweepColorsForTheme
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * Ultra-sleek, non-touchable hardware-rendered screen border overlay optimized for
- * Motorola Moto G82's 20:9 120Hz pOLED rounded display and center punch-hole cutout.
- *
- * - Sub-Bass / Bass (`20–150 Hz`): Drives border stroke expansion, corner glow intensity & deep bass pulse.
- * - Vocals & Highs (`1–8 kHz`): Drives travelling side-edge shimmer ripples and rotating color shifts.
- * - Auto-hides (`View.GONE`) when audio is paused or silent so zero battery or GPU time is consumed.
+ * Hardware-rendered reactive 4-sided screen perimeter lighting overlay.
+ * Automatically adapts to display corner curvature, camera punch-hole insets, multi-stop gradients,
+ * and split Bass vs. Vocal color assignments while hiding (`View.GONE`) during audio silence.
  */
 class EdgeLightingOverlayView(context: Context) : View(context) {
 
@@ -63,6 +59,11 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
     private var cachedBgTheme: AppBackgroundTheme? = null
     private var cachedThemeAccent: Long = 0L
     private var cachedCustomColor: Long = 0L
+    private var cachedStop2: Long = 0L
+    private var cachedStop3: Long = 0L
+    private var cachedThreeStops: Boolean = true
+    private var cachedBassArgb: Long = 0L
+    private var cachedVocalArgb: Long = 0L
     private var cachedWidth: Int = 0
     private var cachedHeight: Int = 0
     private var cachedBlurPx: Float = -1f
@@ -93,7 +94,10 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         postInvalidateOnAnimation()
     }
 
-    private fun resolveCornerRadiusPx(): Float {
+    private fun resolveCornerRadiusPx(cfg: PersistedDspConfig): Float {
+        if (cfg.edgeCornerRadiusDp > 0.5f) {
+            return cfg.edgeCornerRadiusDp.coerceIn(4f, 48f) * density
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val insets = rootWindowInsets
             val topLeft = insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius
@@ -101,13 +105,11 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
                 return topLeft.toFloat()
             }
         }
-        // Moto G82 pOLED physical corner radius fallback (~26dp)
         return 26f * density
     }
 
     private fun ensureShader(w: Int, h: Int, cfg: PersistedDspConfig) {
         val theme = cfg.edgeColorTheme
-        val customArgb = cfg.edgeCustomColorArgb
         if (w <= 0 || h <= 0) return
         if (sweepShader != null &&
             cachedWidth == w &&
@@ -115,7 +117,12 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
             cachedTheme == theme &&
             cachedBgTheme == cfg.backgroundTheme &&
             cachedThemeAccent == cfg.customThemeAccentArgb &&
-            cachedCustomColor == customArgb
+            cachedCustomColor == cfg.edgeCustomColorArgb &&
+            cachedStop2 == cfg.edgeCustomStop2Argb &&
+            cachedStop3 == cfg.edgeCustomStop3Argb &&
+            cachedThreeStops == cfg.edgeUseThreeStops &&
+            cachedBassArgb == cfg.edgeBassColorArgb &&
+            cachedVocalArgb == cfg.edgeVocalColorArgb
         ) {
             return
         }
@@ -124,7 +131,12 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         cachedTheme = theme
         cachedBgTheme = cfg.backgroundTheme
         cachedThemeAccent = cfg.customThemeAccentArgb
-        cachedCustomColor = customArgb
+        cachedCustomColor = cfg.edgeCustomColorArgb
+        cachedStop2 = cfg.edgeCustomStop2Argb
+        cachedStop3 = cfg.edgeCustomStop3Argb
+        cachedThreeStops = cfg.edgeUseThreeStops
+        cachedBassArgb = cfg.edgeBassColorArgb
+        cachedVocalArgb = cfg.edgeVocalColorArgb
 
         val colors = when (theme) {
             EdgeColorTheme.ADAPTIVE_THEME -> resolveEdgeSweepColorsForTheme(cfg)
@@ -158,12 +170,19 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
                 0xFFFFFFFF.toInt()
             )
             EdgeColorTheme.CUSTOM -> {
-                val base = customArgb.toInt() or -0x1000000
-                val hsv = FloatArray(3)
-                Color.colorToHSV(base, hsv)
-                val compHue = (hsv[0] + 38f) % 360f
-                val accent = Color.HSVToColor(floatArrayOf(compHue, (hsv[1] * 0.85f).coerceIn(0.2f, 1f), 1f))
-                intArrayOf(base, accent, base, accent, base)
+                val c1 = cfg.edgeCustomColorArgb.toInt() or -0x1000000
+                val c2 = cfg.edgeCustomStop2Argb.toInt() or -0x1000000
+                if (cfg.edgeUseThreeStops) {
+                    val c3 = cfg.edgeCustomStop3Argb.toInt() or -0x1000000
+                    intArrayOf(c1, c2, c3, c1)
+                } else {
+                    intArrayOf(c1, c2, c1, c2, c1)
+                }
+            }
+            EdgeColorTheme.SPLIT_BASS_VOCAL -> {
+                val bassCol = cfg.edgeBassColorArgb.toInt() or -0x1000000
+                val vocalCol = cfg.edgeVocalColorArgb.toInt() or -0x1000000
+                intArrayOf(bassCol, vocalCol, bassCol, vocalCol, bassCol)
             }
         }
 
@@ -193,9 +212,10 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
 
         val cfg = config
         val frame = latestFrame
+        val sens = cfg.edgePulseSensitivity.coerceIn(0.4f, 2.5f)
 
-        val rawBass = frame.subBassLevel.coerceIn(0f, 1f)
-        val rawVocal = max(frame.vocalMidLevel, frame.highShimmerLevel * 0.85f).coerceIn(0f, 1f)
+        val rawBass = (frame.subBassLevel * sens).coerceIn(0f, 1f)
+        val rawVocal = (max(frame.vocalMidLevel, frame.highShimmerLevel * 0.85f) * sens).coerceIn(0f, 1f)
 
         val bassDrive: Float
         val vocalDrive: Float
@@ -223,16 +243,14 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
 
         if (dynamicOpacity <= 0.01f) return
 
-        val baseThicknessPx = cfg.edgeThicknessDp.coerceIn(1.5f, 6.0f) * density
-        // Bass hits (20-150 Hz) dynamically expand stroke thickness & outer neon halo
+        val baseThicknessPx = cfg.edgeThicknessDp.coerceIn(1.0f, 8.0f) * density
         val activeStrokePx = baseThicknessPx * (1.0f + bassDrive * 1.35f)
-        val blurPx = cfg.edgeGlowBlurDp.coerceIn(0f, 24f) * density * (0.75f + bassDrive * 0.65f)
+        val blurPx = cfg.edgeGlowBlurDp.coerceIn(0f, 28f) * density * (0.75f + bassDrive * 0.65f)
 
         ensureShader(w, h, cfg)
         updateBlurIfNeeded(blurPx)
 
         val shader = sweepShader ?: return
-        // Vocals & highs accelerate gradient rotation shimmer
         val degrees = ((frame.phaseRad * 180f / PI.toFloat()) + vocalDrive * 48f) % 360f
         shaderMatrix.reset()
         shaderMatrix.postRotate(degrees, w / 2f, h / 2f)
@@ -240,31 +258,49 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
 
         val inset = activeStrokePx * 0.55f + 1f
         borderRect.set(inset, inset, w - inset, h - inset)
-        val cornerRad = (resolveCornerRadiusPx() - inset).coerceAtLeast(12f * density)
+        val cornerRad = (resolveCornerRadiusPx(cfg) - inset).coerceAtLeast(6f * density)
 
-        // 1. Soft outer neon glow halo around all 4 screen edges
+        val isSplitMode = cfg.edgeColorTheme == EdgeColorTheme.SPLIT_BASS_VOCAL
+        val bassSolid = cfg.edgeBassColorArgb.toInt() or -0x1000000
+        val vocalSolid = cfg.edgeVocalColorArgb.toInt() or -0x1000000
+
+        // 1. Outer Neon Halo (Bass-dedicated in Split mode)
         if (blurPx > 0.6f) {
-            glowPaint.shader = shader
+            if (isSplitMode) {
+                glowPaint.shader = null
+                glowPaint.color = bassSolid
+            } else {
+                glowPaint.shader = shader
+            }
             glowPaint.strokeWidth = activeStrokePx * (2.1f + bassDrive * 1.4f)
             glowPaint.alpha = (dynamicOpacity * (145 + (bassDrive * 95).toInt())).toInt().coerceIn(0, 255)
             canvas.drawRoundRect(borderRect, cornerRad, cornerRad, glowPaint)
         }
 
-        // 2. Crisp razor-sharp pOLED inner border line
-        corePaint.shader = shader
+        // 2. Crisp Core Perimeter Line (Vocal-accented in Split mode)
+        if (isSplitMode) {
+            corePaint.shader = null
+            corePaint.color = vocalSolid
+        } else {
+            corePaint.shader = shader
+        }
         corePaint.strokeWidth = activeStrokePx
         corePaint.alpha = (dynamicOpacity * 255f).toInt().coerceIn(0, 255)
         canvas.drawRoundRect(borderRect, cornerRad, cornerRad, corePaint)
 
-        // 3. Deep Sub-Bass 4-Corner Pulse Waves (20-150 Hz)
+        // 3. Sub-Bass 4-Corner & Cutout Impulse Ring (20-150 Hz)
         if (bassDrive > 0.22f) {
-            val pulseAlpha = ((bassDrive - 0.22f) / 0.78f * dynamicOpacity * 220f).toInt().coerceIn(0, 255)
-            cornerBloomPaint.shader = shader
+            val pulseAlpha = ((bassDrive - 0.22f) / 0.78f * dynamicOpacity * 225f).toInt().coerceIn(0, 255)
+            if (isSplitMode) {
+                cornerBloomPaint.shader = null
+                cornerBloomPaint.color = bassSolid
+            } else {
+                cornerBloomPaint.shader = shader
+            }
             cornerBloomPaint.strokeWidth = activeStrokePx * 2.4f
             cornerBloomPaint.alpha = pulseAlpha
 
             val arcBoxSize = cornerRad * 2.1f
-            // Top-left, Top-right, Bottom-right, Bottom-left corner arcs
             val tl = RectF(inset, inset, inset + arcBoxSize, inset + arcBoxSize)
             val tr = RectF(w - inset - arcBoxSize, inset, w - inset, inset + arcBoxSize)
             val br = RectF(w - inset - arcBoxSize, h - inset - arcBoxSize, w - inset, h - inset)
@@ -274,7 +310,6 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
             canvas.drawArc(br, 0f, 90f, false, cornerBloomPaint)
             canvas.drawArc(bl, 90f, 90f, false, cornerBloomPaint)
 
-            // Subtle Moto G82 center punch-hole cutout bass ring if cutout rect is reported
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val cutout = rootWindowInsets?.displayCutout?.boundingRects?.firstOrNull()
                 if (cutout != null && cutout.width() in 10..(w / 3) && cutout.top < 120 * density) {
@@ -288,10 +323,10 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
             }
         }
 
-        // 4. Vocal & Treble Side-Edge Shimmer Ripples (1-8 kHz)
+        // 4. Vocal & Highs Side-Edge Shimmer Ripples (1-8 kHz)
         if (vocalDrive > 0.16f) {
             val rippleAlpha = ((vocalDrive - 0.16f) / 0.84f * dynamicOpacity * 235f).toInt().coerceIn(0, 255)
-            shimmerPaint.color = Color.WHITE
+            shimmerPaint.color = if (isSplitMode) vocalSolid else Color.WHITE
             shimmerPaint.strokeWidth = (activeStrokePx * 0.72f).coerceAtLeast(1.4f * density)
             shimmerPaint.alpha = rippleAlpha
 
@@ -305,7 +340,6 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
                 val centerY = safeTop + wavePos * span
                 val yStart = (centerY - rippleLen / 2f).coerceAtLeast(safeTop)
                 val yEnd = (centerY + rippleLen / 2f).coerceAtMost(safeBottom)
-                // Symmetrical left & right side vocal shimmer streaks
                 canvas.drawLine(inset, yStart, inset, yEnd, shimmerPaint)
                 canvas.drawLine(w - inset, h - yEnd, w - inset, h - yStart, shimmerPaint)
             }

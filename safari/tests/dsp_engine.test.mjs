@@ -21,8 +21,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
 
-test("17 Built-in Presets include M4 MacBook Air Studio & match 10 ISO bands within [-12, +12] dB", () => {
-  assert.equal(BUILT_IN_PRESETS.length, 17);
+test("18 Built-in Presets include M4 MacBook Air Studio & Call Clarity within [-12, +12] dB", () => {
+  assert.equal(BUILT_IN_PRESETS.length, 18);
   assert.equal(BUILT_IN_PRESETS[0].id, "m4_air_speakers_master");
 
   const ids = new Set();

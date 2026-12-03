@@ -1,5 +1,6 @@
 package com.equiliser.dsp.ui.components
 
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.equiliser.dsp.model.ActiveSessionInfo
@@ -53,6 +55,8 @@ fun DynamicsAndSpatialSection(
     attachGlobalMix: Boolean,
     permanentBackgroundMode: Boolean,
     ultraLowBatteryMode: Boolean,
+    callClarityEnabled: Boolean,
+    isCallActive: Boolean,
     isBatteryUnrestricted: Boolean,
     activeSessions: List<ActiveSessionInfo>,
     engineStatus: String,
@@ -65,10 +69,13 @@ fun DynamicsAndSpatialSection(
     onAttachGlobalMixChange: (Boolean) -> Unit,
     onPermanentBackgroundChange: (Boolean) -> Unit,
     onUltraLowBatteryChange: (Boolean) -> Unit,
+    onCallClarityChange: (Boolean) -> Unit,
     onRequestBatteryWhitelist: () -> Unit,
+    onUiTap: (View?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalEquiliserTokens.current
+    val view = LocalView.current
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -260,7 +267,65 @@ fun DynamicsAndSpatialSection(
             }
         }
 
-        // 3. Silent Background Persistence & Ultra-Low Battery Idle Suspend
+        // 3. Call Clarity & Voice Communication DSP Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = tokens.cardSurface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isCallActive) tokens.accentSecondary else tokens.borderSubtle
+            )
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.Call,
+                            contentDescription = null,
+                            tint = if (callClarityEnabled) tokens.accentSecondary else tokens.accentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "CALL CLARITY & VOICE DSP",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = when {
+                            isCallActive && callClarityEnabled -> "ACTIVE IN CALL"
+                            callClarityEnabled -> "ARMED • AUTO"
+                            else -> "OFF"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isCallActive && callClarityEnabled) Color(0xFF00E676) else if (callClarityEnabled) tokens.accentSecondary else tokens.textMuted,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                ToggleSettingRow(
+                    title = "Call Clarity & Voice Boost Mode",
+                    subtitle = "Detects cellular & VoIP calls (WhatsApp/Meet), cuts rumble <150 Hz, boosts speech 1–4 kHz with gentle MBC + limiter, and restores music preset cleanly after call",
+                    checked = callClarityEnabled,
+                    onCheckedChange = {
+                        onUiTap(view)
+                        onCallClarityChange(it)
+                    },
+                    accent = tokens.accentSecondary
+                )
+            }
+        }
+
+        // 4. Silent Background Persistence & Ultra-Low Battery Idle Suspend
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = tokens.cardSurface,
@@ -310,7 +375,10 @@ fun DynamicsAndSpatialSection(
                         "OFF: Removing Equiliser from Recents stops DSP engine • Zero notifications"
                     },
                     checked = permanentBackgroundMode,
-                    onCheckedChange = onPermanentBackgroundChange,
+                    onCheckedChange = {
+                        onUiTap(view)
+                        onPermanentBackgroundChange(it)
+                    },
                     accent = tokens.accentSecondary
                 )
 
@@ -320,7 +388,10 @@ fun DynamicsAndSpatialSection(
                     title = "Ultra-Low Battery Idle Suspend (0.0%)",
                     subtitle = "Event-driven AudioPlaybackCallback instantly suspends DSP, visualizers & edge overlays when audio pauses",
                     checked = ultraLowBatteryMode,
-                    onCheckedChange = onUltraLowBatteryChange,
+                    onCheckedChange = {
+                        onUiTap(view)
+                        onUltraLowBatteryChange(it)
+                    },
                     accent = tokens.accentSecondary
                 )
 
@@ -330,7 +401,10 @@ fun DynamicsAndSpatialSection(
                     title = "Global Output Mix (Session ID 0)",
                     subtitle = "Processes YouTube, Spotify, Chrome & system media alongside private player sessions",
                     checked = attachGlobalMix,
-                    onCheckedChange = onAttachGlobalMixChange,
+                    onCheckedChange = {
+                        onUiTap(view)
+                        onAttachGlobalMixChange(it)
+                    },
                     accent = tokens.accentPrimary
                 )
 

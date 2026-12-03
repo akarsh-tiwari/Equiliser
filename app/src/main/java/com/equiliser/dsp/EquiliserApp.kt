@@ -4,7 +4,10 @@ import android.app.Application
 import com.equiliser.dsp.audio.AudioDeviceMonitor
 import com.equiliser.dsp.audio.AudioVisualizerEngine
 import com.equiliser.dsp.audio.DspEngineManager
+import com.equiliser.dsp.audio.UiSoundAndPreviewController
 import com.equiliser.dsp.data.EquiliserRepository
+import com.equiliser.dsp.security.IntegrityReport
+import com.equiliser.dsp.security.RuntimeIntegrityGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,15 +29,23 @@ class EquiliserApp : Application() {
     lateinit var deviceMonitor: AudioDeviceMonitor
         private set
 
+    lateinit var uiSoundController: UiSoundAndPreviewController
+        private set
+
+    lateinit var integrityReport: IntegrityReport
+        private set
+
     @Volatile
     var isSessionActive: Boolean = false
         private set
 
     override fun onCreate() {
         super.onCreate()
+        integrityReport = RuntimeIntegrityGuard.verify(this)
         repository = EquiliserRepository(this)
         dspEngine = DspEngineManager(this)
         visualizerEngine = AudioVisualizerEngine(this, dspEngine)
+        uiSoundController = UiSoundAndPreviewController(this)
         deviceMonitor = AudioDeviceMonitor(this) { newProfile ->
             if (isSessionActive) {
                 appScope.launch {
@@ -75,6 +86,7 @@ class EquiliserApp : Application() {
     @Synchronized
     fun onSwipedFromRecents() {
         isSessionActive = false
+        uiSoundController.stopPreview(dspEngine)
         visualizerEngine.forceStopAll()
         dspEngine.stopAndReleaseAllImmediate()
         deviceMonitor.stop()

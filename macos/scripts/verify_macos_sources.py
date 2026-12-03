@@ -86,10 +86,60 @@ def main() -> int:
         extract_preset_ids((REPO_ROOT / "safari/shared/dsp_core.mjs").read_text(encoding="utf-8"))
     )
 
-    assert len(kt_presets) == 17, f"Expected 17 Kotlin presets, got {len(kt_presets)}: {kt_presets}"
+    assert len(kt_presets) == 18, f"Expected 18 Kotlin presets, got {len(kt_presets)}: {kt_presets}"
     assert kt_presets == swift_presets, f"Kotlin vs Swift preset mismatch: {kt_presets ^ swift_presets}"
     assert kt_presets == js_presets, f"Kotlin vs Safari JS preset mismatch: {kt_presets ^ js_presets}"
     assert "m4_air_speakers_master" in swift_presets
+    assert "call_voice_clarity" in swift_presets
+
+    # Validate EquiliserMac Menu Bar standalone SwiftPM package, Info.plist, and presets
+    menubar_dir = REPO_ROOT / "EquiliserMac"
+    menubar_pkg = menubar_dir / "Package.swift"
+    assert menubar_pkg.is_file(), "Missing EquiliserMac/Package.swift"
+    menubar_swift = sorted((menubar_dir / "Sources").rglob("*.swift"))
+    assert len(menubar_swift) >= 5, f"Expected >= 5 Swift files in EquiliserMac, found {len(menubar_swift)}"
+    for msf in [menubar_pkg, *menubar_swift]:
+        content = msf.read_text(encoding="utf-8")
+        assert len(content.strip()) > 100, f"Unexpectedly empty Swift file: {msf}"
+        check_balanced_delimiters(msf, content)
+
+    with (menubar_dir / "Resources" / "Info.plist").open("rb") as mfp:
+        mpl = plistlib.load(mfp)
+    assert mpl.get("LSUIElement") is True, "EquiliserMac must set LSUIElement = true for pure Menu Bar operation"
+    assert mpl["CFBundleIdentifier"] == "com.equiliser.pro.menubar"
+    assert "kAudioUnitSubType_DynamicsProcessor" in (
+        menubar_dir / "Sources/EquiliserMenuBar/Audio/M4AudioDspEngine.swift"
+    ).read_text(encoding="utf-8")
+
+    menubar_presets = set(
+        extract_preset_ids(
+            (menubar_dir / "Sources/EquiliserMenuBar/Presets/SharedPresets.swift").read_text(encoding="utf-8")
+        )
+    )
+    assert menubar_presets == kt_presets, f"Kotlin vs EquiliserMac preset mismatch: {kt_presets ^ menubar_presets}"
+
+    build_mac_sh = menubar_dir / "build_mac.sh"
+    res_mac = subprocess.run(["bash", "-n", str(build_mac_sh)], capture_output=True, text=True, check=False)
+    if res_mac.returncode != 0:
+        raise AssertionError(f"bash -n failed on {build_mac_sh}: {res_mac.stderr}")
+
+    # Verify new docs/assets vector & PNG deliverables
+    assets_dir = REPO_ROOT / "docs" / "assets"
+    for asset_name in [
+        "app-icon.svg",
+        "app-icon.png",
+        "hero-banner.svg",
+        "hero-banner.png",
+        "preview-android-eq-call.png",
+        "preview-visualizer-modes.png",
+        "preview-edge-customizer.png",
+        "preview-macos-menubar.png",
+    ]:
+        ap = assets_dir / asset_name
+        assert ap.is_file(), f"Missing docs/assets deliverable: {asset_name}"
+        if asset_name.endswith(".png"):
+            ahdr = ap.read_bytes()[:24]
+            assert ahdr[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG header in {asset_name}"
 
     theme_keys = [
         "AMOLED_PITCH_BLACK",

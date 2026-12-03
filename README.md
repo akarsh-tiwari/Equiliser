@@ -1,78 +1,115 @@
-# Equiliser DSP v2.3.0 — macOS (M1–M4), Safari Web Audio & Android Universal Suite
+<div align="center">
 
-A universal, battery-obsessed, **64-bit Audiophile Equalizer, 8-Mode Live Visualizer, and 4-Sided Reactive Edge-Lighting Suite** engineered across **macOS (Apple Silicon M1–M4)**, **Safari WebKit**, and **Android 9–15** with synchronized custom themes, 17 studio-mastered presets, and cross-platform JSON backup portability.
+![Equiliser Pro Banner](docs/assets/hero-banner.png)
 
----
+<img src="docs/assets/app-icon.png" alt="Equiliser Pro Icon" width="84" />
 
-## Visual Tour (10 Automated UI & Architecture Captures)
+# Equiliser Pro v1.0.0 — Cross-Platform Audiophile DSP Suite
 
-| macOS Main EQ — AMOLED Pitch Black (`#000000`) | macOS Stats-Style Menu Bar Popover (Dock Hidden) |
-| :---: | :---: |
-| ![macOS Main Equalizer UI (AMOLED Black Theme)](docs/screenshots/01.png) | ![macOS Menu Bar Popover (Stats-style compact controller)](docs/screenshots/02.png) |
-| **macOS Themes Picker & Frosted Translucent Glass** | **macOS Live Visualizer & 64-Bit Frequency Curve** |
-| ![macOS Background Themes Switcher & Frosted Glass Theme](docs/screenshots/03.png) | ![macOS Live Visualizer & Frequency Response Curve](docs/screenshots/04.png) |
-| **macOS Settings (`SMAppService` Login & App Nap)** | **Safari Extension Popup & Web Audio EQ** |
-| ![macOS Settings (Menu Bar Mode & Launch at Login toggles)](docs/screenshots/05.png) | ![Safari Extension Popup & Web Audio EQ in action](docs/screenshots/06.png) |
-| **Android Main 10-Band EQ & 17 Strong Presets** | **Android Themes Picker & Bar / Radial Visualizers** |
-| ![Android Main EQ & Strong Presets Screen](docs/screenshots/07.png) | ![Android Background Themes & Multi-Style Visualizer (Bar & Circular)](docs/screenshots/08.png) |
-| **Android 4-Sided Reactive Screen-Edge Lighting** | **Android Silent Background & Ultra-Low Battery Mode** |
-| ![Android 4-Sided Reactive Screen-Edge Lighting](docs/screenshots/09.png) | ![Android Silent Background & Ultra-Low Battery Settings](docs/screenshots/10.png) |
+**Google Play–Ready Android 15 (API 35) System-Wide Parametric EQ, VoIP Call Clarity DSP & Apple Silicon M4 Native Menu Bar Companion**
+
+[![Android Target](https://img.shields.io/badge/Android-API%2035%20%7C%20minSdk%2028-00E676?style=flat-square&logo=android&logoColor=white)](app/build.gradle.kts)
+[![Security](https://img.shields.io/badge/Security-R8%20Full%20Mode%20%2B%20AES--256--GCM-00E5FF?style=flat-square)](PRIVACY_POLICY.md)
+[![macOS Silicon](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon%20M4%20Menu%20Bar-7C4DFF?style=flat-square&logo=apple&logoColor=white)](EquiliserMac/Package.swift)
+[![Privacy](https://img.shields.io/badge/Network%20Access-Zero%20INTERNET%20Permission-00E676?style=flat-square)](PRIVACY_POLICY.md)
+
+</div>
 
 ---
 
-## What's New in v2.3.0
+## Feature Showcase
 
-### 1. 6 Custom Background Themes + Dynamic Accent Adaptation (macOS, Android & Safari)
-Switch themes instantaneously with persistent storage across all platforms:
-- **Pure AMOLED Pitch Black (`#000000`)** — zero-glow battery-saving surface for OLED phones & Dark Mac setups.
-- **Frosted macOS Translucent Glass** — native `NSVisualEffectView` (`.behindWindow`) vibrancy on macOS and frosted cards across Safari & Android.
-- **Midnight Cyberpunk Neon** — deep indigo-magenta radial gradient with neon cyber accents.
-- **Warm Studio Amber / Vinyl Dark** — vacuum-tube gold & warm walnut dark aesthetic.
-- **Minimalist Light / Clean Silver** — high-contrast Apple daylight silver interface with automatic status/navigation bar contrast.
-- **Custom Gradient & Solid Color Picker** — choose custom top/solid background colors, secondary gradient stops, and accent colors via live color sliders / Mac `ColorPicker`.
+### 1. Android Production App — Call Clarity DSP, 2.5s Audio Preview & Play Hardening
+![Android Call Clarity and Preview](docs/assets/preview-android-eq-call.png)
 
-All **EQ sliders, frequency response curves, 8-mode visualizers (`Match Background Theme`), and 4-sided reactive screen-edge glow sweeps (`Match Background Theme`)** automatically adapt their accent palette to match the selected theme.
+### 2. 5 Selectable Real-Time FFT Visualizer Designs (+ 3 Studio Extras)
+![5 Visualizer Modes](docs/assets/preview-visualizer-modes.png)
 
-### 2. macOS Apple Silicon (M1–M4 / M4 MacBook Air) Stats-Style Background & App Nap
-- **Native 64-Bit Accelerate SIMD:** `vDSP_biquadD` double-precision biquad cascade + 1024-pt `vDSP_DFT` spectrum analyzer with zero Electron or Chromium runtime overhead.
-- **Stats-Style Menu Bar & Auto-Hide Dock (Enabled by Default):** Closing the main window (`Cmd+W` or red close button) switches `NSApp.setActivationPolicy(.accessory)`, hiding the Dock icon while keeping the compact floating `MenuBarExtra(..., style: .window)` controller active in the top macOS Menu Bar.
-- **Native Launch at Login (`SMAppService.mainApp`):** Toggle automatic startup on Mac boot directly from Settings or the Menu Bar popover.
-- **Strict Apple App Nap Compliance:** Whenever audio playback stops or goes silent, `CoreAudioSystemEngine` releases its `ProcessInfo` latency activity token (`endActivity`) and `EquiliserStore` invalidates 60fps UI display timers—yielding **0.0% idle CPU & battery impact** on fanless M4 MacBook Air.
+### 3. Full 4-Sided Reactive Edge-Lighting Customizer Sheet
+![Edge Glow Customizer](docs/assets/preview-edge-customizer.png)
 
-### 3. Android Silent Background Execution & Ultra-Low Battery Engine
-- **Seamless Background Persistence Across Recents Swipe:** Configured by default (`Keep EQ Active After Closing from Recents`) so `DynamicsProcessing` stays attached across YouTube, Spotify, Chrome, and media sessions even after swiping Equiliser away from Recents.
-- **Zero Status-Bar & Shade Notifications:** `POST_NOTIFICATIONS` is intentionally omitted from [AndroidManifest.xml](app/src/main/AndroidManifest.xml); active sessions use silent service startup or an `IMPORTANCE_NONE` channel (`equiliser_dsp_silent_none_channel`) with blank icon/strings so nothing appears in the notification bar.
-- **Ultra-Low Battery Idle Suspend (`0.0%`):** Event-driven `AudioManager.AudioPlaybackCallback` immediately suspends `DynamicsProcessing`, `Virtualizer`, the hardware `Visualizer` loop, and 4-sided `WindowManager` overlays the moment audio pauses (`isMusicActive == false`)—eliminating background polling loops.
-
-### 4. Safari Manifest V3 Web Audio Extension & Zero-Install Studio
-- Hooks `<video>` and `<audio>` playback in Safari (`safari/extension/`) across YouTube, Spotify Web, Apple Music Web, JioHotstar, SoundCloud, and Twitch via WebKit hardware `BiquadFilterNode` + Mid/Side soundstage + `-0.1 dBFS` brickwall `DynamicsCompressorNode`, synced with all 6 Background Themes.
+### 4. Apple Silicon M4 Menu Bar Companion App (`EquiliserMac`)
+![macOS M4 Menu Bar Popover](docs/assets/preview-macos-menubar.png)
 
 ---
 
-## 17 Cross-Platform Studio-Mastered Presets
-Includes **MacBook Air M4 (4-Speaker Studio)**, **Harman Over-Ear 2018**, **Harman IE TWS**, **Crinacle IEF Neutral + Sub**, **Sony WH-1000XM5 Warm**, **AirPods Pro 2 Adaptive**, **Sennheiser HD600/HD800S Soundstage**, **Dolby Atmos Cinema Pro**, **Extreme Basshead 808**, **Club & EDM Festival**, **Bollywood & Hindi Vocals**, **Acoustic & Unplugged**, **Lo-Fi Late Night**, **Podcast & Clear Speech**, **Competitive Gaming**, **Rock & Metal Clarity**, and **Studio Flat Reference (0.0 dB)** — plus **AutoEQ `.txt`** (`GraphicEQ:` & EqualizerAPO) import and cross-platform JSON backup sync.
+## What's New in Equiliser Pro v1.0.0
+
+### Part 1: Google Play–Ready Android Application (`app/`, `targetSdk 35`, `minSdk 28`)
+- **Calling & Voice Communication DSP (`DspEngineManager`):** Monitors both `USAGE_MEDIA` and active cellular/VoIP calls (`AudioManager.MODE_IN_COMMUNICATION`, `MODE_IN_CALL`, `USAGE_VOICE_COMMUNICATION`). Enabling **Call Clarity & Voice Boost Mode** automatically activates a low-latency Call Clarity preset (cuts wind/rumble `<150 Hz`, boosts `1–4 kHz` speech intelligibility with gentle voice MBC + anti-feedback limiter) and cleanly restores your previous music preset the instant the call ends.
+- **Zero-Blank Branded Splash Screen:** Built with `androidx.core:core-splashscreen` (`Theme.Equiliser.Splash`) on a pure `#000000` AMOLED backdrop with smooth fade + scale transition into Compose UI.
+- **Tactile Pop SFX & 2.5s Studio Preset Audio Preview (`UiSoundAndPreviewController`):** Ultra-low-latency `SoundPool` tap feedback (`ui_pop.ogg`) with header mute toggle, paired with an offline 2.5s studio audio loop (`preset_preview_sample.ogg`) routed through active `DynamicsProcessing` so every preset change can be auditioned immediately.
+- **5 Core Visualizer Engines & Full Edge-Glow Customizer (`EdgeGlowCustomizerSheet`):** Switch effortlessly between **Dynamic Frequency Bars**, **Circular Radial Pulse**, **Layered Fluid Waveform**, **Mirror Symmetrical Spectrum**, and **LED Studio VU Matrix** (plus Sub-Bass Earthquake, Starburst, and Minimal Vocal Line). Customize 4-sided edge glow with 2/3-stop smooth gradients, Bass-vs-Vocal color splits, `1.0–8.0 dp` thickness, corner radius matching (`Auto / 4–48 dp`), `0–28 dp` blur spread, opacity, and beat pulse sensitivity.
+- **R8 Full Mode Obfuscation, KeyStore Encryption & Offline Privacy:**
+  - `android.enableR8.fullMode=true`, `-repackageclasses 'o'`, `-optimizationpasses 5`, and debug log stripping (`Log.v/d/i`).
+  - `EncryptedPreferenceVault` secures persisted EQ curves and custom presets with hardware-backed **AndroidKeyStore AES-256-GCM**.
+  - `RuntimeIntegrityGuard` verifies release SHA-256 signing certificate integrity and flags debugging/hooking frameworks (`Frida` / `Xposed` / `Substrate`).
+  - **Zero `INTERNET` permission**, prominent in-app permission rationale dialogs (`RecordAudioRationaleDialog` & `OverlayPermissionRationaleDialog`), and a dedicated built-in **Privacy & Security Shield** sheet ([PRIVACY_POLICY.md](PRIVACY_POLICY.md)).
+
+### Part 2: Ultra-Lightweight Native macOS M4 Menu Bar App (`EquiliserMac/`)
+- **Pure Menu Bar Accessory (`LSUIElement = true`):** Lives quietly in the macOS top Menu Bar with zero Dock clutter (`EquiliserMenuBar`).
+- **Hardware-Accelerated Audio Graph (`M4AudioDspEngine`):** Combines `AVAudioUnitEQ` (10 ISO parametric bands + auto-preamp headroom) with Apple's native `kAudioUnitSubType_DynamicsProcessor` (`-0.1 dBFS` peak ceiling + Call Clarity voice leveling).
+- **Zero-Idle CPU/GPU Enforcement:** Installs its lightweight `vDSP` spectrum tap on `mainMixerNode` only while the Menu Bar popover is visible, calling `removeTap(onBus: 0)` immediately upon closing.
+- **Native Login & Cross-Platform Sync:** Uses `SMAppService.mainApp` for Launch at Login and shares all **18** built-in presets (including **MacBook Air M4 4-Speaker Studio** and **Call Clarity & Voice Boost**) + JSON preset import/export across Android, macOS, and Safari.
+
+### Part 3: Full macOS Studio App & Safari Extension (`macos/`, `safari/`)
+- **18 Synced Built-In Presets:** Identical RBJ biquad parameters across Android Kotlin, `EquiliserMac`, `macos/`, and `safari/`.
+- **6 Adaptive Background Themes:** Pure AMOLED Black (`#000000`), Frosted Glass, Midnight Cyberpunk, Warm Studio Amber, Clean Light Silver, and Custom Gradient/Solid Picker.
 
 ---
 
-## Quick Start
+## Build & Verification Instructions
 
-### macOS Apple Silicon (M1 / M2 / M3 / M4 MacBook Air)
+### Android Signed APK & Play Store AAB
+Configure `release-keystore.jks` locally (or via environment properties `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`), then run:
+
 ```bash
-git clone https://github.com/akarsh-tiwari/Equiliser.git
-cd Equiliser
-chmod +x macos/scripts/install_m4_mac.sh
-./macos/scripts/install_m4_mac.sh
+# Produces custom-named builds (never app-debug.apk):
+# - app/build/outputs/apk/debug/Equiliser-Pro-v1.0.0-debug.apk
+# - app/build/outputs/apk/release/Equiliser-Pro-v1.0.0-release.apk
+# - app/build/outputs/apk/release/Equiliser-Pro-v1.0.0-signed.apk
+# - app/build/outputs/bundle/release/Equiliser-Pro-v1.0.0-release.aab
+./gradlew clean assembleDebug assembleRelease bundleRelease --no-daemon
 ```
-Compiles natively with `-O` ARM64 `Accelerate` vDSP flags, bundles `/Applications/Equiliser DSP.app` with `ServiceManagement`, converts the Safari Web Extension project if full Xcode is present, and opens Equiliser DSP. *(Or open `safari/studio/index.html` directly in Safari for instant FLAC/ALAC/WAV/MP3 auditing.)*
 
-### Android Build & Static Verification
+### macOS Apple Silicon M4 Menu Bar App & `.dmg`
+On Apple Silicon macOS 14+:
 ```bash
-# Android universal debug APK
-chmod +x gradlew
-./gradlew assembleDebug --no-daemon
+./EquiliserMac/build_mac.sh
+# Outputs:
+# - EquiliserMac/build/Equiliser Pro.app
+# - EquiliserMac/build/Equiliser-Pro-v1.0.0-macOS-M4.dmg
+```
 
-# Cross-platform JS DSP tests & macOS/Safari/Screenshot parity check
+### Cross-Platform Parity & Safari Tests
+```bash
+bash -n EquiliserMac/build_mac.sh
 node --test safari/tests/dsp_engine.test.mjs
 python3 macos/scripts/verify_macos_sources.py
 ```
-Generated APK: `app/build/outputs/apk/debug/app-debug.apk`
+
+---
+
+<details>
+<summary>Full 10-Screen Platform Gallery (macOS Studio, Safari & Android)</summary>
+
+| # | Preview | Feature Spotlight |
+|---|---|---|
+| 01 | ![01](docs/screenshots/01.png) | macOS Main Equalizer UI (AMOLED Black Theme) |
+| 02 | ![02](docs/screenshots/02.png) | macOS Menu Bar Popover Controller |
+| 03 | ![03](docs/screenshots/03.png) | macOS Background Themes & Frosted Glass |
+| 04 | ![04](docs/screenshots/04.png) | macOS Live Visualizer & Frequency Curve |
+| 05 | ![05](docs/screenshots/05.png) | macOS Settings & Launch at Login |
+| 06 | ![06](docs/screenshots/06.png) | Safari Extension Popup & Web Audio EQ |
+| 07 | ![07](docs/screenshots/07.png) | Android Main EQ & Pro Presets |
+| 08 | ![08](docs/screenshots/08.png) | Android Themes & Multi-Style Visualizer |
+| 09 | ![09](docs/screenshots/09.png) | Android 4-Sided Reactive Screen-Edge Lighting |
+| 10 | ![10](docs/screenshots/10.png) | Android Silent Background & Ultra-Low Battery Mode |
+
+</details>
+
+---
+
+## Privacy & License
+
+Equiliser Pro requests zero network permissions and performs 100% of DSP, FFT visualization, and preset encryption offline on your device. Read [PRIVACY_POLICY.md](PRIVACY_POLICY.md) for Google Play Data Safety details.

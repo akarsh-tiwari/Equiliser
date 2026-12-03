@@ -3,16 +3,24 @@
 package com.equiliser.dsp.audio
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.audiofx.DynamicsProcessing
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.equiliser.dsp.model.ActiveSessionInfo
 import com.equiliser.dsp.model.DspConstants
+import com.equiliser.dsp.model.EqStageMode
 import com.equiliser.dsp.model.PersistedDspConfig
+import com.equiliser.dsp.preset.BuiltInPresets
+import com.equiliser.dsp.security.RuntimeIntegrityGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -25,16 +33,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /**
- * Low-latency, distortion-free Android AudioFX DSP Engine built on `DynamicsProcessing` (API 28+).
- *
- * Capabilities:
- * - Dual Audio Session Handling:
- *   1. Global Output Mix (`sessionId = 0`) for system-wide processing (YouTube, JioHotstar, Chrome, Reels).
- *   2. Dynamic Per-App Sessions (`sessionId > 0`) for Spotify, YT Music, Poweramp, Apple Music, etc.
- * - 32-Band Pre-EQ + 4-Band Audiophile Multi-Band Compressor (MBC) + 64-Band Post-EQ filterbank driven by
- *   exact 10-band Parametric Peaking Biquad math (Gain -12..+12 dB, Q-factor 0.5..4.0) + <90 Hz Sub-Bass Shelf.
- * - Master Preamp (-15..+15 dB) + Anti-Clipping Auto-Preamp + -0.1 dBFS Stereo-Linked Brickwall Limiter.
- * - Per-session Virtualizer / Stereo Widener.
+ * Low-latency system AudioFX DSP engine built on `DynamicsProcessing` (API 28+) with
+ * automatic `Equalizer` + `LoudnessEnhancer` hardware fallback and VoIP/cellular Call Clarity routing.
  */
 class DspEngineManager(context: Context) {
 
@@ -48,16 +48,26 @@ class DspEngineManager(context: Context) {
     private class SessionDspBundle(
         val sessionId: Int,
         var packageName: String,
-        val dynamics: DynamicsProcessing,
-        val preEq: DynamicsProcessing.Eq,
-        val mbc: DynamicsProcessing.Mbc,
-        val postEq: DynamicsProcessing.Eq,
+        val dynamics: DynamicsProcessing?,
+        val preEq: DynamicsProcessing.Eq?,
+        val mbc: DynamicsProcessing.Mbc?,
+        val postEq: DynamicsProcessing.Eq?,
+        val fallbackEqualizer: Equalizer?,
+        val fallbackLoudness: LoudnessEnhancer?,
         val virtualizer: Virtualizer?
     ) {
         fun releaseSafe() {
             runCatching {
-                dynamics.enabled = false
-                dynamics.release()
+                dynamics?.enabled = false
+                dynamics?.release()
+            }
+            runCatching {
+                fallbackEqualizer?.enabled = false
+                fallbackEqualizer?.release()
+            }
+            runCatching {
+                fallbackLoudness?.enabled = false
+                fallbackLoudness?.release()
             }
             runCatching {
                 virtualizer?.enabled = false
@@ -100,13 +110,16 @@ class DspEngineManager(context: Context) {
     private val _isAudioPlayingFlow = MutableStateFlow(false)
     val isAudioPlayingFlow: StateFlow<Boolean> = _isAudioPlayingFlow.asStateFlow()
 
+    private val _isCallActiveFlow = MutableStateFlow(false)
+    val isCallActiveFlow: StateFlow<Boolean> = _isCallActiveFlow.asStateFlow()
+
     private var playbackCallbackRegistered = false
+    private var modeListenerRegistered = false
 
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
             if (sessionSuspended) return
             updatePlaybackState(configs)
-            // One-shot delayed re-check (no polling loop) in case AudioFlinger updates isMusicActive slightly after player start
             mainHandler.postDelayed({
                 if (!sessionSuspended) {
                     updatePlaybackState(null)
@@ -115,12 +128,41 @@ class DspEngineManager(context: Context) {
         }
     }
 
+    private val modeChangedListener: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        AudioManager.OnModeChangedListener {
+            if (!sessionSuspended) {
+                updatePlaybackState(null)
+            }
+        }
+    } else {
+        null
+    }
+
+    private fun detectVoiceCallActive(configs: List<AudioPlaybackConfiguration>?): Boolean {
+        val mode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        if (mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_IN_CALL) {
+            return true
+        }
+        val activeConfigs = configs ?: runCatching { audioManager.activePlaybackConfigurations }.getOrNull()
+        return activeConfigs?.any { cfg ->
+            val usage = cfg.audioAttributes.usage
+            usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+        } == true
+    }
+
     private fun updatePlaybackState(configs: List<AudioPlaybackConfiguration>?) {
-        val activeNow = runCatching { audioManager.isMusicActive }.getOrDefault(false) ||
-            (configs?.isNotEmpty() == true && runCatching { audioManager.isMusicActive }.getOrDefault(false))
+        val musicActive = runCatching { audioManager.isMusicActive }.getOrDefault(false)
+        val inCallNow = detectVoiceCallActive(configs)
+        val activeNow = musicActive || (inCallNow && latestConfig.callClarityEnabled)
+
+        if (_isCallActiveFlow.value != inCallNow) {
+            _isCallActiveFlow.value = inCallNow
+        }
         if (_isAudioPlayingFlow.value != activeNow) {
             _isAudioPlayingFlow.value = activeNow
         }
+
         dspScope.launch {
             if (!sessionSuspended) {
                 reconcileSessionsInternal()
@@ -137,7 +179,22 @@ class DspEngineManager(context: Context) {
             playbackCallbackRegistered = true
             audioManager.registerAudioPlaybackCallback(playbackCallback, mainHandler)
         }
-        _isAudioPlayingFlow.value = runCatching { audioManager.isMusicActive }.getOrDefault(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !modeListenerRegistered) {
+            val listener = modeChangedListener as? AudioManager.OnModeChangedListener
+            if (listener != null) {
+                runCatching {
+                    audioManager.addOnModeChangedListener(
+                        ContextCompat.getMainExecutor(appContext),
+                        listener
+                    )
+                    modeListenerRegistered = true
+                }
+            }
+        }
+        val inCallNow = detectVoiceCallActive(null)
+        _isCallActiveFlow.value = inCallNow
+        _isAudioPlayingFlow.value = runCatching { audioManager.isMusicActive }.getOrDefault(false) ||
+            (inCallNow && latestConfig.callClarityEnabled)
     }
 
     fun resumeSession(config: PersistedDspConfig) {
@@ -151,9 +208,17 @@ class DspEngineManager(context: Context) {
         sessionSuspended = true
         mainHandler.removeCallbacksAndMessages(null)
         _isAudioPlayingFlow.value = false
+        _isCallActiveFlow.value = false
         if (playbackCallbackRegistered) {
             playbackCallbackRegistered = false
             runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && modeListenerRegistered) {
+            val listener = modeChangedListener as? AudioManager.OnModeChangedListener
+            if (listener != null) {
+                runCatching { audioManager.removeOnModeChangedListener(listener) }
+            }
+            modeListenerRegistered = false
         }
         val snapshot = activeBundles.values.toList()
         activeBundles.clear()
@@ -171,10 +236,6 @@ class DspEngineManager(context: Context) {
         stopAndReleaseAllImmediate()
     }
 
-    /**
-     * Returns the best session ID for `android.media.audiofx.Visualizer` capture:
-     * prefers global output mix (`0`), or falls back to the latest active app session if session 0 is unavailable.
-     */
     fun preferredVisualizerSessionId(): Int {
         if (activeBundles.containsKey(GLOBAL_SESSION_ID)) return GLOBAL_SESSION_ID
         return knownAppSessions.keys.maxOrNull() ?: GLOBAL_SESSION_ID
@@ -232,7 +293,8 @@ class DspEngineManager(context: Context) {
             return
         }
 
-        if (cfg.attachGlobalMix) {
+        val attachGlobal = cfg.attachGlobalMix || (_isCallActiveFlow.value && cfg.callClarityEnabled)
+        if (attachGlobal) {
             if (!activeBundles.containsKey(GLOBAL_SESSION_ID)) {
                 attachOrUpdateSessionInternal(GLOBAL_SESSION_ID, "System Global Mix")
             }
@@ -249,15 +311,57 @@ class DspEngineManager(context: Context) {
         }
     }
 
-    private fun buildStudioMbc(enabled: Boolean): DynamicsProcessing.Mbc {
+    private fun resolveEffectiveRuntimeConfig(base: PersistedDspConfig): PersistedDspConfig {
+        val integrity = RuntimeIntegrityGuard.verify(appContext)
+        if (integrity.isCompromised) {
+            return base.copy(
+                dspEnabled = false,
+                bands = PersistedDspConfig.defaultFlatBands(),
+                preampDb = 0f,
+                bassBoostPercent = 0f,
+                virtualizerPercent = 0f
+            )
+        }
+
+        val inCallClarity = base.callClarityEnabled && _isCallActiveFlow.value
+        if (inCallClarity) {
+            val callPreset = BuiltInPresets.findById(BuiltInPresets.CALL_VOICE_PRESET_ID)
+            if (callPreset != null) {
+                return base.copy(
+                    bands = callPreset.bands,
+                    preampDb = callPreset.preampDb,
+                    autoPreamp = true,
+                    bassBoostPercent = 0f,
+                    virtualizerPercent = 0f,
+                    mbcEnabled = true,
+                    limiterEnabled = true,
+                    stageMode = EqStageMode.PRE_EQ_ONLY
+                )
+            }
+        }
+        return base
+    }
+
+    private fun buildStudioMbc(enabled: Boolean, isCallVoice: Boolean): DynamicsProcessing.Mbc {
         val mbc = DynamicsProcessing.Mbc(true, enabled, DspConstants.MBC_BAND_COUNT)
-        // Band 0 (<120 Hz): tight sub-bass punch control; Bands 1..3: transparent dynamic glue
         val attacksMs = floatArrayOf(8.0f, 12.0f, 10.0f, 6.0f)
         val releasesMs = floatArrayOf(95.0f, 110.0f, 90.0f, 75.0f)
-        val ratios = floatArrayOf(1.65f, 1.35f, 1.35f, 1.45f)
-        val thresholdsDb = floatArrayOf(-13.5f, -15.0f, -15.0f, -14.0f)
+        val ratios = if (isCallVoice) {
+            floatArrayOf(2.4f, 1.85f, 1.75f, 2.0f)
+        } else {
+            floatArrayOf(1.65f, 1.35f, 1.35f, 1.45f)
+        }
+        val thresholdsDb = if (isCallVoice) {
+            floatArrayOf(-18.0f, -16.5f, -16.0f, -17.0f)
+        } else {
+            floatArrayOf(-13.5f, -15.0f, -15.0f, -14.0f)
+        }
         val kneesDb = floatArrayOf(6.0f, 7.0f, 7.0f, 6.0f)
-        val postGainsDb = floatArrayOf(0.6f, 0.2f, 0.3f, 0.3f)
+        val postGainsDb = if (isCallVoice) {
+            floatArrayOf(-1.5f, 1.2f, 1.8f, 0.2f)
+        } else {
+            floatArrayOf(0.6f, 0.2f, 0.3f, 0.3f)
+        }
 
         for (i in 0 until DspConstants.MBC_BAND_COUNT) {
             val band = DynamicsProcessing.MbcBand(
@@ -268,9 +372,9 @@ class DspEngineManager(context: Context) {
                 ratios[i],
                 thresholdsDb[i],
                 kneesDb[i],
-                -72.0f, // noiseGateThreshold dB
-                1.0f,   // expanderRatio (disabled)
-                0.0f,   // preGain dB
+                -72.0f,
+                1.0f,
+                0.0f,
                 if (enabled) postGainsDb[i] else 0.0f
             )
             mbc.setBand(i, band)
@@ -289,7 +393,7 @@ class DspEngineManager(context: Context) {
         val dpResult = runCatching {
             val dpConfig = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2, // stereo channels
+                2,
                 true,
                 DspConstants.PRE_EQ_BAND_COUNT,
                 true,
@@ -304,7 +408,7 @@ class DspEngineManager(context: Context) {
                 preEq.setBand(i, DynamicsProcessing.EqBand(true, preCutoffs[i], 0.0f))
             }
 
-            val mbc = buildStudioMbc(latestConfig.mbcEnabled)
+            val mbc = buildStudioMbc(latestConfig.mbcEnabled, _isCallActiveFlow.value && latestConfig.callClarityEnabled)
 
             val postEq = DynamicsProcessing.Eq(true, true, DspConstants.POST_EQ_BAND_COUNT)
             for (i in 0 until DspConstants.POST_EQ_BAND_COUNT) {
@@ -325,6 +429,8 @@ class DspEngineManager(context: Context) {
                 preEq = preEq,
                 mbc = mbc,
                 postEq = postEq,
+                fallbackEqualizer = null,
+                fallbackLoudness = null,
                 virtualizer = virtualizer
             )
         }
@@ -332,61 +438,43 @@ class DspEngineManager(context: Context) {
         dpResult.onSuccess { bundle ->
             activeBundles[sessionId] = bundle
             applyParametersToBundle(bundle, latestConfig)
-            _engineStatusMessage.value = if (activeBundles.containsKey(GLOBAL_SESSION_ID)) {
-                "Active • Global Mix + ${activeBundles.size - 1} App Sessions"
-            } else {
-                "Active • ${activeBundles.size} App Sessions"
-            }
         }.onFailure { err ->
-            Log.w(TAG, "Unable to attach DynamicsProcessing to session $sessionId ($packageName): ${err.message}")
-            if (sessionId == GLOBAL_SESSION_ID) {
+            Log.w(TAG, "DynamicsProcessing unavailable on session $sessionId ($packageName): ${err.message}")
+            val fallbackBundle = createFallbackBundle(sessionId, packageName)
+            if (fallbackBundle != null) {
+                activeBundles[sessionId] = fallbackBundle
+                applyParametersToBundle(fallbackBundle, latestConfig)
+            } else if (sessionId == GLOBAL_SESSION_ID) {
                 _engineStatusMessage.value = "App-Session Mode (Global Session 0 restricted by HAL)"
             }
         }
     }
 
-    private fun applyParametersToAllBundles(config: PersistedDspConfig) {
-        val (preGains, postGains) = BiquadMath.synthesizeStageGains(
-            preCenters = preCenters,
-            postCenters = postCenters,
-            bands = config.bands,
-            bassBoostPercent = config.bassBoostPercent,
-            stageMode = config.stageMode
-        )
-        val effectivePreamp = BiquadMath.effectivePreampDb(
-            manualPreampDb = config.preampDb,
-            autoPreamp = config.autoPreamp,
-            bands = config.bands,
-            bassBoostPercent = config.bassBoostPercent
-        )
-        val mbc = buildStudioMbc(config.mbcEnabled)
-        val limiter = DynamicsProcessing.Limiter(
-            true,
-            config.limiterEnabled,
-            0, // stereo-linked
-            DspConstants.LIMITER_ATTACK_MS,
-            DspConstants.LIMITER_RELEASE_MS,
-            DspConstants.LIMITER_RATIO,
-            DspConstants.LIMITER_THRESHOLD_DBFS,
-            0.0f
-        )
-        val virtStrength = ((config.virtualizerPercent.coerceIn(0f, 100f) / 100f) * 1000f)
-            .roundToInt()
-            .coerceIn(0, 1000)
-            .toShort()
+    private fun createFallbackBundle(sessionId: Int, packageName: String): SessionDspBundle? {
+        return runCatching {
+            val eq = Equalizer(EFFECT_PRIORITY, sessionId).apply { enabled = true }
+            val loudness = runCatching {
+                LoudnessEnhancer(sessionId).apply { enabled = false }
+            }.getOrNull()
+            val virt = runCatching { Virtualizer(EFFECT_PRIORITY - 1, sessionId) }.getOrNull()
+            SessionDspBundle(
+                sessionId = sessionId,
+                packageName = packageName,
+                dynamics = null,
+                preEq = null,
+                mbc = null,
+                postEq = null,
+                fallbackEqualizer = eq,
+                fallbackLoudness = loudness,
+                virtualizer = virt
+            )
+        }.getOrNull()
+    }
 
+    private fun applyParametersToAllBundles(config: PersistedDspConfig) {
         val deadSessions = ArrayList<Int>()
         for ((sessionId, bundle) in activeBundles) {
-            val ok = applySynthesizedToBundle(
-                bundle = bundle,
-                enabled = config.dspEnabled,
-                effectivePreampDb = effectivePreamp,
-                preGains = preGains,
-                mbc = mbc,
-                postGains = postGains,
-                limiter = limiter,
-                virtualizerStrength = virtStrength
-            )
+            val ok = applyParametersToBundle(bundle, config)
             if (!ok && sessionId != GLOBAL_SESSION_ID) {
                 deadSessions.add(sessionId)
             }
@@ -397,7 +485,10 @@ class DspEngineManager(context: Context) {
         }
     }
 
-    private fun applyParametersToBundle(bundle: SessionDspBundle, config: PersistedDspConfig) {
+    private fun applyParametersToBundle(bundle: SessionDspBundle, rawConfig: PersistedDspConfig): Boolean {
+        val isCallVoice = rawConfig.callClarityEnabled && _isCallActiveFlow.value
+        val config = resolveEffectiveRuntimeConfig(rawConfig)
+
         val (preGains, postGains) = BiquadMath.synthesizeStageGains(
             preCenters = preCenters,
             postCenters = postCenters,
@@ -411,7 +502,7 @@ class DspEngineManager(context: Context) {
             bands = config.bands,
             bassBoostPercent = config.bassBoostPercent
         )
-        val mbc = buildStudioMbc(config.mbcEnabled)
+        val mbc = buildStudioMbc(config.mbcEnabled, isCallVoice)
         val limiter = DynamicsProcessing.Limiter(
             true,
             config.limiterEnabled,
@@ -419,7 +510,7 @@ class DspEngineManager(context: Context) {
             DspConstants.LIMITER_ATTACK_MS,
             DspConstants.LIMITER_RELEASE_MS,
             DspConstants.LIMITER_RATIO,
-            DspConstants.LIMITER_THRESHOLD_DBFS,
+            if (isCallVoice) -0.5f else DspConstants.LIMITER_THRESHOLD_DBFS,
             0.0f
         )
         val virtStrength = ((config.virtualizerPercent.coerceIn(0f, 100f) / 100f) * 1000f)
@@ -427,51 +518,85 @@ class DspEngineManager(context: Context) {
             .coerceIn(0, 1000)
             .toShort()
 
-        val playbackActive = _isAudioPlayingFlow.value || runCatching { audioManager.isMusicActive }.getOrDefault(false)
+        val playbackActive = _isAudioPlayingFlow.value ||
+            isCallVoice ||
+            runCatching { audioManager.isMusicActive }.getOrDefault(false)
         val shouldProcessNow = config.dspEnabled && (!config.ultraLowBatteryMode || playbackActive)
 
-        applySynthesizedToBundle(
+        return applySynthesizedToBundle(
             bundle = bundle,
+            runtimeConfig = config,
             enabled = shouldProcessNow,
             effectivePreampDb = effectivePreamp,
             preGains = preGains,
             mbc = mbc,
             postGains = postGains,
             limiter = limiter,
-            virtualizerStrength = virtStrength
+            virtualizerStrength = virtStrength,
+            isCallVoice = isCallVoice
         )
     }
 
     private fun applySynthesizedToBundle(
         bundle: SessionDspBundle,
+        runtimeConfig: PersistedDspConfig,
         enabled: Boolean,
         effectivePreampDb: Float,
         preGains: FloatArray,
         mbc: DynamicsProcessing.Mbc,
         postGains: FloatArray,
         limiter: DynamicsProcessing.Limiter,
-        virtualizerStrength: Short
+        virtualizerStrength: Short,
+        isCallVoice: Boolean
     ): Boolean {
         return runCatching {
             val dp = bundle.dynamics
-            if (dp.enabled != enabled) {
-                dp.enabled = enabled
+            if (dp != null && bundle.preEq != null && bundle.postEq != null) {
+                if (dp.enabled != enabled) {
+                    dp.enabled = enabled
+                }
+                dp.setInputGainAllChannelsTo(effectivePreampDb)
+
+                for (i in preGains.indices) {
+                    bundle.preEq.setBand(i, DynamicsProcessing.EqBand(true, preCutoffs[i], preGains[i]))
+                }
+                dp.setPreEqAllChannelsTo(bundle.preEq)
+                dp.setMbcAllChannelsTo(mbc)
+
+                for (i in postGains.indices) {
+                    bundle.postEq.setBand(i, DynamicsProcessing.EqBand(true, postCutoffs[i], postGains[i]))
+                }
+                dp.setPostEqAllChannelsTo(bundle.postEq)
+                dp.setLimiterAllChannelsTo(limiter)
+            } else if (bundle.fallbackEqualizer != null) {
+                val eq = bundle.fallbackEqualizer
+                if (eq.enabled != enabled) {
+                    eq.enabled = enabled
+                }
+                val bandCount = eq.numberOfBands.toInt().coerceAtLeast(0)
+                val range = eq.bandLevelRange
+                val minMb = range.getOrElse(0) { -1500 }.toInt()
+                val maxMb = range.getOrElse(1) { 1500 }.toInt()
+                val centerFreqs = FloatArray(bandCount) { idx ->
+                    (eq.getCenterFreq(idx.toShort()) / 1000f).coerceIn(20f, 20000f)
+                }
+                val sampledDb = BiquadMath.evaluateCompositeResponse(
+                    sampleFrequencies = centerFreqs,
+                    bands = runtimeConfig.bands,
+                    bassBoostPercent = runtimeConfig.bassBoostPercent
+                )
+                for (idx in 0 until bandCount) {
+                    val mb = (sampledDb[idx] * 100f).roundToInt().coerceIn(minMb, maxMb).toShort()
+                    eq.setBandLevel(idx.toShort(), mb)
+                }
+                bundle.fallbackLoudness?.let { le ->
+                    runCatching {
+                        val boostMb = if (enabled && isCallVoice) 350 else if (enabled && effectivePreampDb > 0f) (effectivePreampDb * 100f).roundToInt().coerceIn(0, 600) else 0
+                        le.enabled = boostMb > 0
+                        if (boostMb > 0) le.setTargetGain(boostMb)
+                    }
+                }
             }
-            dp.setInputGainAllChannelsTo(effectivePreampDb)
-
-            for (i in preGains.indices) {
-                bundle.preEq.setBand(i, DynamicsProcessing.EqBand(true, preCutoffs[i], preGains[i]))
-            }
-            dp.setPreEqAllChannelsTo(bundle.preEq)
-
-            dp.setMbcAllChannelsTo(mbc)
-
-            for (i in postGains.indices) {
-                bundle.postEq.setBand(i, DynamicsProcessing.EqBand(true, postCutoffs[i], postGains[i]))
-            }
-            dp.setPostEqAllChannelsTo(bundle.postEq)
-
-            dp.setLimiterAllChannelsTo(limiter)
 
             bundle.virtualizer?.let { virt ->
                 runCatching {
@@ -502,9 +627,14 @@ class DspEngineManager(context: Context) {
             }
             .sortedWith(compareByDescending<ActiveSessionInfo> { it.isGlobalMix }.thenBy { it.sessionId })
         _activeSessions.value = list
-        val playbackActive = _isAudioPlayingFlow.value || runCatching { audioManager.isMusicActive }.getOrDefault(false)
+
+        val inCallClarity = _isCallActiveFlow.value && latestConfig.callClarityEnabled
+        val playbackActive = _isAudioPlayingFlow.value || inCallClarity ||
+            runCatching { audioManager.isMusicActive }.getOrDefault(false)
         _engineStatusMessage.value = when {
+            RuntimeIntegrityGuard.verify(appContext).isCompromised -> "Integrity Verification Failed"
             !latestConfig.dspEnabled -> "DSP Engine Bypassed"
+            inCallClarity -> "Call Clarity & Voice Boost Active"
             latestConfig.ultraLowBatteryMode && !playbackActive -> "Ultra-Low Battery Idle Sleep (0.0% DSP)"
             list.isEmpty() -> "Waiting for Audio Stream"
             list.any { it.isGlobalMix } -> {

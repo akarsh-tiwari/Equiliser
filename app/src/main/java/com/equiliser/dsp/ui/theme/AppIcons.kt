@@ -181,6 +181,41 @@ object AppIcons {
         )
     }
 
+    val Call: ImageVector by lazy {
+        fromSvgPath(
+            name = "Call",
+            pathData = "M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24c1.12,0.37 2.33,0.57 3.57,0.57c0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1c-9.39,0 -17,-7.61 -17,-17c0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1c0,1.25 0.2,2.45 0.57,3.57c0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"
+        )
+    }
+
+    val VolumeUp: ImageVector by lazy {
+        fromSvgPath(
+            name = "VolumeUp",
+            pathData = "M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z"
+        )
+    }
+
+    val VolumeOff: ImageVector by lazy {
+        fromSvgPath(
+            name = "VolumeOff",
+            pathData = "M16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v2.21l2.45,2.45c0.03,-0.2 0.05,-0.41 0.05,-0.63zM19,12c0,0.94 -0.2,1.82 -0.54,2.64l1.51,1.51C20.63,14.91 21,13.5 21,12c0,-4.28 -2.99,-7.86 -7,-8.77v2.06c2.89,0.86 5,3.54 5,6.71zM4.27,3L3,4.27L7.73,9H3v6h4l5,5v-6.73l4.25,4.25c-0.67,0.52 -1.42,0.93 -2.25,1.18v2.06c1.38,-0.31 2.63,-0.95 3.69,-1.81L19.73,21L21,19.73l-9,-9L4.27,3zM12,4L9.91,6.09L12,8.18V4z"
+        )
+    }
+
+    val PlayArrow: ImageVector by lazy {
+        fromSvgPath(
+            name = "PlayArrow",
+            pathData = "M8,5v14l11,-7z"
+        )
+    }
+
+    val Stop: ImageVector by lazy {
+        fromSvgPath(
+            name = "Stop",
+            pathData = "M6,6h12v12H6z"
+        )
+    }
+
     private fun fromSvgPath(name: String, pathData: String): ImageVector {
         val nodes = PathParser().parsePathString(pathData).toNodes()
         return ImageVector.Builder(

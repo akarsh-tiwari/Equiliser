@@ -1,6 +1,7 @@
 package com.equiliser.dsp.ui.components
 
 import android.graphics.Color as AndroidColor
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.equiliser.dsp.model.EdgeColorTheme
@@ -86,9 +88,12 @@ fun EdgeLightingCard(
     onSpeedChange: (Float) -> Unit,
     onColorThemeChange: (EdgeColorTheme) -> Unit,
     onCustomColorChange: (Long) -> Unit,
+    onOpenFullCustomizer: () -> Unit,
+    onUiTap: (View?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalEquiliserTokens.current
+    val view = LocalView.current
     var expanded by remember { mutableStateOf(false) }
 
     val initialHue = remember(customColorArgb) {
@@ -155,11 +160,14 @@ fun EdgeLightingCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (expanded) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.elevatedSurface)
-                            .clickable { expanded = !expanded }
+                            .clickable {
+                                onUiTap(view)
+                                expanded = !expanded
+                            }
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = if (expanded) "Hide" else "Customize",
+                            text = if (expanded) "Hide" else "Tune",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (expanded) tokens.accentPrimary else tokens.textSecondary
                         )
@@ -167,7 +175,10 @@ fun EdgeLightingCard(
 
                     Switch(
                         checked = enabled,
-                        onCheckedChange = onToggleEnabled,
+                        onCheckedChange = {
+                            onUiTap(view)
+                            onToggleEnabled(it)
+                        },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
                             checkedTrackColor = tokens.accentSecondary,
@@ -287,7 +298,7 @@ fun EdgeLightingCard(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // Line Thickness (1.5dp .. 6.0dp)
+                        // Line Thickness (1.0dp .. 8.0dp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -300,9 +311,9 @@ fun EdgeLightingCard(
                             )
                         }
                         Slider(
-                            value = thicknessDp,
+                            value = thicknessDp.coerceIn(1.0f, 8.0f),
                             onValueChange = { onThicknessChange(((it * 10f).roundToInt()) / 10f) },
-                            valueRange = 1.5f..6.0f,
+                            valueRange = 1.0f..8.0f,
                             colors = SliderDefaults.colors(
                                 thumbColor = tokens.accentPrimary,
                                 activeTrackColor = tokens.accentPrimary,
@@ -310,7 +321,7 @@ fun EdgeLightingCard(
                             )
                         )
 
-                        // Glow Blur Radius (0dp .. 24dp)
+                        // Glow Blur Radius (0dp .. 28dp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -323,9 +334,9 @@ fun EdgeLightingCard(
                             )
                         }
                         Slider(
-                            value = glowBlurDp,
+                            value = glowBlurDp.coerceIn(0f, 28f),
                             onValueChange = onGlowBlurChange,
-                            valueRange = 0f..24f,
+                            valueRange = 0f..28f,
                             colors = SliderDefaults.colors(
                                 thumbColor = tokens.accentSecondary,
                                 activeTrackColor = tokens.accentSecondary,
@@ -394,7 +405,10 @@ fun EdgeLightingCard(
                                 val sel = theme == colorTheme
                                 FilterChip(
                                     selected = sel,
-                                    onClick = { onColorThemeChange(theme) },
+                                    onClick = {
+                                        onUiTap(view)
+                                        onColorThemeChange(theme)
+                                    },
                                     label = { Text(theme.title, style = MaterialTheme.typography.labelSmall) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = tokens.accentSecondary.copy(alpha = 0.18f),
@@ -404,6 +418,29 @@ fun EdgeLightingCard(
                                     )
                                 )
                             }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                onUiTap(view)
+                                onOpenFullCustomizer()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accentPrimary.copy(alpha = 0.16f),
+                                contentColor = tokens.accentPrimary
+                            ),
+                            border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(AppIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Open Full Edge-Glow Customizer (3-Stop, Split & Corner Radius)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
 
                         if (colorTheme == EdgeColorTheme.CUSTOM) {

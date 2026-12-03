@@ -300,6 +300,23 @@ public enum MacBuiltInPresets {
             bassBoostPercent: 0,
             virtualizerPercent: 0,
             stageMode: .POST_EQ_ONLY
+        ),
+
+        // 18. Call Clarity & Voice Boost (Automatic during Cellular / VoIP calls)
+        EqPreset(
+            id: "call_voice_clarity",
+            name: "Call Clarity & Voice Boost",
+            subtitle: "Low-latency call tuning: attenuates <150 Hz wind/rumble & lifts 1–4 kHz speech articulation",
+            category: "Voice & Calls",
+            isBuiltIn: true,
+            bands: bands(
+                gains: [-8.5, -6.5, -3.5, -1.2, 1.0, 3.2, 4.6, 4.2, 1.0, -2.0],
+                qs: [0.85, 1.05, 1.35, 1.55, 1.35, 1.18, 1.15, 1.25, 1.65, 1.10]
+            ),
+            preampDb: 0.0,
+            bassBoostPercent: 0,
+            virtualizerPercent: 0,
+            stageMode: .PRE_EQ_ONLY
         )
     ]
 

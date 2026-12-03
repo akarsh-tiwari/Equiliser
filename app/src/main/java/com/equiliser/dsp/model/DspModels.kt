@@ -54,13 +54,13 @@ enum class EqStageMode(val title: String, val subtitle: String) {
 }
 
 enum class VisualizerStyle(val title: String, val shortLabel: String) {
-    CLASSIC_BARS("Classic Spectrum Bars", "Bars"),
-    CIRCULAR_HALO("Circular Radial Halo", "Radial Halo"),
+    CLASSIC_BARS("Dynamic Frequency Bars", "Freq Bars"),
+    CIRCULAR_HALO("Circular Radial Pulse", "Radial Pulse"),
+    BEZIER_FLUID_WAVE("Layered Fluid Waveform", "Fluid Wave"),
+    MIRROR_SYMMETRICAL("Mirror Symmetrical Spectrum", "Mirror Spec"),
+    RETRO_LED_VU("LED Studio VU Matrix", "LED Matrix"),
     SUB_BASS_EARTHQUAKE("Sub-Bass Earthquake Wave", "Bass Quake"),
-    BEZIER_FLUID_WAVE("Smooth Bezier Fluid Wave", "Fluid Silk"),
-    MIRROR_SYMMETRICAL("Mirror Symmetrical Bars", "Mirror"),
-    PARTICLE_STARBURST("Particle Starburst / Dots", "Starburst"),
-    RETRO_LED_VU("Retro LED VU Matrix", "Retro LED"),
+    PARTICLE_STARBURST("Particle Starburst", "Starburst"),
     MINIMAL_VOCAL_LINE("Minimalist Vocal Line", "Vocal Line")
 }
 
@@ -73,18 +73,19 @@ enum class VisualizerPalette(val title: String) {
 }
 
 enum class EdgeTriggerMode(val title: String, val shortLabel: String) {
-    FULL_SPECTRUM("Full Spectrum (Bass + Vocals)", "Bass + Vocals"),
+    FULL_SPECTRUM("Both (Bass + Vocals)", "Both"),
     BASS_ONLY("Bass Only (20–150 Hz)", "Bass Only"),
     VOCALS_ONLY("Vocals Only (1–8 kHz)", "Vocals Only")
 }
 
 enum class EdgeColorTheme(val title: String) {
-    ADAPTIVE_THEME("Match Background Theme"),
+    ADAPTIVE_THEME("Match Theme"),
     CYBER_CYAN("Cyber Cyan"),
-    RGB_SPECTRUM("RGB Spectrum"),
-    BASS_RED_GOLD("Bass Red-Gold"),
-    AMOLED_WHITE("AMOLED White"),
-    CUSTOM("Custom Color")
+    RGB_SPECTRUM("RGB Flow"),
+    BASS_RED_GOLD("Bass Crimson-Gold"),
+    AMOLED_WHITE("AMOLED Pure White"),
+    CUSTOM("Custom Multi-Stop"),
+    SPLIT_BASS_VOCAL("Bass vs Vocal Split")
 }
 
 enum class AppBackgroundTheme(
@@ -228,6 +229,9 @@ data class PersistedDspConfig(
     val stageMode: EqStageMode = EqStageMode.DUAL_PRE_POST,
     val permanentBackgroundMode: Boolean = true,
     val ultraLowBatteryMode: Boolean = true,
+    val callClarityEnabled: Boolean = false,
+    val uiSoundsEnabled: Boolean = true,
+    val autoPreviewOnPresetTap: Boolean = true,
     val stealthNotificationMode: Boolean = true,
     val backgroundTheme: AppBackgroundTheme = AppBackgroundTheme.AMOLED_PITCH_BLACK,
     val customBackgroundPrimaryArgb: Long = 0xFF0A101DL,
@@ -243,11 +247,18 @@ data class PersistedDspConfig(
     val edgeOverlayOverOtherApps: Boolean = false,
     val edgeTriggerMode: EdgeTriggerMode = EdgeTriggerMode.FULL_SPECTRUM,
     val edgeThicknessDp: Float = 2.6f,
+    val edgeCornerRadiusDp: Float = 0.0f,
     val edgeGlowBlurDp: Float = 12.0f,
     val edgeOpacity: Float = 0.85f,
+    val edgePulseSensitivity: Float = 1.15f,
     val edgeSpeed: Float = 1.0f,
     val edgeColorTheme: EdgeColorTheme = EdgeColorTheme.ADAPTIVE_THEME,
     val edgeCustomColorArgb: Long = 0xFF00E5FFL,
+    val edgeCustomStop2Argb: Long = 0xFFFF2E93L,
+    val edgeCustomStop3Argb: Long = 0xFF00E676L,
+    val edgeUseThreeStops: Boolean = true,
+    val edgeBassColorArgb: Long = 0xFFFF1744L,
+    val edgeVocalColorArgb: Long = 0xFF00E5FFL,
     val autoDeviceSwitch: Boolean = true,
     val devicePresetMap: Map<String, String> = mapOf(
         OutputDeviceProfile.SPEAKER.key to OutputDeviceProfile.SPEAKER.defaultPresetId,
@@ -272,7 +283,7 @@ data class PersistedDspConfig(
 }
 
 data class EquiliserBackupPayload(
-    val version: Int = 3,
+    val version: Int = 4,
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val activePresetId: String,
     val autoDeviceSwitch: Boolean,

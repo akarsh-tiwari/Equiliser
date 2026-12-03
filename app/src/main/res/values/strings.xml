@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Equiliser DSP</string>
+    <string name="app_name">Equiliser Pro</string>
     <string name="notif_channel_name">Audio DSP Controls</string>
     <string name="notif_channel_desc">Shows active preset, output device, and quick DSP controls</string>
     <string name="notif_stealth_channel_name">Stealth DSP Engine</string>

@@ -316,6 +316,23 @@ export const BUILT_IN_PRESETS = [
     virtualizerPercent: 0,
     limiterEnabled: true,
     stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "call_voice_clarity",
+    name: "Call Clarity & Voice Boost",
+    subtitle: "Low-latency call tuning: attenuates <150 Hz wind/rumble & lifts 1–4 kHz speech articulation",
+    category: "Voice & Calls",
+    isBuiltIn: true,
+    bands: makeBands(
+      [-8.5, -6.5, -3.5, -1.2, 1.0, 3.2, 4.6, 4.2, 1.0, -2.0],
+      [0.85, 1.05, 1.35, 1.55, 1.35, 1.18, 1.15, 1.25, 1.65, 1.10]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "PRE_EQ_ONLY"
   }
 ];
 

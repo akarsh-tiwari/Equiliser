@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -62,12 +63,16 @@ import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.overlay.EdgeLightingOverlayView
 import com.equiliser.dsp.ui.components.BackgroundThemeCard
 import com.equiliser.dsp.ui.components.DynamicsAndSpatialSection
+import com.equiliser.dsp.ui.components.EdgeGlowCustomizerSheet
 import com.equiliser.dsp.ui.components.EdgeLightingCard
 import com.equiliser.dsp.ui.components.EqualizerBandsSection
 import com.equiliser.dsp.ui.components.FrequencyResponseGraph
 import com.equiliser.dsp.ui.components.LiveVisualizerCard
+import com.equiliser.dsp.ui.components.OverlayPermissionRationaleDialog
 import com.equiliser.dsp.ui.components.PasteAutoEqDialog
 import com.equiliser.dsp.ui.components.PresetManagerSheet
+import com.equiliser.dsp.ui.components.PrivacyAndSecuritySheet
+import com.equiliser.dsp.ui.components.RecordAudioRationaleDialog
 import com.equiliser.dsp.ui.components.SaveOrRenamePresetDialog
 import com.equiliser.dsp.ui.theme.AccentAmber
 import com.equiliser.dsp.ui.theme.AppIcons
@@ -88,6 +93,7 @@ fun EquiliserScreen(
     onOpenBackupJson: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val snackbarHostState = remember { SnackbarHostState() }
     val tokens = LocalEquiliserTokens.current
 
@@ -95,6 +101,10 @@ fun EquiliserScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<EqPreset?>(null) }
     var showPasteAutoEqDialog by remember { mutableStateOf(false) }
+    var showEdgeCustomizerSheet by remember { mutableStateOf(false) }
+    var showPrivacySheet by remember { mutableStateOf(false) }
+    var showRecordAudioRationale by remember { mutableStateOf(false) }
+    var showOverlayRationale by remember { mutableStateOf(false) }
 
     LaunchedEffect(bannerMessage) {
         if (!bannerMessage.isNullOrBlank()) {
@@ -122,13 +132,27 @@ fun EquiliserScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Header + Silent Zero-Notif Status + Master DSP Power Switch
+                // 1. Header + Silent Zero-Notif Status + Sound/Security Actions + Master DSP Power Switch
                 HeaderBar(
                     dspEnabled = state.config.dspEnabled,
                     permanentBackgroundMode = state.config.permanentBackgroundMode,
+                    isCallActive = state.isCallActive && state.config.callClarityEnabled,
+                    uiSoundsEnabled = state.config.uiSoundsEnabled,
                     outputProfile = state.connectedOutput.profile,
                     outputDeviceName = state.connectedOutput.deviceName,
-                    onToggleDsp = { viewModel.setDspEnabled(!state.config.dspEnabled) }
+                    onToggleUiSounds = {
+                        val next = !state.config.uiSoundsEnabled
+                        viewModel.setUiSoundsEnabled(next)
+                        if (next) viewModel.playUiTap(view)
+                    },
+                    onOpenPrivacySheet = {
+                        viewModel.playUiTap(view)
+                        showPrivacySheet = true
+                    },
+                    onToggleDsp = {
+                        viewModel.playUiTap(view)
+                        viewModel.setDspEnabled(!state.config.dspEnabled)
+                    }
                 )
 
                 // 2. Dolby Atmos Conflict Alert Card (Dismissible + 1-Tap Sound/Dolby Settings)
@@ -141,17 +165,43 @@ fun EquiliserScreen(
                     )
                 }
 
-                // 3. 16+ Pro Audiophile Preset Selector + Output Device Auto-Switch
+                // 3. 18 Pro Audiophile Preset Selector + 2.5s Studio Preview + Output Auto-Switch
                 PresetAndOutputCard(
                     allPresets = state.allPresets,
                     activePreset = state.activePreset,
                     isModified = state.config.isModifiedFromPreset,
                     autoDeviceSwitch = state.config.autoDeviceSwitch,
+                    autoPreviewOnTap = state.config.autoPreviewOnPresetTap,
+                    isPreviewPlaying = state.isPreviewPlaying,
                     outputDeviceName = state.connectedOutput.deviceName,
-                    onSelectPreset = { viewModel.selectPreset(it) },
-                    onOpenManager = { showPresetSheet = true },
-                    onQuickSave = { showSaveDialog = true },
-                    onToggleAutoDevice = { viewModel.setAutoDeviceSwitch(it) }
+                    onSelectPreset = {
+                        viewModel.playUiTap(view)
+                        viewModel.selectPreset(it)
+                    },
+                    onTriggerOrStopPreview = {
+                        viewModel.playUiTap(view)
+                        if (state.isPreviewPlaying) {
+                            viewModel.stopPresetPreview()
+                        } else {
+                            viewModel.triggerPresetPreview()
+                        }
+                    },
+                    onToggleAutoPreview = {
+                        viewModel.playUiTap(view)
+                        viewModel.setAutoPreviewOnPresetTap(it)
+                    },
+                    onOpenManager = {
+                        viewModel.playUiTap(view)
+                        showPresetSheet = true
+                    },
+                    onQuickSave = {
+                        viewModel.playUiTap(view)
+                        showSaveDialog = true
+                    },
+                    onToggleAutoDevice = {
+                        viewModel.playUiTap(view)
+                        viewModel.setAutoDeviceSwitch(it)
+                    }
                 )
 
                 // 3b. Custom Background Themes & Adaptive Color Picker
@@ -161,14 +211,17 @@ fun EquiliserScreen(
                     customBgSecondaryArgb = state.config.customBackgroundSecondaryArgb,
                     customBgSolidOnly = state.config.customBackgroundSolidOnly,
                     customAccentArgb = state.config.customThemeAccentArgb,
-                    onSelectTheme = { viewModel.setBackgroundTheme(it) },
+                    onSelectTheme = {
+                        viewModel.playUiTap(view)
+                        viewModel.setBackgroundTheme(it)
+                    },
                     onCustomBgPrimaryChange = { viewModel.setCustomBackgroundPrimary(it) },
                     onCustomBgSecondaryChange = { viewModel.setCustomBackgroundSecondary(it) },
                     onCustomBgSolidOnlyChange = { viewModel.setCustomBackgroundSolidOnly(it) },
                     onCustomAccentChange = { viewModel.setCustomThemeAccent(it) }
                 )
 
-                // 4. Multi-Style Live Audio Visualizer (8 Modes + Sensitivity, Speed & Palettes)
+                // 4. Multi-Style Live Audio Visualizer (5 Core Modes + 3 Extra, Sensitivity, Speed & Palettes)
                 LiveVisualizerCard(
                     frameFlow = viewModel.visualizerFrame,
                     enabled = state.config.visualizerEnabled,
@@ -177,15 +230,21 @@ fun EquiliserScreen(
                     sensitivity = state.config.visualizerSensitivity,
                     smoothing = state.config.visualizerSmoothing,
                     hasRecordAudioPermission = state.permissions.hasRecordAudio,
-                    onToggleEnabled = { viewModel.setVisualizerEnabled(it) },
+                    onToggleEnabled = { enabled ->
+                        if (enabled && !state.permissions.hasRecordAudio) {
+                            showRecordAudioRationale = true
+                        }
+                        viewModel.setVisualizerEnabled(enabled)
+                    },
                     onSelectStyle = { viewModel.setVisualizerStyle(it) },
                     onSelectPalette = { viewModel.setVisualizerPalette(it) },
                     onSensitivityChange = { viewModel.setVisualizerSensitivity(it) },
                     onSmoothingChange = { viewModel.setVisualizerSmoothing(it) },
-                    onRequestAudioPermission = onRequestRecordAudioPermission
+                    onRequestAudioPermission = { showRecordAudioRationale = true },
+                    onUiTap = { viewModel.playUiTap(it) }
                 )
 
-                // 5. Reactive pOLED Screen Edge Glow (In-App Zero-Notification Default + Optional Auto-Detaching Overlay)
+                // 5. Reactive pOLED Screen Edge Glow + Full Edge-Glow Customizer Sheet
                 EdgeLightingCard(
                     enabled = state.config.edgeLightingEnabled,
                     overlayOverOtherApps = state.config.edgeOverlayOverOtherApps,
@@ -199,24 +258,30 @@ fun EquiliserScreen(
                     customColorArgb = state.config.edgeCustomColorArgb,
                     onToggleEnabled = { enabled ->
                         if (enabled && !state.permissions.hasRecordAudio) {
-                            onRequestRecordAudioPermission()
+                            showRecordAudioRationale = true
                         }
                         viewModel.setEdgeLightingEnabled(context, enabled)
                     },
                     onToggleOverlayOverOtherApps = { enabled ->
-                        if (enabled && !state.permissions.hasRecordAudio) {
-                            onRequestRecordAudioPermission()
+                        if (enabled && !state.permissions.canDrawOverlays) {
+                            showOverlayRationale = true
+                        } else {
+                            if (enabled && !state.permissions.hasRecordAudio) {
+                                showRecordAudioRationale = true
+                            }
+                            viewModel.setEdgeOverlayOverOtherApps(context, enabled)
                         }
-                        viewModel.setEdgeOverlayOverOtherApps(context, enabled)
                     },
-                    onRequestOverlayPermission = { viewModel.openOverlayPermissionSettings(context) },
+                    onRequestOverlayPermission = { showOverlayRationale = true },
                     onTriggerModeChange = { viewModel.setEdgeTriggerMode(it) },
                     onThicknessChange = { viewModel.setEdgeThicknessDp(it) },
                     onGlowBlurChange = { viewModel.setEdgeGlowBlurDp(it) },
                     onOpacityChange = { viewModel.setEdgeOpacity(it) },
                     onSpeedChange = { viewModel.setEdgeSpeed(it) },
                     onColorThemeChange = { viewModel.setEdgeColorTheme(it) },
-                    onCustomColorChange = { viewModel.setEdgeCustomColorArgb(it) }
+                    onCustomColorChange = { viewModel.setEdgeCustomColorArgb(it) },
+                    onOpenFullCustomizer = { showEdgeCustomizerSheet = true },
+                    onUiTap = { viewModel.playUiTap(it) }
                 )
 
                 // 6. Interactive Real-Time Bezier Frequency Response Graph
@@ -245,7 +310,7 @@ fun EquiliserScreen(
                     onResetFlat = { viewModel.resetAllBandsFlat() }
                 )
 
-                // 8. Anti-Clipping Preamp, 4-Band MBC, Limiter, Bass Shelf, Stereo Widener & Background Lifecycle
+                // 8. Anti-Clipping Preamp, 4-Band MBC, Limiter, Bass Shelf, Stereo Widener, Call DSP & Background Lifecycle
                 DynamicsAndSpatialSection(
                     preampDb = state.config.preampDb,
                     effectivePreampDb = state.effectivePreampDb,
@@ -257,6 +322,8 @@ fun EquiliserScreen(
                     attachGlobalMix = state.config.attachGlobalMix,
                     permanentBackgroundMode = state.config.permanentBackgroundMode,
                     ultraLowBatteryMode = state.config.ultraLowBatteryMode,
+                    callClarityEnabled = state.config.callClarityEnabled,
+                    isCallActive = state.isCallActive,
                     isBatteryUnrestricted = state.permissions.isBatteryUnrestricted,
                     activeSessions = state.activeSessions,
                     engineStatus = state.engineStatus,
@@ -269,7 +336,9 @@ fun EquiliserScreen(
                     onAttachGlobalMixChange = { viewModel.setAttachGlobalMix(it) },
                     onPermanentBackgroundChange = { viewModel.setPermanentBackgroundMode(context, it) },
                     onUltraLowBatteryChange = { viewModel.setUltraLowBatteryMode(it) },
-                    onRequestBatteryWhitelist = { viewModel.requestBatteryOptimizationWhitelist(context) }
+                    onCallClarityChange = { viewModel.setCallClarityEnabled(it) },
+                    onRequestBatteryWhitelist = { viewModel.requestBatteryOptimizationWhitelist(context) },
+                    onUiTap = { viewModel.playUiTap(it) }
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -342,6 +411,70 @@ fun EquiliserScreen(
             onImport = { name, raw -> viewModel.importAutoEqFromText(raw, name) }
         )
     }
+
+    if (showEdgeCustomizerSheet) {
+        EdgeGlowCustomizerSheet(
+            config = state.config,
+            canDrawOverlays = state.permissions.canDrawOverlays,
+            onDismiss = { showEdgeCustomizerSheet = false },
+            onToggleOverlayOverOtherApps = { enabled ->
+                if (enabled && !state.permissions.canDrawOverlays) {
+                    showEdgeCustomizerSheet = false
+                    showOverlayRationale = true
+                } else {
+                    viewModel.setEdgeOverlayOverOtherApps(context, enabled)
+                }
+            },
+            onTriggerModeChange = { viewModel.setEdgeTriggerMode(it) },
+            onColorThemeChange = { viewModel.setEdgeColorTheme(it) },
+            onCustomStop1Change = { viewModel.setEdgeCustomColorArgb(it) },
+            onCustomStop2Change = { viewModel.setEdgeCustomStop2Argb(it) },
+            onCustomStop3Change = { viewModel.setEdgeCustomStop3Argb(it) },
+            onUseThreeStopsChange = { viewModel.setEdgeUseThreeStops(it) },
+            onBassColorChange = { viewModel.setEdgeBassColorArgb(it) },
+            onVocalColorChange = { viewModel.setEdgeVocalColorArgb(it) },
+            onThicknessChange = { viewModel.setEdgeThicknessDp(it) },
+            onCornerRadiusChange = { viewModel.setEdgeCornerRadiusDp(it) },
+            onGlowBlurChange = { viewModel.setEdgeGlowBlurDp(it) },
+            onOpacityChange = { viewModel.setEdgeOpacity(it) },
+            onPulseSensitivityChange = { viewModel.setEdgePulseSensitivity(it) },
+            onSpeedChange = { viewModel.setEdgeSpeed(it) },
+            onUiTap = { viewModel.playUiTap(it) }
+        )
+    }
+
+    if (showPrivacySheet) {
+        PrivacyAndSecuritySheet(
+            integrityReport = state.integrityReport,
+            callClarityEnabled = state.config.callClarityEnabled,
+            isCallActive = state.isCallActive,
+            onToggleCallClarity = {
+                viewModel.playUiTap(view)
+                viewModel.setCallClarityEnabled(it)
+            },
+            onDismiss = { showPrivacySheet = false }
+        )
+    }
+
+    if (showRecordAudioRationale) {
+        RecordAudioRationaleDialog(
+            onDismiss = { showRecordAudioRationale = false },
+            onConfirmAllow = {
+                showRecordAudioRationale = false
+                onRequestRecordAudioPermission()
+            }
+        )
+    }
+
+    if (showOverlayRationale) {
+        OverlayPermissionRationaleDialog(
+            onDismiss = { showOverlayRationale = false },
+            onOpenSettings = {
+                showOverlayRationale = false
+                viewModel.setEdgeOverlayOverOtherApps(context, true)
+            }
+        )
+    }
 }
 
 @Composable
@@ -369,8 +502,12 @@ private fun InAppEdgeGlowOverlay(
 private fun HeaderBar(
     dspEnabled: Boolean,
     permanentBackgroundMode: Boolean,
+    isCallActive: Boolean,
+    uiSoundsEnabled: Boolean,
     outputProfile: OutputDeviceProfile,
     outputDeviceName: String,
+    onToggleUiSounds: () -> Unit,
+    onOpenPrivacySheet: () -> Unit,
     onToggleDsp: () -> Unit
 ) {
     val tokens = LocalEquiliserTokens.current
@@ -379,10 +516,10 @@ private fun HeaderBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "EQUILISER",
+                    text = "EQUILISER PRO",
                     style = MaterialTheme.typography.titleLarge,
                     color = tokens.textPrimary
                 )
@@ -390,19 +527,28 @@ private fun HeaderBar(
                 Box(
                     modifier = Modifier
                         .background(
-                            color = if (dspEnabled) tokens.accentSecondary.copy(alpha = 0.16f) else tokens.elevatedSurface,
+                            color = when {
+                                isCallActive -> Color(0xFF00E676).copy(alpha = 0.18f)
+                                dspEnabled -> tokens.accentSecondary.copy(alpha = 0.16f)
+                                else -> tokens.elevatedSurface
+                            },
                             shape = RoundedCornerShape(50)
                         )
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = when {
+                            isCallActive -> "CALL CLARITY ON"
                             !dspEnabled -> "BYPASSED"
                             permanentBackgroundMode -> "SILENT 0-NOTIF BG"
                             else -> "ZERO-NOTIF DSP ON"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (dspEnabled) tokens.accentSecondary else tokens.textMuted,
+                        color = when {
+                            isCallActive -> Color(0xFF00E676)
+                            dspEnabled -> tokens.accentSecondary
+                            else -> tokens.textMuted
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -424,30 +570,77 @@ private fun HeaderBar(
                 Text(
                     text = outputDeviceName,
                     style = MaterialTheme.typography.labelMedium,
-                    color = tokens.textSecondary
+                    color = tokens.textSecondary,
+                    maxLines = 1
                 )
             }
         }
 
-        Surface(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onToggleDsp),
-            color = if (dspEnabled) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.cardSurface,
-            shape = CircleShape,
-            border = BorderStroke(
-                width = 1.5.dp,
-                color = if (dspEnabled) tokens.accentPrimary else tokens.borderSubtle
-            )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = AppIcons.PowerSettingsNew,
-                    contentDescription = "Toggle DSP Engine",
-                    tint = if (dspEnabled) tokens.accentPrimary else tokens.textMuted,
-                    modifier = Modifier.size(24.dp)
+            Surface(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleUiSounds),
+                color = if (uiSoundsEnabled) tokens.elevatedSurface else tokens.cardSurface,
+                shape = CircleShape,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (uiSoundsEnabled) tokens.accentSecondary.copy(alpha = 0.55f) else tokens.borderSubtle
                 )
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (uiSoundsEnabled) AppIcons.VolumeUp else AppIcons.VolumeOff,
+                        contentDescription = if (uiSoundsEnabled) "Mute tactile pop sounds" else "Enable tactile pop sounds",
+                        tint = if (uiSoundsEnabled) tokens.accentSecondary else tokens.textMuted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenPrivacySheet),
+                color = tokens.elevatedSurface,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, tokens.borderSubtle)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = AppIcons.Shield,
+                        contentDescription = "Privacy & Security Status",
+                        tint = tokens.accentPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleDsp),
+                color = if (dspEnabled) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.cardSurface,
+                shape = CircleShape,
+                border = BorderStroke(
+                    width = 1.5.dp,
+                    color = if (dspEnabled) tokens.accentPrimary else tokens.borderSubtle
+                )
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = AppIcons.PowerSettingsNew,
+                        contentDescription = "Toggle DSP Engine",
+                        tint = if (dspEnabled) tokens.accentPrimary else tokens.textMuted,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
         }
     }
@@ -539,8 +732,12 @@ private fun PresetAndOutputCard(
     activePreset: EqPreset?,
     isModified: Boolean,
     autoDeviceSwitch: Boolean,
+    autoPreviewOnTap: Boolean,
+    isPreviewPlaying: Boolean,
     outputDeviceName: String,
     onSelectPreset: (String) -> Unit,
+    onTriggerOrStopPreview: () -> Unit,
+    onToggleAutoPreview: (Boolean) -> Unit,
     onOpenManager: () -> Unit,
     onQuickSave: () -> Unit,
     onToggleAutoDevice: (Boolean) -> Unit
@@ -658,6 +855,66 @@ private fun PresetAndOutputCard(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
+
+            // 2.5s Studio Audio Preview + Auto-Preview Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onTriggerOrStopPreview),
+                    color = if (isPreviewPlaying) tokens.accentSecondary.copy(alpha = 0.18f) else tokens.elevatedSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isPreviewPlaying) tokens.accentSecondary else tokens.borderSubtle
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isPreviewPlaying) AppIcons.Stop else AppIcons.PlayArrow,
+                            contentDescription = null,
+                            tint = if (isPreviewPlaying) tokens.accentSecondary else tokens.accentPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isPreviewPlaying) "Stop Preview" else "Preview Sound (2.5s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPreviewPlaying) tokens.accentSecondary else tokens.accentPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Auto-Preview",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Switch(
+                        checked = autoPreviewOnTap,
+                        onCheckedChange = onToggleAutoPreview,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
+                            checkedTrackColor = tokens.accentPrimary,
+                            uncheckedThumbColor = tokens.textSecondary,
+                            uncheckedTrackColor = tokens.elevatedSurface,
+                            uncheckedBorderColor = tokens.borderSubtle
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
 
             // Per-Output-Device Auto Preset Memory Toggle
             Row(
