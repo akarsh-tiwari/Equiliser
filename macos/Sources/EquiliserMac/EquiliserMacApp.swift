@@ -70,6 +70,21 @@ struct EquiliserMacApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .appTermination) {
+                Button(store.config.permanentBackgroundMode ? "Close Window (Keep in Menu Bar)" : "Quit Equiliser DSP") {
+                    if store.config.permanentBackgroundMode {
+                        for window in NSApp.windows where window.isVisible && window.canBecomeMain {
+                            window.close()
+                        }
+                        NSApp.setActivationPolicy(.accessory)
+                    } else {
+                        NSApplication.shared.terminate(nil)
+                    }
+                }
+                .keyboardShortcut("q", modifiers: .command)
+            }
+        }
 
         MenuBarExtra(
             "Equiliser DSP",
