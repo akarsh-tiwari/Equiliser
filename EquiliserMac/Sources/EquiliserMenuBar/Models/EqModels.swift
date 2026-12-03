@@ -129,6 +129,7 @@ public struct MenuBarConfig: Codable, Hashable {
     public var bassBoostPercent: Double = 10.0
     public var limiterEnabled: Bool = true
     public var callClarityMode: CallClarityMode = .off
+    public var autoGenrePresetMode: Bool = false
     public var theme: MenuBarTheme = .amoledPitchBlack
     public var customPresets: [MenuBarPreset] = []
 

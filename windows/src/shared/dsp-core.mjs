@@ -5,6 +5,8 @@ import {
   ISO_FULL_LABELS,
   ISO_SHORT_LABELS,
   LEGACY_PRESET_ALIASES,
+  SmartAutoPresetTracker,
+  classifyAudioRatiosToPresetId,
   compositeResponseCurve,
   createBackupPayload,
   effectivePreampDb,
@@ -41,6 +43,8 @@ export {
   ISO_FULL_LABELS,
   ISO_SHORT_LABELS,
   LEGACY_PRESET_ALIASES,
+  SmartAutoPresetTracker,
+  classifyAudioRatiosToPresetId,
   createBackupPayload,
   exportGraphicEqText,
   mergeBackupPayload,
@@ -137,6 +141,7 @@ export function createDefaultWindowsConfig() {
   return {
     ...base,
     activePresetId: "harman_over_ear_2018",
+    autoGenrePresetMode: false,
     backgroundTheme: "AMOLED_PITCH_BLACK",
     customBgStart: "#0A0E1A",
     customBgEnd: "#170B2B",
@@ -181,6 +186,7 @@ export function sanitizeWindowsConfig(raw) {
 
   return {
     ...base,
+    autoGenrePresetMode: Boolean(src.autoGenrePresetMode),
     backgroundTheme: themeIds.has(src.backgroundTheme) ? src.backgroundTheme : def.backgroundTheme,
     customBgStart: typeof src.customBgStart === "string" ? src.customBgStart : def.customBgStart,
     customBgEnd: typeof src.customBgEnd === "string" ? src.customBgEnd : def.customBgEnd,

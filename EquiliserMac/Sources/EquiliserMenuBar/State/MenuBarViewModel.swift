@@ -18,6 +18,10 @@ public final class MenuBarViewModel: ObservableObject {
 
     public let dspEngine: M4AudioDspEngine
     private let defaultsKey = "com.equiliser.pro.menubar.config.v1"
+    private var cancellables = Set<AnyCancellable>()
+    private var autoCandidateId: String? = nil
+    private var autoStreak: Int = 0
+    private var autoLastSwitch: TimeInterval = 0
 
     public init() {
         let engine = M4AudioDspEngine()
@@ -39,6 +43,13 @@ public final class MenuBarViewModel: ObservableObject {
 
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         engine.applyConfig(config)
+
+        engine.$spectrumLevels
+            .receive(on: RunLoop.main)
+            .sink { [weak self] levels in
+                self?.evaluateAutoPreset(levels: levels)
+            }
+            .store(in: &cancellables)
     }
 
     public var allPresets: [MenuBarPreset] {
@@ -56,6 +67,7 @@ public final class MenuBarViewModel: ObservableObject {
 
     public func selectPreset(id: String) {
         guard let preset = allPresets.first(where: { $0.id == id }) else { return }
+        config.autoGenrePresetMode = false
         config.activePresetId = preset.id
         config.bands = preset.bands
         config.preampDb = preset.preampDb
@@ -64,6 +76,79 @@ public final class MenuBarViewModel: ObservableObject {
         config.limiterEnabled = preset.limiterEnabled
         config.isModifiedFromPreset = false
         statusBanner = "Preset: \(preset.name)"
+    }
+
+    public func toggleAutoGenreMode() {
+        config.autoGenrePresetMode.toggle()
+        autoCandidateId = nil
+        autoStreak = 0
+        statusBanner = config.autoGenrePresetMode
+            ? "Smart Auto Mode ON — adapts preset to song"
+            : "Smart Auto Mode OFF"
+    }
+
+    private func evaluateAutoPreset(levels: [Float]) {
+        guard config.dspEnabled, config.autoGenrePresetMode, config.callClarityMode != .alwaysOn, levels.count >= 16 else { return }
+        let sub = (levels[0] + levels[1] + levels[2]) / 3.0
+        let midBass = (levels[3] + levels[4] + levels[5]) / 3.0
+        let vocal = (levels[6] + levels[7] + levels[8] + levels[9] + levels[10]) / 5.0
+        let pres = (levels[11] + levels[12] + levels[13]) / 3.0
+        let air = (levels[14] + levels[15]) / 2.0
+        let total = sub + midBass + vocal + pres + air
+        guard total > 0.12 else { return }
+
+        let rSub = sub / total
+        let rMid = midBass / total
+        let rVoc = vocal / total
+        let rPres = pres / total
+        let rAir = air / total
+        let rms = total / 5.0
+
+        let detected: String
+        if rVoc >= 0.44 && rSub < 0.14 && rAir < 0.13 {
+            detected = "podcast_clear_speech"
+        } else if rSub >= 0.34 && rSub > rAir * 1.75 {
+            detected = "sub_bass_cannon_808"
+        } else if (rSub + rMid) >= 0.45 && rAir >= 0.16 && rms >= 0.18 {
+            detected = "punchy_club_edm"
+        } else if rPres >= 0.24 && rMid >= 0.18 && rAir >= 0.14 {
+            detected = "rock_metal_clarity"
+        } else if rVoc >= 0.29 && rAir >= 0.19 && rSub < 0.18 {
+            detected = "acoustic_ghazal_unplugged"
+        } else if rms < 0.16 && (rSub + rMid) >= 0.42 && rAir < 0.13 {
+            detected = "lofi_chill_fletcher"
+        } else if rVoc >= 0.31 && (rSub + rMid) >= 0.30 {
+            detected = "bollywood_hindi_vocals"
+        } else {
+            detected = "harman_over_ear_2018"
+        }
+
+        guard detected != config.activePresetId else {
+            autoCandidateId = nil
+            autoStreak = 0
+            return
+        }
+        if detected == autoCandidateId {
+            autoStreak += 1
+        } else {
+            autoCandidateId = detected
+            autoStreak = 1
+        }
+        guard autoStreak >= 12 else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - autoLastSwitch >= 4.5 else { return }
+        guard let preset = SharedPresets.findById(detected) else { return }
+        autoLastSwitch = now
+        autoCandidateId = nil
+        autoStreak = 0
+        config.activePresetId = preset.id
+        config.bands = preset.bands
+        config.preampDb = preset.preampDb
+        config.autoPreamp = preset.autoPreamp
+        config.bassBoostPercent = preset.bassBoostPercent
+        config.limiterEnabled = preset.limiterEnabled
+        config.isModifiedFromPreset = false
+        statusBanner = "Auto Preset: \(preset.name)"
     }
 
     public func updateBandGain(index: Int, gainDb: Double) {

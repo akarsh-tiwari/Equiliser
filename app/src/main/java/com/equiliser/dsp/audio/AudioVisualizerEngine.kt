@@ -146,9 +146,10 @@ class AudioVisualizerEngine(
         val hasFreshPcm = (SystemClock.elapsedRealtime() - lastRealSignalTimeMs) < 550L
         val musicActive = isPlaybackPlaying || hasFreshPcm || runCatching { audioManager.isMusicActive }.getOrDefault(false)
         if (cfg.ultraLowBatteryMode && !musicActive) return false
-        val inAppNeed = uiVisible && (cfg.visualizerEnabled || cfg.edgeLightingEnabled)
+        val inAppNeed = uiVisible && (cfg.visualizerEnabled || cfg.edgeLightingEnabled || cfg.autoGenrePresetMode)
         val backgroundOverlayNeed = !uiVisible && cfg.edgeLightingEnabled && cfg.edgeOverlayOverOtherApps
-        return inAppNeed || backgroundOverlayNeed
+        val backgroundAutoPresetNeed = !uiVisible && cfg.dspEnabled && cfg.autoGenrePresetMode && musicActive && hasRecordAudioPermission()
+        return inAppNeed || backgroundOverlayNeed || backgroundAutoPresetNeed
     }
 
     @Synchronized
@@ -417,12 +418,13 @@ class AudioVisualizerEngine(
                     frameTimestampNs = System.nanoTime()
                 )
 
-                // Active 60fps cadence when playing; exit immediately to zero-loop sleep when paused/idle
+                // Active 60fps cadence when visualizers/edge-glow visible; ultra-light 4Hz cadence when only background Auto Preset Mode is active
                 if (!shouldRunVisualizer(cfg) || (!isActiveAudio && cfg.ultraLowBatteryMode)) {
                     _frameFlow.value = VisualizerFrame()
                     break
                 }
-                delay(16L)
+                val needsHighFps = uiVisible || (cfg.edgeLightingEnabled && cfg.edgeOverlayOverOtherApps)
+                delay(if (needsHighFps) 16L else 250L)
             }
             if (!sessionSuspended) {
                 releaseHardwareVisualizer()

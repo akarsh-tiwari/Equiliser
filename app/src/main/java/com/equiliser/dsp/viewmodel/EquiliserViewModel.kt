@@ -560,7 +560,7 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setPreampDb(preampDb: Float) {
         viewModelScope.launch {
-            repo.updateConfig { it.copy(preampDb = preampDb, isModifiedFromPreset = true) }
+            repo.updateConfig { it.copy(preampDb = preampDb, autoGenrePresetMode = false, isModifiedFromPreset = true) }
         }
     }
 
@@ -585,7 +585,7 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     fun setBassBoostPercent(percent: Float) {
         viewModelScope.launch {
             repo.updateConfig {
-                it.copy(bassBoostPercent = percent.coerceIn(0f, 100f), isModifiedFromPreset = true)
+                it.copy(bassBoostPercent = percent.coerceIn(0f, 100f), autoGenrePresetMode = false, isModifiedFromPreset = true)
             }
         }
     }
@@ -593,20 +593,33 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     fun setVirtualizerPercent(percent: Float) {
         viewModelScope.launch {
             repo.updateConfig {
-                it.copy(virtualizerPercent = percent.coerceIn(0f, 100f), isModifiedFromPreset = true)
+                it.copy(virtualizerPercent = percent.coerceIn(0f, 100f), autoGenrePresetMode = false, isModifiedFromPreset = true)
             }
         }
     }
 
     fun setStageMode(mode: EqStageMode) {
         viewModelScope.launch {
-            repo.updateConfig { it.copy(stageMode = mode, isModifiedFromPreset = true) }
+            repo.updateConfig { it.copy(stageMode = mode, autoGenrePresetMode = false, isModifiedFromPreset = true) }
         }
     }
 
     fun setAutoDeviceSwitch(enabled: Boolean) {
         viewModelScope.launch {
             repo.updateConfig { it.copy(autoDeviceSwitch = enabled) }
+        }
+    }
+
+    fun setAutoGenrePresetMode(enabled: Boolean) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            app.autoPresetClassifier.reset()
+            repo.updateConfig { it.copy(autoGenrePresetMode = enabled) }
+            _bannerMessage.value = if (enabled) {
+                "Smart Auto Mode ON — automatically selects the best preset for the playing song/audio"
+            } else {
+                "Smart Auto Mode OFF — manual preset selection active"
+            }
         }
     }
 

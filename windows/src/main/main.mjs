@@ -7,6 +7,7 @@ import {
   BUILT_IN_PRESETS,
   EDGE_COLOR_THEMES,
   EDGE_TRIGGER_MODES,
+  SmartAutoPresetTracker,
   VISUALIZER_PALETTES,
   VISUALIZER_STYLES,
   createBackupPayload,
@@ -38,6 +39,7 @@ let previewFrame = null;
 let previewExpiresAt = 0;
 
 const wasapi = new WasapiBridge();
+const autoPresetTracker = new SmartAutoPresetTracker();
 let config = createDefaultWindowsConfig();
 
 function configFilePath() {
@@ -82,13 +84,14 @@ function allPresets() {
   return [...BUILT_IN_PRESETS, ...(config.customPresets || [])];
 }
 
-function applyPresetToConfig(presetId) {
+function applyPresetToConfig(presetId, { keepAutoMode = false } = {}) {
   const resolved = resolvePresetId(presetId);
   const preset = allPresets().find((p) => p.id === resolved) || BUILT_IN_PRESETS[0];
   if (!preset) return;
   config = sanitizeWindowsConfig({
     ...config,
     activePresetId: preset.id,
+    autoGenrePresetMode: keepAutoMode ? config.autoGenrePresetMode : false,
     bands: preset.bands,
     preampDb: preset.preampDb ?? 0,
     autoPreamp: preset.autoPreamp ?? true,
@@ -148,6 +151,16 @@ function rebuildTrayMenu() {
       checked: config.dspEnabled,
       click: (item) => {
         config = sanitizeWindowsConfig({ ...config, dspEnabled: item.checked });
+        broadcastConfig();
+      }
+    },
+    {
+      label: "✨ Auto Preset Mode (By Song)",
+      type: "checkbox",
+      checked: Boolean(config.autoGenrePresetMode),
+      click: (item) => {
+        autoPresetTracker.reset();
+        config = sanitizeWindowsConfig({ ...config, autoGenrePresetMode: item.checked });
         broadcastConfig();
       }
     },
@@ -351,6 +364,14 @@ function startSpectrumLoop() {
     const frame = usePreview ? previewFrame : wasapi.getSpectrumFrame();
     const active = Boolean(frame && frame.isPlaying);
 
+    if (config.dspEnabled && config.autoGenrePresetMode && active) {
+      const nextPresetId = autoPresetTracker.evaluate(frame, config.activePresetId, now);
+      if (nextPresetId) {
+        applyPresetToConfig(nextPresetId, { keepAutoMode: true });
+        broadcastConfig();
+      }
+    }
+
     const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
     if (mainVisible && (!config.pauseWhenIdle || active || usePreview)) {
       mainWindow.webContents.send("equiliser:spectrum-frame", frame);
@@ -386,6 +407,9 @@ function registerIpcHandlers() {
 
   ipcMain.handle("equiliser:update-config", (_e, partial) => {
     const deviceChanged = partial && typeof partial.selectedDeviceId === "string" && partial.selectedDeviceId !== config.selectedDeviceId;
+    if (partial && partial.autoGenrePresetMode !== undefined) {
+      autoPresetTracker.reset();
+    }
     config = sanitizeWindowsConfig({ ...config, ...partial });
     if (deviceChanged) {
       wasapi.stopCapture();

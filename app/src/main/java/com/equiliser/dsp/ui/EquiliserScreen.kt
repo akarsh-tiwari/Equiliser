@@ -165,11 +165,12 @@ fun EquiliserScreen(
                     )
                 }
 
-                // 3. 18 Pro Audiophile Preset Selector + 2.5s Studio Preview + Output Auto-Switch
+                // 3. 18 Pro Audiophile Preset Selector + Smart Auto Mode + 2.5s Studio Preview + Output Auto-Switch
                 PresetAndOutputCard(
                     allPresets = state.allPresets,
                     activePreset = state.activePreset,
                     isModified = state.config.isModifiedFromPreset,
+                    autoGenrePresetMode = state.config.autoGenrePresetMode,
                     autoDeviceSwitch = state.config.autoDeviceSwitch,
                     autoPreviewOnTap = state.config.autoPreviewOnPresetTap,
                     isPreviewPlaying = state.isPreviewPlaying,
@@ -177,6 +178,13 @@ fun EquiliserScreen(
                     onSelectPreset = {
                         viewModel.playUiTap(view)
                         viewModel.selectPreset(it)
+                    },
+                    onToggleAutoGenreMode = { enabled ->
+                        viewModel.playUiTap(view)
+                        if (enabled && !state.permissions.hasRecordAudio) {
+                            showRecordAudioRationale = true
+                        }
+                        viewModel.setAutoGenrePresetMode(enabled)
                     },
                     onTriggerOrStopPreview = {
                         viewModel.playUiTap(view)
@@ -731,11 +739,13 @@ private fun PresetAndOutputCard(
     allPresets: List<EqPreset>,
     activePreset: EqPreset?,
     isModified: Boolean,
+    autoGenrePresetMode: Boolean,
     autoDeviceSwitch: Boolean,
     autoPreviewOnTap: Boolean,
     isPreviewPlaying: Boolean,
     outputDeviceName: String,
     onSelectPreset: (String) -> Unit,
+    onToggleAutoGenreMode: (Boolean) -> Unit,
     onTriggerOrStopPreview: () -> Unit,
     onToggleAutoPreview: (Boolean) -> Unit,
     onOpenManager: () -> Unit,
@@ -761,11 +771,20 @@ private fun PresetAndOutputCard(
                         .clickable(onClick = onOpenManager)
                 ) {
                     Text(
-                        text = "PRO AUDIOPHILE PRESETS (${allPresets.size})",
+                        text = if (autoGenrePresetMode) {
+                            "SMART AUTO MODE ACTIVE • SONG ADAPTIVE"
+                        } else {
+                            "PRO AUDIOPHILE PRESETS (${allPresets.size})"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = tokens.textMuted
+                        color = if (autoGenrePresetMode) tokens.accentSecondary else tokens.textMuted
                     )
-                    val title = (activePreset?.name ?: "Custom Profile") + if (isModified) " • Edited" else ""
+                    val baseTitle = activePreset?.name ?: "Custom Profile"
+                    val title = when {
+                        autoGenrePresetMode -> "Auto • $baseTitle"
+                        isModified -> "$baseTitle • Edited"
+                        else -> baseTitle
+                    }
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
@@ -820,15 +839,39 @@ private fun PresetAndOutputCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Quick Horizontal Preset Selector Strip
+            // Quick Horizontal Preset Selector Strip (starts with Smart Auto Mode chip)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                FilterChip(
+                    selected = autoGenrePresetMode,
+                    onClick = { onToggleAutoGenreMode(!autoGenrePresetMode) },
+                    label = {
+                        Text(
+                            text = "✨ Auto (By Song)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.22f),
+                        selectedLabelColor = tokens.accentPrimary,
+                        containerColor = tokens.elevatedSurface,
+                        labelColor = tokens.textPrimary
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = autoGenrePresetMode,
+                        borderColor = tokens.accentPrimary.copy(alpha = 0.4f),
+                        selectedBorderColor = tokens.accentPrimary
+                    )
+                )
+
                 allPresets.forEach { preset ->
-                    val selected = preset.id == activePreset?.id
+                    val selected = !autoGenrePresetMode && preset.id == activePreset?.id
                     FilterChip(
                         selected = selected,
                         onClick = { onSelectPreset(preset.id) },
@@ -912,6 +955,40 @@ private fun PresetAndOutputCard(
                         )
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Smart Auto Mode (Song / Audio Adaptive Preset Selection) Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-Select Preset by Song / Audio",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (autoGenrePresetMode) tokens.accentPrimary else tokens.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Analyzes live bass, vocals & highs to pick the best preset automatically",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                }
+                Switch(
+                    checked = autoGenrePresetMode,
+                    onCheckedChange = onToggleAutoGenreMode,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
+                        checkedTrackColor = tokens.accentPrimary,
+                        uncheckedThumbColor = tokens.textSecondary,
+                        uncheckedTrackColor = tokens.elevatedSurface,
+                        uncheckedBorderColor = tokens.borderSubtle
+                    )
+                )
             }
 
             Spacer(modifier = Modifier.height(4.dp))

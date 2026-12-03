@@ -123,9 +123,8 @@ function renderEqGrid() {
       const nextGain = Number(e.target.value);
       val.textContent = `${nextGain >= 0 ? "+" : ""}${nextGain.toFixed(1)}`;
       const nextBands = config.bands.map((b, i) => (i === idx ? { ...b, gainDb: nextGain } : b));
-      config = await window.equiliserApi.updateConfig({ bands: nextBands });
-      preview.applyConfig(config);
-      renderFrequencyCurve();
+      config = await window.equiliserApi.updateConfig({ bands: nextBands, autoGenrePresetMode: false });
+      syncUi();
     });
 
     const qInput = document.createElement("input");
@@ -139,9 +138,8 @@ function renderEqGrid() {
     qInput.addEventListener("change", async (e) => {
       const nextQ = Number(e.target.value);
       const nextBands = config.bands.map((b, i) => (i === idx ? { ...b, qFactor: nextQ } : b));
-      config = await window.equiliserApi.updateConfig({ bands: nextBands });
-      preview.applyConfig(config);
-      renderFrequencyCurve();
+      config = await window.equiliserApi.updateConfig({ bands: nextBands, autoGenrePresetMode: false });
+      syncUi();
     });
 
     const freq = document.createElement("span");
@@ -223,6 +221,16 @@ function syncUi() {
   document.getElementById("idlePauseToggle").checked = Boolean(config.pauseWhenIdle);
   document.getElementById("apoToggle").checked = Boolean(config.apoIntegration);
   document.getElementById("popSoundToggle").checked = Boolean(config.uiSoundsEnabled);
+  document.getElementById("autoGenreToggle").checked = Boolean(config.autoGenrePresetMode);
+
+  const autoStatusEl = document.getElementById("autoGenreStatus");
+  if (config.autoGenrePresetMode) {
+    const activeP = [...BUILT_IN_PRESETS, ...(config.customPresets || [])].find((p) => p.id === config.activePresetId);
+    autoStatusEl.style.display = "block";
+    autoStatusEl.textContent = `Active (Auto): ${activeP ? activeP.name : config.activePresetId}`;
+  } else {
+    autoStatusEl.style.display = "none";
+  }
 
   renderPresets();
   renderEqGrid();
@@ -275,7 +283,7 @@ async function init() {
   document.getElementById("flatResetBtn").addEventListener("click", async () => {
     playPop();
     const flatBands = config.bands.map((b) => ({ ...b, gainDb: 0, qFactor: 1.41, enabled: true }));
-    config = await window.equiliserApi.updateConfig({ bands: flatBands, bassBoostPercent: 0, virtualizerPercent: 0 });
+    config = await window.equiliserApi.updateConfig({ bands: flatBands, bassBoostPercent: 0, virtualizerPercent: 0, autoGenrePresetMode: false });
     syncUi();
   });
 
@@ -315,6 +323,7 @@ async function init() {
   bindUpdate("idlePauseToggle", "change", (e) => ({ pauseWhenIdle: e.target.checked }));
   bindUpdate("apoToggle", "change", (e) => ({ apoIntegration: e.target.checked }));
   bindUpdate("popSoundToggle", "change", (e) => ({ uiSoundsEnabled: e.target.checked }));
+  bindUpdate("autoGenreToggle", "change", (e) => ({ autoGenrePresetMode: e.target.checked }));
 
   document.getElementById("importAutoEqBtn").addEventListener("click", () => {
     playPop();

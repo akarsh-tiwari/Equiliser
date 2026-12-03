@@ -221,6 +221,7 @@ class EquiliserRepository(private val appContext: Context) {
             }
             current.copy(
                 activePresetId = preset.id,
+                autoGenrePresetMode = false,
                 isModifiedFromPreset = false,
                 bands = preset.bands.map { it.clamped() },
                 preampDb = preset.preampDb,
@@ -234,9 +235,30 @@ class EquiliserRepository(private val appContext: Context) {
         }
     }
 
+    suspend fun applyAutoDetectedPreset(presetId: String) {
+        updateConfig { current ->
+            if (!current.autoGenrePresetMode || !current.dspEnabled) return@updateConfig current
+            val preset = findPreset(presetId, current.customPresets) ?: return@updateConfig current
+            if (current.activePresetId == preset.id && !current.isModifiedFromPreset) {
+                return@updateConfig current
+            }
+            current.copy(
+                activePresetId = preset.id,
+                isModifiedFromPreset = false,
+                bands = preset.bands.map { it.clamped() },
+                preampDb = preset.preampDb,
+                autoPreamp = preset.autoPreamp,
+                bassBoostPercent = preset.bassBoostPercent,
+                virtualizerPercent = preset.virtualizerPercent,
+                limiterEnabled = preset.limiterEnabled,
+                stageMode = preset.stageMode
+            )
+        }
+    }
+
     suspend fun onOutputDeviceChanged(profile: OutputDeviceProfile) {
         updateConfig { current ->
-            if (!current.autoDeviceSwitch) return@updateConfig current
+            if (!current.autoDeviceSwitch || current.autoGenrePresetMode) return@updateConfig current
             val targetId = current.devicePresetMap[profile.key] ?: profile.defaultPresetId
             val preset = findPreset(targetId, current.customPresets)
                 ?: BuiltInPresets.findById(profile.defaultPresetId)
@@ -272,6 +294,7 @@ class EquiliserRepository(private val appContext: Context) {
             }
             current.copy(
                 bands = updatedBands,
+                autoGenrePresetMode = false,
                 isModifiedFromPreset = true
             )
         }
@@ -281,6 +304,7 @@ class EquiliserRepository(private val appContext: Context) {
         updateConfig { current ->
             current.copy(
                 bands = PersistedDspConfig.defaultFlatBands(),
+                autoGenrePresetMode = false,
                 isModifiedFromPreset = true
             )
         }

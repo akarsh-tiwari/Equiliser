@@ -430,6 +430,7 @@ export function defaultConfig() {
     edgeColorTheme: "ADAPTIVE_THEME",
     edgeCustomColorArgb: 0xff00e5ff,
     autoDeviceSwitch: true,
+    autoGenrePresetMode: false,
     devicePresetMap: {
       SPEAKER: "m4_air_speakers_master",
       WIRED_HEADPHONES: "harman_over_ear_2018",
@@ -464,6 +465,7 @@ export function sanitizeConfig(raw) {
     backgroundTheme: validTheme,
     permanentBackgroundMode: raw.permanentBackgroundMode !== undefined ? Boolean(raw.permanentBackgroundMode) : true,
     ultraLowBatteryMode: raw.ultraLowBatteryMode !== undefined ? Boolean(raw.ultraLowBatteryMode) : true,
+    autoGenrePresetMode: Boolean(raw.autoGenrePresetMode),
     bands,
     preampDb: Math.max(-15, Math.min(15, Number(raw.preampDb) || 0)),
     bassBoostPercent: Math.max(0, Math.min(100, Number(raw.bassBoostPercent) || 0)),
@@ -830,4 +832,99 @@ export function mergeBackupPayload(currentConfig, rawJsonString) {
     base.devicePresetMap = { ...base.devicePresetMap, ...parsed.devicePresetMap };
   }
   return sanitizeConfig(base);
+}
+
+// Smart Auto Preset Mode — Real-Time Audio / Song Genre Classifier & Hysteresis Tracker
+
+function avgSlice(bins, start, endInclusive) {
+  let sum = 0;
+  let count = 0;
+  const maxIdx = Math.min(endInclusive, bins.length - 1);
+  for (let i = start; i <= maxIdx; i++) {
+    sum += Math.max(0, Number(bins[i]) || 0);
+    count++;
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+export function classifyAudioRatiosToPresetId({ sub, midBass, vocal, presence, air, rms }) {
+  if (vocal >= 0.44 && sub < 0.14 && air < 0.13) return "podcast_clear_speech";
+  if (sub >= 0.34 && sub > air * 1.75) return "sub_bass_cannon_808";
+  if ((sub + midBass) >= 0.45 && air >= 0.16 && rms >= 0.18) return "punchy_club_edm";
+  if (presence >= 0.24 && midBass >= 0.18 && air >= 0.14) return "rock_metal_clarity";
+  if (vocal >= 0.29 && air >= 0.19 && sub < 0.18) return "acoustic_ghazal_unplugged";
+  if (rms < 0.16 && (sub + midBass) >= 0.42 && air < 0.13) return "lofi_chill_fletcher";
+  if (vocal >= 0.31 && (sub + midBass) >= 0.30) return "bollywood_hindi_vocals";
+  if (sub >= 0.24 && vocal >= 0.25 && presence >= 0.17) return "dolby_cinema_pro";
+  return "harman_over_ear_2018";
+}
+
+export class SmartAutoPresetTracker {
+  constructor({ minSwitchIntervalMs = 4500, requiredConfirmations = 10, emaAlpha = 0.18 } = {}) {
+    this.minSwitchIntervalMs = minSwitchIntervalMs;
+    this.requiredConfirmations = requiredConfirmations;
+    this.emaAlpha = emaAlpha;
+    this.reset();
+  }
+
+  reset() {
+    this.initialized = false;
+    this.ema = { sub: 0.2, midBass: 0.2, vocal: 0.28, presence: 0.18, air: 0.14, rms: 0.15 };
+    this.candidateId = null;
+    this.streak = 0;
+    this.lastSwitchMs = 0;
+  }
+
+  evaluate(frame, currentPresetId, nowMs = Date.now()) {
+    if (!frame || !frame.isPlaying || !Array.isArray(frame.bins) || frame.bins.length < 32) {
+      return null;
+    }
+    const bins = frame.bins;
+    const sub = avgSlice(bins, 0, 5);
+    const midBass = avgSlice(bins, 6, 10);
+    const vocal = avgSlice(bins, 11, 21);
+    const presence = avgSlice(bins, 22, 26);
+    const air = avgSlice(bins, 27, 31);
+    const total = sub + midBass + vocal + presence + air;
+    if (total < 0.08) return null;
+
+    const sample = {
+      sub: sub / total,
+      midBass: midBass / total,
+      vocal: vocal / total,
+      presence: presence / total,
+      air: air / total,
+      rms: total / 5
+    };
+
+    if (!this.initialized) {
+      this.ema = { ...sample };
+      this.initialized = true;
+    } else {
+      const a = this.emaAlpha;
+      for (const k of Object.keys(sample)) {
+        this.ema[k] += a * (sample[k] - this.ema[k]);
+      }
+    }
+
+    const detected = classifyAudioRatiosToPresetId(this.ema);
+    if (detected === currentPresetId) {
+      this.candidateId = null;
+      this.streak = 0;
+      return null;
+    }
+    if (detected === this.candidateId) {
+      this.streak += 1;
+    } else {
+      this.candidateId = detected;
+      this.streak = 1;
+    }
+    if (this.streak < this.requiredConfirmations) return null;
+    if (this.lastSwitchMs > 0 && nowMs - this.lastSwitchMs < this.minSwitchIntervalMs) return null;
+
+    this.lastSwitchMs = nowMs;
+    this.candidateId = null;
+    this.streak = 0;
+    return detected;
+  }
 }

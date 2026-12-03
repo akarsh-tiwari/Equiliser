@@ -37,6 +37,11 @@
           <div class="card-header">
             <span class="card-title">Presets (18 + Custom)</span>
           </div>
+          <label class="switch-row" style="margin-bottom:8px; padding:6px 8px; border-radius:8px; background:var(--bg-elevated); border:1px solid var(--border-color);">
+            <span>✨ Auto Mode (By Song)</span>
+            <input type="checkbox" id="autoGenreToggle" />
+          </label>
+          <div class="muted" id="autoGenreStatus" style="margin-bottom:8px; display:none;">Auto-selecting preset from live audio…</div>
           <div class="preset-list" id="presetList"></div>
           <div class="row-wrap" style="margin-top:10px;">
             <button class="btn" id="importAutoEqBtn">Import AutoEQ</button>

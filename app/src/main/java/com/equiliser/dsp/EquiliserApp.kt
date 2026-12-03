@@ -1,9 +1,11 @@
 package com.equiliser.dsp
 
 import android.app.Application
+import android.os.SystemClock
 import com.equiliser.dsp.audio.AudioDeviceMonitor
 import com.equiliser.dsp.audio.AudioVisualizerEngine
 import com.equiliser.dsp.audio.DspEngineManager
+import com.equiliser.dsp.audio.SmartAutoPresetClassifier
 import com.equiliser.dsp.audio.UiSoundAndPreviewController
 import com.equiliser.dsp.data.EquiliserRepository
 import com.equiliser.dsp.security.IntegrityReport
@@ -31,6 +33,8 @@ class EquiliserApp : Application() {
 
     lateinit var uiSoundController: UiSoundAndPreviewController
         private set
+
+    val autoPresetClassifier = SmartAutoPresetClassifier()
 
     lateinit var integrityReport: IntegrityReport
         private set
@@ -61,12 +65,31 @@ class EquiliserApp : Application() {
 
         appScope.launch {
             repository.configFlow.collect { cfg ->
+                if (!cfg.autoGenrePresetMode) {
+                    autoPresetClassifier.reset()
+                }
                 if (cfg.permanentBackgroundMode && !isSessionActive) {
                     ensureSessionActive()
                 }
                 if (isSessionActive) {
                     dspEngine.applyConfig(cfg)
                     visualizerEngine.onConfigChanged(cfg)
+                }
+            }
+        }
+
+        appScope.launch {
+            visualizerEngine.frameFlow.collect { frame ->
+                val cfg = repository.configFlow.value
+                if (isSessionActive && cfg.dspEnabled && cfg.autoGenrePresetMode && !dspEngine.isCallActiveFlow.value) {
+                    val recommended = autoPresetClassifier.evaluate(
+                        frame = frame,
+                        currentPresetId = cfg.activePresetId,
+                        nowMs = SystemClock.elapsedRealtime()
+                    )
+                    if (recommended != null) {
+                        repository.applyAutoDetectedPreset(recommended)
+                    }
                 }
             }
         }

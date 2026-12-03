@@ -383,6 +383,7 @@ public struct PersistedDspConfig: Codable, Equatable {
     public var edgeColorTheme: EdgeColorTheme
     public var edgeCustomColorArgb: Int64
     public var autoDeviceSwitch: Bool
+    public var autoGenrePresetMode: Bool
     public var devicePresetMap: [String: String]
     public var customPresets: [EqPreset]
 
@@ -428,6 +429,7 @@ public struct PersistedDspConfig: Codable, Equatable {
         edgeColorTheme: EdgeColorTheme = .ADAPTIVE_THEME,
         edgeCustomColorArgb: Int64 = 0xFF00E5FF,
         autoDeviceSwitch: Bool = true,
+        autoGenrePresetMode: Bool = false,
         devicePresetMap: [String: String] = [
             MacOutputProfile.SPEAKER.rawValue: MacOutputProfile.SPEAKER.defaultPresetId,
             MacOutputProfile.WIRED_HEADPHONES.rawValue: MacOutputProfile.WIRED_HEADPHONES.defaultPresetId,
@@ -471,6 +473,7 @@ public struct PersistedDspConfig: Codable, Equatable {
         self.edgeColorTheme = edgeColorTheme
         self.edgeCustomColorArgb = edgeCustomColorArgb
         self.autoDeviceSwitch = autoDeviceSwitch
+        self.autoGenrePresetMode = autoGenrePresetMode
         self.devicePresetMap = devicePresetMap
         self.customPresets = customPresets
     }
@@ -513,6 +516,7 @@ public struct PersistedDspConfig: Codable, Equatable {
         edgeColorTheme = try c.decodeIfPresent(EdgeColorTheme.self, forKey: .edgeColorTheme) ?? def.edgeColorTheme
         edgeCustomColorArgb = try c.decodeIfPresent(Int64.self, forKey: .edgeCustomColorArgb) ?? def.edgeCustomColorArgb
         autoDeviceSwitch = try c.decodeIfPresent(Bool.self, forKey: .autoDeviceSwitch) ?? def.autoDeviceSwitch
+        autoGenrePresetMode = try c.decodeIfPresent(Bool.self, forKey: .autoGenrePresetMode) ?? false
         devicePresetMap = try c.decodeIfPresent([String: String].self, forKey: .devicePresetMap) ?? def.devicePresetMap
         customPresets = try c.decodeIfPresent([EqPreset].self, forKey: .customPresets) ?? []
     }
@@ -523,6 +527,7 @@ public struct EquiliserBackupPayload: Codable {
     public var exportedAtEpochMs: Int64
     public var activePresetId: String
     public var autoDeviceSwitch: Bool
+    public var autoGenrePresetMode: Bool?
     public var devicePresetMap: [String: String]
     public var customPresets: [EqPreset]
     public var currentConfig: PersistedDspConfig?
@@ -532,6 +537,7 @@ public struct EquiliserBackupPayload: Codable {
         exportedAtEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
         activePresetId: String,
         autoDeviceSwitch: Bool,
+        autoGenrePresetMode: Bool? = false,
         devicePresetMap: [String: String],
         customPresets: [EqPreset],
         currentConfig: PersistedDspConfig?
@@ -540,6 +546,7 @@ public struct EquiliserBackupPayload: Codable {
         self.exportedAtEpochMs = exportedAtEpochMs
         self.activePresetId = activePresetId
         self.autoDeviceSwitch = autoDeviceSwitch
+        self.autoGenrePresetMode = autoGenrePresetMode
         self.devicePresetMap = devicePresetMap
         self.customPresets = customPresets
         self.currentConfig = currentConfig

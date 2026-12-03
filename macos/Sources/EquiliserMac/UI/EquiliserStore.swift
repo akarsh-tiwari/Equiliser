@@ -158,6 +158,16 @@ public final class EquiliserStore: ObservableObject {
     private var audioEngine: CoreAudioSystemEngine!
     private var displayTimer: Timer?
     private let configFileURL: URL
+    private var autoEmaSub: Float = 0.20
+    private var autoEmaMidBass: Float = 0.20
+    private var autoEmaVocal: Float = 0.28
+    private var autoEmaPresence: Float = 0.18
+    private var autoEmaAir: Float = 0.14
+    private var autoEmaRms: Float = 0.15
+    private var autoInitialized: Bool = false
+    private var autoCandidateId: String? = nil
+    private var autoCandidateStreak: Int = 0
+    private var autoLastSwitchTime: TimeInterval = 0
     private var silentLoopbackFrameCount: Int = 0
 
     public var themeTokens: MacThemeTokens {
@@ -281,7 +291,7 @@ public final class EquiliserStore: ObservableObject {
     /// Safari-grade App Nap scheduler: runs 60fps UI timer ONLY while audio is actively playing and releases activity tokens immediately on silence.
     private func reconcileDisplayTimer() {
         let audioSourceRunning = isPlayingReferenceFile || isSystemLoopbackActive
-        let needTimer = (config.visualizerEnabled || config.edgeLightingEnabled) && audioSourceRunning
+        let needTimer = (config.visualizerEnabled || config.edgeLightingEnabled || config.autoGenrePresetMode) && audioSourceRunning
         if needTimer {
             isAppNapActive = false
             audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
@@ -301,6 +311,9 @@ public final class EquiliserStore: ObservableObject {
                         self.silentLoopbackFrameCount = 0
                         self.isAppNapActive = false
                         self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
+                        if self.config.dspEnabled && self.config.autoGenrePresetMode {
+                            self.evaluateAutoPreset(from: snap)
+                        }
                     }
                 }
             }
@@ -318,7 +331,7 @@ public final class EquiliserStore: ObservableObject {
         let previousProfile = connectedOutput.profile
         connectedOutput = output
         availableDevices = audioEngine.listAudioDevices()
-        guard config.autoDeviceSwitch, previousProfile != output.profile else { return }
+        guard config.autoDeviceSwitch, !config.autoGenrePresetMode, previousProfile != output.profile else { return }
         let targetId = config.devicePresetMap[output.profile.rawValue] ?? output.profile.defaultPresetId
         selectPreset(targetId)
         bannerMessage = "Switched to '\(activePreset?.name ?? targetId)' for \(output.deviceName)"
@@ -402,6 +415,7 @@ public final class EquiliserStore: ObservableObject {
                 ?? config.customPresets.first(where: { $0.id == canonical }) else { return }
         persistAndSync { cfg in
             cfg.activePresetId = preset.id
+            cfg.autoGenrePresetMode = false
             cfg.isModifiedFromPreset = false
             cfg.bands = preset.bands.map { $0.clamped() }
             cfg.preampDb = preset.preampDb
@@ -411,6 +425,105 @@ public final class EquiliserStore: ObservableObject {
             cfg.limiterEnabled = preset.limiterEnabled
             cfg.stageMode = preset.stageMode
             cfg.devicePresetMap[connectedOutput.profile.rawValue] = preset.id
+        }
+    }
+
+    public func setAutoGenrePresetMode(_ enabled: Bool) {
+        autoInitialized = false
+        autoCandidateId = nil
+        autoCandidateStreak = 0
+        persistAndSync { $0.autoGenrePresetMode = enabled }
+        bannerMessage = enabled
+            ? "Smart Auto Mode ON — automatically selects the best preset for the playing song/audio"
+            : "Smart Auto Mode OFF — manual preset selection active"
+    }
+
+    private func evaluateAutoPreset(from frame: VisualizerFrame) {
+        let bins = frame.spectrum
+        guard bins.count >= 32 else { return }
+        func avg(_ lo: Int, _ hi: Int) -> Float {
+            let slice = bins[lo...min(hi, bins.count - 1)]
+            let sum = slice.reduce(0, +)
+            return sum / Float(max(1, slice.count))
+        }
+        let sub = avg(0, 5)
+        let midBass = avg(6, 10)
+        let vocal = avg(11, 21)
+        let pres = avg(22, 26)
+        let air = avg(27, 31)
+        let total = sub + midBass + vocal + pres + air
+        guard total >= 0.08 else { return }
+
+        let rSub = sub / total
+        let rMid = midBass / total
+        let rVoc = vocal / total
+        let rPres = pres / total
+        let rAir = air / total
+        let rms = max(frame.overallRms, total / 5.0)
+
+        if !autoInitialized {
+            autoEmaSub = rSub; autoEmaMidBass = rMid; autoEmaVocal = rVoc
+            autoEmaPresence = rPres; autoEmaAir = rAir; autoEmaRms = rms
+            autoInitialized = true
+        } else {
+            let a: Float = 0.08
+            autoEmaSub += a * (rSub - autoEmaSub)
+            autoEmaMidBass += a * (rMid - autoEmaMidBass)
+            autoEmaVocal += a * (rVoc - autoEmaVocal)
+            autoEmaPresence += a * (rPres - autoEmaPresence)
+            autoEmaAir += a * (rAir - autoEmaAir)
+            autoEmaRms += a * (rms - autoEmaRms)
+        }
+
+        let detected: String
+        if autoEmaVocal >= 0.44 && autoEmaSub < 0.14 && autoEmaAir < 0.13 {
+            detected = "podcast_clear_speech"
+        } else if autoEmaSub >= 0.34 && autoEmaSub > autoEmaAir * 1.75 {
+            detected = "sub_bass_cannon_808"
+        } else if (autoEmaSub + autoEmaMidBass) >= 0.45 && autoEmaAir >= 0.16 && autoEmaRms >= 0.18 {
+            detected = "punchy_club_edm"
+        } else if autoEmaPresence >= 0.24 && autoEmaMidBass >= 0.18 && autoEmaAir >= 0.14 {
+            detected = "rock_metal_clarity"
+        } else if autoEmaVocal >= 0.29 && autoEmaAir >= 0.19 && autoEmaSub < 0.18 {
+            detected = "acoustic_ghazal_unplugged"
+        } else if autoEmaRms < 0.16 && (autoEmaSub + autoEmaMidBass) >= 0.42 && autoEmaAir < 0.13 {
+            detected = "lofi_chill_fletcher"
+        } else if autoEmaVocal >= 0.31 && (autoEmaSub + autoEmaMidBass) >= 0.30 {
+            detected = "bollywood_hindi_vocals"
+        } else if autoEmaSub >= 0.24 && autoEmaVocal >= 0.25 && autoEmaPresence >= 0.17 {
+            detected = "dolby_cinema_pro"
+        } else {
+            detected = "harman_over_ear_2018"
+        }
+
+        if detected == config.activePresetId {
+            autoCandidateId = nil
+            autoCandidateStreak = 0
+            return
+        }
+        if detected == autoCandidateId {
+            autoCandidateStreak += 1
+        } else {
+            autoCandidateId = detected
+            autoCandidateStreak = 1
+        }
+        guard autoCandidateStreak >= 45 else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - autoLastSwitchTime >= 4.5 else { return }
+        guard let preset = MacBuiltInPresets.findById(detected) else { return }
+        autoLastSwitchTime = now
+        autoCandidateId = nil
+        autoCandidateStreak = 0
+        persistAndSync { cfg in
+            cfg.activePresetId = preset.id
+            cfg.isModifiedFromPreset = false
+            cfg.bands = preset.bands.map { $0.clamped() }
+            cfg.preampDb = preset.preampDb
+            cfg.autoPreamp = preset.autoPreamp
+            cfg.bassBoostPercent = preset.bassBoostPercent
+            cfg.virtualizerPercent = preset.virtualizerPercent
+            cfg.limiterEnabled = preset.limiterEnabled
+            cfg.stageMode = preset.stageMode
         }
     }
 

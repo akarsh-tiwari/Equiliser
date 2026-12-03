@@ -161,6 +161,23 @@ public struct SafariTranslucentMainView: View {
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 12)
 
+            Toggle(isOn: Binding(
+                get: { store.config.autoGenrePresetMode },
+                set: { store.setAutoGenrePresetMode($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("✨ Auto Mode (By Song)")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(store.config.autoGenrePresetMode ? tokens.accentPrimary : tokens.textPrimary)
+                    Text("Auto-selects preset from live audio")
+                        .font(.system(size: 10))
+                        .foregroundStyle(tokens.textSecondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(categories, id: \.self) { cat in

@@ -260,6 +260,7 @@ data class PersistedDspConfig(
     val edgeBassColorArgb: Long = 0xFFFF1744L,
     val edgeVocalColorArgb: Long = 0xFF00E5FFL,
     val autoDeviceSwitch: Boolean = true,
+    val autoGenrePresetMode: Boolean = false,
     val devicePresetMap: Map<String, String> = mapOf(
         OutputDeviceProfile.SPEAKER.key to OutputDeviceProfile.SPEAKER.defaultPresetId,
         OutputDeviceProfile.WIRED_HEADPHONES.key to OutputDeviceProfile.WIRED_HEADPHONES.defaultPresetId,

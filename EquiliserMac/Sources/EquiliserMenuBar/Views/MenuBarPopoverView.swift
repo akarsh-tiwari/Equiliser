@@ -127,6 +127,20 @@ public struct MenuBarPopoverView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
 
+                Button {
+                    viewModel.toggleAutoGenreMode()
+                } label: {
+                    Label("Auto", systemImage: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(viewModel.config.autoGenrePresetMode ? .black : textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(viewModel.config.autoGenrePresetMode ? theme.accentPrimary : cardBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .help("Smart Auto Preset Mode (adapts to playing song)")
+
                 Button("Flat") {
                     viewModel.resetFlat()
                 }

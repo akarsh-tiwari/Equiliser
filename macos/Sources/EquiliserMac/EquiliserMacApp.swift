@@ -132,6 +132,13 @@ private struct StatsMenuBarPopoverView: View {
             .toggleStyle(.switch)
             .font(.system(size: 12, weight: .semibold))
 
+            Toggle("✨ Auto Preset Mode (By Song)", isOn: Binding(
+                get: { store.config.autoGenrePresetMode },
+                set: { store.setAutoGenrePresetMode($0) }
+            ))
+            .toggleStyle(.switch)
+            .font(.system(size: 11.5, weight: .medium))
+
             if let preset = store.activePreset {
                 HStack {
                     Text("Preset")
