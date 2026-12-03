@@ -64,6 +64,7 @@ data class EquiliserUiState(
     val isClippingRisk: Boolean = false,
     val isCallActive: Boolean = false,
     val isPreviewPlaying: Boolean = false,
+    val adaptiveModeLabel: String = "Studio Reference Baseline",
     val integrityReport: IntegrityReport = IntegrityReport(
         validSignature = true,
         packageIntact = true,
@@ -88,7 +89,13 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     val visualizerFrame: StateFlow<VisualizerFrame> = app.visualizerEngine.frameFlow
 
     val uiState: StateFlow<EquiliserUiState> = combine(
-        repo.configFlow,
+        combine(
+            repo.configFlow,
+            app.dspEngine.adaptiveBandOffsetsFlow,
+            app.dspEngine.adaptiveModeLabelFlow
+        ) { cfg, adaptiveOffsets, adaptiveLabel ->
+            Triple(cfg, adaptiveOffsets, adaptiveLabel)
+        },
         app.deviceMonitor.currentOutput,
         app.dspEngine.activeSessions,
         combine(
@@ -101,7 +108,21 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         combine(_selectedBandIndex, _dolbyStatus, _permissions) { idx, dolby, perms ->
             Triple(idx, dolby, perms)
         }
-    ) { cfg, output, sessions, (statusMsg, callActive, previewPlaying), (selectedIdx, dolby, perms) ->
+    ) { (rawCfg, adaptiveOffsets, adaptiveLabel), output, sessions, (statusMsg, callActive, previewPlaying), (selectedIdx, dolby, perms) ->
+        val cfg = if (rawCfg.autoGenrePresetMode) {
+            val liveStudioBands = PersistedDspConfig.defaultFlatBands().mapIndexed { idx, b ->
+                b.copy(gainDb = adaptiveOffsets.getOrElse(idx) { 0f }.coerceIn(-2.2f, 2.6f), enabled = true).clamped()
+            }
+            rawCfg.copy(
+                bands = liveStudioBands,
+                preampDb = 0f,
+                autoPreamp = true,
+                bassBoostPercent = 0f,
+                limiterEnabled = true
+            )
+        } else {
+            rawCfg
+        }
         val allPresets = BuiltInPresets.ALL + cfg.customPresets
         val activePreset = repo.findPreset(cfg.activePresetId, cfg.customPresets)
         val maxBoost = BiquadMath.maxPositivePeakDb(cfg.bands, cfg.bassBoostPercent)
@@ -128,6 +149,7 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
             isClippingRisk = netPeak > 0.15f,
             isCallActive = callActive,
             isPreviewPlaying = previewPlaying,
+            adaptiveModeLabel = adaptiveLabel,
             integrityReport = app.integrityReport
         )
     }.stateIn(
@@ -644,11 +666,21 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             app.ensureSessionActive()
             app.autoPresetClassifier.reset()
+            val baseline = app.autoAdaptiveController.reset()
+            if (enabled) {
+                app.dspEngine.applyAdaptiveBandOffsets(
+                    offsetsDb = baseline.bandOffsetsDb,
+                    modeLabel = baseline.modeLabel,
+                    commitToDsp = true
+                )
+            } else {
+                app.dspEngine.clearAdaptiveBandOffsets()
+            }
             repo.updateConfig { it.copy(autoGenrePresetMode = enabled) }
             _bannerMessage.value = if (enabled) {
-                "Smart Auto Mode ON — automatically selects the best preset for the playing song/audio"
+                "Auto-Adaptive EQ ON — Studio Reference Baseline + smooth dynamic balancing"
             } else {
-                "Smart Auto Mode OFF — manual preset selection active"
+                "Auto-Adaptive EQ OFF — manual/preset profile active"
             }
         }
     }

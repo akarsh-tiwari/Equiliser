@@ -1,14 +1,13 @@
 package com.equiliser.dsp.overlay
 
 import android.content.Context
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.SweepGradient
 import android.os.Build
+import android.os.SystemClock
 import android.view.RoundedCorner
 import android.view.View
 import com.equiliser.dsp.model.AppBackgroundTheme
@@ -19,37 +18,36 @@ import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.ui.theme.resolveEdgeSweepColorsForTheme
 import kotlin.math.PI
 import kotlin.math.max
-import kotlin.math.sin
 
 /**
- * Hardware-rendered reactive 4-sided screen perimeter lighting overlay.
- * Automatically adapts to display corner curvature, camera punch-hole insets, multi-stop gradients,
- * and split Bass vs. Vocal color assignments while hiding (`View.GONE`) during audio silence.
+ * Ultra-low-power hardware-accelerated 4-sided screen perimeter lighting overlay.
+ *
+ * Battery & Visual Fixes:
+ * - Zero `BlurMaskFilter` passes (avoids allocating full-screen offscreen Gaussian blur textures every frame).
+ *   Instead uses a clean 2-pass translucent halo + crisp core stroke for neon glow at minimal GPU cost.
+ * - Zero per-frame allocations inside `onDraw` (reuses `borderRect`, `shaderMatrix`, and cached `SweepGradient`).
+ * - Capped redraw rate (~30 FPS) and immediate `View.GONE` sleep when audio pauses or screen turns off.
+ * - Removed stray `displayCutout` circle, corner-clamping shimmer dots, and thick blurred corner arcs
+ *   that previously caused unintended glowing dots in the screen corners.
  */
 class EdgeLightingOverlayView(context: Context) : View(context) {
 
+    companion object {
+        private const val MIN_REDRAW_INTERVAL_MS = 30L // ~33 FPS cap for smooth visuals & low GPU/battery
+    }
+
     private val density = resources.displayMetrics.density
+
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
 
     private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-    }
-
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val cornerBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-
-    private val shimmerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
     }
 
     private val borderRect = RectF()
@@ -66,21 +64,22 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
     private var cachedVocalArgb: Long = 0L
     private var cachedWidth: Int = 0
     private var cachedHeight: Int = 0
-    private var cachedBlurPx: Float = -1f
     private var sweepShader: SweepGradient? = null
 
     private var config: PersistedDspConfig = PersistedDspConfig()
     private var latestFrame: VisualizerFrame = VisualizerFrame()
     private var masterFadeAlpha: Float = 0f
+    private var lastInvalidateUptimeMs: Long = 0L
 
     fun updateState(newConfig: PersistedDspConfig, frame: VisualizerFrame) {
+        val configChanged = newConfig != config
         config = newConfig
         latestFrame = frame
 
         val targetAlpha = if (newConfig.edgeLightingEnabled && frame.isAudioActive) 1f else 0f
-        masterFadeAlpha += (targetAlpha - masterFadeAlpha) * (if (targetAlpha > masterFadeAlpha) 0.35f else 0.14f)
+        masterFadeAlpha += (targetAlpha - masterFadeAlpha) * (if (targetAlpha > masterFadeAlpha) 0.42f else 0.22f)
 
-        if (masterFadeAlpha <= 0.01f && !frame.isAudioActive) {
+        if (masterFadeAlpha <= 0.015f && !frame.isAudioActive) {
             masterFadeAlpha = 0f
             if (visibility != GONE) {
                 visibility = GONE
@@ -90,8 +89,14 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
 
         if (visibility != VISIBLE) {
             visibility = VISIBLE
+            lastInvalidateUptimeMs = 0L
         }
-        postInvalidateOnAnimation()
+
+        val now = SystemClock.uptimeMillis()
+        if (configChanged || (now - lastInvalidateUptimeMs) >= MIN_REDRAW_INTERVAL_MS) {
+            lastInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun resolveCornerRadiusPx(cfg: PersistedDspConfig): Float {
@@ -189,26 +194,11 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         sweepShader = SweepGradient(w / 2f, h / 2f, colors, null)
     }
 
-    private fun updateBlurIfNeeded(blurPx: Float) {
-        if (kotlin.math.abs(blurPx - cachedBlurPx) < 0.4f) return
-        cachedBlurPx = blurPx
-        glowPaint.maskFilter = if (blurPx > 0.6f) {
-            BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
-        } else {
-            null
-        }
-        cornerBloomPaint.maskFilter = if (blurPx > 0.6f) {
-            BlurMaskFilter(blurPx * 1.35f, BlurMaskFilter.Blur.NORMAL)
-        } else {
-            null
-        }
-    }
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width
         val h = height
-        if (w <= 0 || h <= 0 || masterFadeAlpha <= 0.01f) return
+        if (w <= 0 || h <= 0 || masterFadeAlpha <= 0.015f) return
 
         val cfg = config
         val frame = latestFrame
@@ -241,14 +231,13 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
                 (0.32f + 0.68f * combinedEnergy)
             ).coerceIn(0f, 1f)
 
-        if (dynamicOpacity <= 0.01f) return
+        if (dynamicOpacity <= 0.015f) return
 
         val baseThicknessPx = cfg.edgeThicknessDp.coerceIn(1.0f, 8.0f) * density
-        val activeStrokePx = baseThicknessPx * (1.0f + bassDrive * 1.35f)
-        val blurPx = cfg.edgeGlowBlurDp.coerceIn(0f, 28f) * density * (0.75f + bassDrive * 0.65f)
+        val activeStrokePx = baseThicknessPx * (1.0f + bassDrive * 1.15f)
+        val haloScale = (cfg.edgeGlowBlurDp.coerceIn(0f, 28f) / 14f).coerceIn(0f, 2.0f)
 
         ensureShader(w, h, cfg)
-        updateBlurIfNeeded(blurPx)
 
         val shader = sweepShader ?: return
         val degrees = ((frame.phaseRad * 180f / PI.toFloat()) + vocalDrive * 48f) % 360f
@@ -256,7 +245,7 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         shaderMatrix.postRotate(degrees, w / 2f, h / 2f)
         shader.setLocalMatrix(shaderMatrix)
 
-        val inset = activeStrokePx * 0.55f + 1f
+        val inset = activeStrokePx * 0.6f + 1f
         borderRect.set(inset, inset, w - inset, h - inset)
         val cornerRad = (resolveCornerRadiusPx(cfg) - inset).coerceAtLeast(6f * density)
 
@@ -264,20 +253,20 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         val bassSolid = cfg.edgeBassColorArgb.toInt() or -0x1000000
         val vocalSolid = cfg.edgeVocalColorArgb.toInt() or -0x1000000
 
-        // 1. Outer Neon Halo (Bass-dedicated in Split mode)
-        if (blurPx > 0.6f) {
+        // 1. Lightweight Zero-Blur Outer Neon Halo (hardware stroke, zero full-screen blur overdraw)
+        if (haloScale > 0.08f) {
             if (isSplitMode) {
-                glowPaint.shader = null
-                glowPaint.color = bassSolid
+                haloPaint.shader = null
+                haloPaint.color = bassSolid
             } else {
-                glowPaint.shader = shader
+                haloPaint.shader = shader
             }
-            glowPaint.strokeWidth = activeStrokePx * (2.1f + bassDrive * 1.4f)
-            glowPaint.alpha = (dynamicOpacity * (145 + (bassDrive * 95).toInt())).toInt().coerceIn(0, 255)
-            canvas.drawRoundRect(borderRect, cornerRad, cornerRad, glowPaint)
+            haloPaint.strokeWidth = activeStrokePx * (1.8f + haloScale * 0.9f + bassDrive * 0.6f)
+            haloPaint.alpha = (dynamicOpacity * (58f + bassDrive * 44f)).toInt().coerceIn(0, 120)
+            canvas.drawRoundRect(borderRect, cornerRad, cornerRad, haloPaint)
         }
 
-        // 2. Crisp Core Perimeter Line (Vocal-accented in Split mode)
+        // 2. Crisp 4-Sided Core Perimeter Line (continuous rounded frame, zero corner dots)
         if (isSplitMode) {
             corePaint.shader = null
             corePaint.color = vocalSolid
@@ -287,62 +276,5 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         corePaint.strokeWidth = activeStrokePx
         corePaint.alpha = (dynamicOpacity * 255f).toInt().coerceIn(0, 255)
         canvas.drawRoundRect(borderRect, cornerRad, cornerRad, corePaint)
-
-        // 3. Sub-Bass 4-Corner & Cutout Impulse Ring (20-150 Hz)
-        if (bassDrive > 0.22f) {
-            val pulseAlpha = ((bassDrive - 0.22f) / 0.78f * dynamicOpacity * 225f).toInt().coerceIn(0, 255)
-            if (isSplitMode) {
-                cornerBloomPaint.shader = null
-                cornerBloomPaint.color = bassSolid
-            } else {
-                cornerBloomPaint.shader = shader
-            }
-            cornerBloomPaint.strokeWidth = activeStrokePx * 2.4f
-            cornerBloomPaint.alpha = pulseAlpha
-
-            val arcBoxSize = cornerRad * 2.1f
-            val tl = RectF(inset, inset, inset + arcBoxSize, inset + arcBoxSize)
-            val tr = RectF(w - inset - arcBoxSize, inset, w - inset, inset + arcBoxSize)
-            val br = RectF(w - inset - arcBoxSize, h - inset - arcBoxSize, w - inset, h - inset)
-            val bl = RectF(inset, h - inset - arcBoxSize, inset + arcBoxSize, h - inset)
-            canvas.drawArc(tl, 180f, 90f, false, cornerBloomPaint)
-            canvas.drawArc(tr, 270f, 90f, false, cornerBloomPaint)
-            canvas.drawArc(br, 0f, 90f, false, cornerBloomPaint)
-            canvas.drawArc(bl, 90f, 90f, false, cornerBloomPaint)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val cutout = rootWindowInsets?.displayCutout?.boundingRects?.firstOrNull()
-                if (cutout != null && cutout.width() in 10..(w / 3) && cutout.top < 120 * density) {
-                    val cx = cutout.exactCenterX()
-                    val cy = cutout.exactCenterY()
-                    val r = (max(cutout.width(), cutout.height()) / 2f) + 3.5f * density + bassDrive * 3f * density
-                    corePaint.strokeWidth = (baseThicknessPx * 0.85f).coerceAtLeast(1.5f * density)
-                    corePaint.alpha = pulseAlpha
-                    canvas.drawCircle(cx, cy, r, corePaint)
-                }
-            }
-        }
-
-        // 4. Vocal & Highs Side-Edge Shimmer Ripples (1-8 kHz)
-        if (vocalDrive > 0.16f) {
-            val rippleAlpha = ((vocalDrive - 0.16f) / 0.84f * dynamicOpacity * 235f).toInt().coerceIn(0, 255)
-            shimmerPaint.color = if (isSplitMode) vocalSolid else Color.WHITE
-            shimmerPaint.strokeWidth = (activeStrokePx * 0.72f).coerceAtLeast(1.4f * density)
-            shimmerPaint.alpha = rippleAlpha
-
-            val safeTop = cornerRad + 24f * density
-            val safeBottom = (h - cornerRad - 24f * density).coerceAtLeast(safeTop + 40f)
-            val span = safeBottom - safeTop
-            val rippleLen = (span * (0.08f + vocalDrive * 0.16f)).coerceAtLeast(18f * density)
-
-            for (rIdx in 0..1) {
-                val wavePos = ((sin(frame.phaseRad * 1.8f + rIdx * PI.toFloat()) + 1f) * 0.5f)
-                val centerY = safeTop + wavePos * span
-                val yStart = (centerY - rippleLen / 2f).coerceAtLeast(safeTop)
-                val yEnd = (centerY + rippleLen / 2f).coerceAtMost(safeBottom)
-                canvas.drawLine(inset, yStart, inset, yEnd, shimmerPaint)
-                canvas.drawLine(w - inset, h - yEnd, w - inset, h - yStart, shimmerPaint)
-            }
-        }
     }
 }

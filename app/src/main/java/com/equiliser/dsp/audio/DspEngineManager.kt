@@ -125,6 +125,15 @@ class DspEngineManager(context: Context) {
     private val _stereoVolumesFlow = MutableStateFlow(1.0f to 1.0f)
     val stereoVolumesFlow: StateFlow<Pair<Float, Float>> = _stereoVolumesFlow.asStateFlow()
 
+    @Volatile
+    private var adaptiveBandOffsetsDb: FloatArray = FloatArray(10)
+
+    private val _adaptiveBandOffsetsFlow = MutableStateFlow(FloatArray(10))
+    val adaptiveBandOffsetsFlow: StateFlow<FloatArray> = _adaptiveBandOffsetsFlow.asStateFlow()
+
+    private val _adaptiveModeLabelFlow = MutableStateFlow("Studio Reference Baseline")
+    val adaptiveModeLabelFlow: StateFlow<String> = _adaptiveModeLabelFlow.asStateFlow()
+
     private var orbitJob: Job? = null
     private var orbitPhaseRad: Double = 0.0
     private var lastOrbitTickMs: Long = 0L
@@ -132,15 +141,18 @@ class DspEngineManager(context: Context) {
     private var playbackCallbackRegistered = false
     private var modeListenerRegistered = false
 
+    private val delayedPlaybackCheckRunnable = Runnable {
+        if (!sessionSuspended) {
+            updatePlaybackState(null)
+        }
+    }
+
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
             if (sessionSuspended) return
             updatePlaybackState(configs)
-            mainHandler.postDelayed({
-                if (!sessionSuspended) {
-                    updatePlaybackState(null)
-                }
-            }, 140L)
+            mainHandler.removeCallbacks(delayedPlaybackCheckRunnable)
+            mainHandler.postDelayed(delayedPlaybackCheckRunnable, 160L)
         }
     }
 
@@ -172,11 +184,16 @@ class DspEngineManager(context: Context) {
         val inCallNow = detectVoiceCallActive(configs)
         val activeNow = musicActive || (inCallNow && latestConfig.callClarityEnabled)
 
-        if (_isCallActiveFlow.value != inCallNow) {
+        val callChanged = _isCallActiveFlow.value != inCallNow
+        val activeChanged = _isAudioPlayingFlow.value != activeNow
+        if (callChanged) {
             _isCallActiveFlow.value = inCallNow
         }
-        if (_isAudioPlayingFlow.value != activeNow) {
+        if (activeChanged) {
             _isAudioPlayingFlow.value = activeNow
+        }
+        if (!callChanged && !activeChanged && activeBundles.isNotEmpty()) {
+            return
         }
 
         dspScope.launch {
@@ -185,6 +202,7 @@ class DspEngineManager(context: Context) {
                 if (latestConfig.dspEnabled) {
                     applyParametersToAllBundles(latestConfig)
                 }
+                reconcileOrbitLoop()
                 publishSessionSnapshot()
             }
         }
@@ -283,6 +301,11 @@ class DspEngineManager(context: Context) {
 
     fun applyConfig(config: PersistedDspConfig) {
         latestConfig = config
+        if (!config.autoGenrePresetMode) {
+            adaptiveBandOffsetsDb = FloatArray(10)
+            _adaptiveBandOffsetsFlow.value = FloatArray(10)
+            _adaptiveModeLabelFlow.value = "Studio Reference Baseline"
+        }
         if (sessionSuspended) return
         dspScope.launch {
             if (sessionSuspended) return@launch
@@ -293,6 +316,34 @@ class DspEngineManager(context: Context) {
             reconcileOrbitLoop()
             publishSessionSnapshot()
         }
+    }
+
+    /**
+     * Applies smooth in-memory Auto-Adaptive dynamic EQ offsets on top of the Studio Reference Baseline
+     * with zero disk writes and guaranteed -0.1 dBFS brickwall limiting + auto-preamp headroom.
+     */
+    fun applyAdaptiveBandOffsets(offsetsDb: FloatArray, modeLabel: String, commitToDsp: Boolean) {
+        val copy = if (offsetsDb.size >= 10) offsetsDb.copyOf(10) else FloatArray(10)
+        adaptiveBandOffsetsDb = copy
+        _adaptiveBandOffsetsFlow.value = copy
+        if (_adaptiveModeLabelFlow.value != modeLabel) {
+            _adaptiveModeLabelFlow.value = modeLabel
+        }
+        if (!commitToDsp || sessionSuspended) return
+        val cfg = latestConfig
+        if (!cfg.dspEnabled || !cfg.autoGenrePresetMode) return
+        dspScope.launch {
+            if (!sessionSuspended && latestConfig.dspEnabled && latestConfig.autoGenrePresetMode) {
+                applyParametersToAllBundles(latestConfig)
+            }
+        }
+    }
+
+    fun clearAdaptiveBandOffsets() {
+        val zeros = FloatArray(10)
+        adaptiveBandOffsetsDb = zeros
+        _adaptiveBandOffsetsFlow.value = zeros
+        _adaptiveModeLabelFlow.value = "Studio Reference Baseline"
     }
 
     private fun computeChannelSpatialOffsets(
@@ -349,9 +400,7 @@ class DspEngineManager(context: Context) {
             while (isActive && !sessionSuspended) {
                 val curCfg = latestConfig
                 val callNow = _isCallActiveFlow.value && curCfg.callClarityEnabled
-                val activeNow = _isAudioPlayingFlow.value ||
-                    knownAppSessions.isNotEmpty() ||
-                    runCatching { audioManager.isMusicActive }.getOrDefault(false)
+                val activeNow = _isAudioPlayingFlow.value || knownAppSessions.isNotEmpty()
                 if (!curCfg.dspEnabled || !curCfg.orbit3dEnabled || callNow || (curCfg.ultraLowBatteryMode && !activeNow)) {
                     computeChannelSpatialOffsets(curCfg, orbitPhaseRad, callNow)
                     break
@@ -472,6 +521,26 @@ class DspEngineManager(context: Context) {
                     stageMode = EqStageMode.PRE_EQ_ONLY
                 )
             }
+        }
+
+        // Dedicated Smart Auto-Adaptive Mode: Clean Studio Reference Baseline (0.0 dB) +
+        // smooth real-time dynamic band offsets + automatic headroom & -0.1 dBFS brickwall limiter.
+        if (base.autoGenrePresetMode) {
+            val offsets = adaptiveBandOffsetsDb
+            val studioBands = PersistedDspConfig.defaultFlatBands().mapIndexed { idx, band ->
+                val dyn = offsets.getOrElse(idx) { 0f }.coerceIn(-2.2f, 2.6f)
+                band.copy(gainDb = dyn, enabled = true).clamped()
+            }
+            return base.copy(
+                bands = studioBands,
+                preampDb = 0f,
+                autoPreamp = true,
+                bassBoostPercent = 0f,
+                virtualizerPercent = 0f,
+                mbcEnabled = true,
+                limiterEnabled = true,
+                stageMode = EqStageMode.DUAL_PRE_POST
+            )
         }
         return base
     }

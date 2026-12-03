@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -99,8 +100,26 @@ class EquiliserDspService : Service() {
     private var configSyncJob: Job? = null
     private var overlayJob: Job? = null
     private var receiverRegistered = false
+    private var screenReceiverRegistered = false
     private var isForegroundPromoted = false
     private lateinit var edgeOverlayController: EdgeLightingOverlayController
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val app = application as EquiliserApp
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    app.visualizerEngine.setScreenInteractive(false)
+                    if (::edgeOverlayController.isInitialized) {
+                        edgeOverlayController.detach()
+                    }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    app.visualizerEngine.setScreenInteractive(true)
+                }
+            }
+        }
+    }
 
     private val dynamicSessionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -133,8 +152,11 @@ class EquiliserDspService : Service() {
         super.onCreate()
         clearAllNotifications(this)
         registerDynamicAudioReceiver()
+        registerScreenStateReceiver()
 
         val app = application as EquiliserApp
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        app.visualizerEngine.setScreenInteractive(pm?.isInteractive ?: true)
         edgeOverlayController = EdgeLightingOverlayController(this)
 
         val initialCfg = app.repository.configFlow.value
@@ -156,19 +178,28 @@ class EquiliserDspService : Service() {
             combine(
                 app.repository.configFlow,
                 app.visualizerEngine.frameFlow,
-                app.visualizerEngine.uiVisibleFlow
-            ) { cfg, frame, uiVisible ->
-                Triple(cfg, frame, uiVisible)
-            }.collect { (cfg, frame, uiVisible) ->
+                app.visualizerEngine.uiVisibleFlow,
+                app.visualizerEngine.screenInteractiveFlow
+            ) { cfg, frame, uiVisible, screenInteractive ->
+                OverlaySyncState(cfg, frame, uiVisible, screenInteractive)
+            }.collect { st ->
                 edgeOverlayController.sync(
-                    config = cfg,
-                    frame = frame,
-                    uiVisible = uiVisible,
-                    sessionActive = app.isSessionActive
+                    config = st.config,
+                    frame = st.frame,
+                    uiVisible = st.uiVisible,
+                    sessionActive = app.isSessionActive,
+                    screenInteractive = st.screenInteractive
                 )
             }
         }
     }
+
+    private data class OverlaySyncState(
+        val config: com.equiliser.dsp.model.PersistedDspConfig,
+        val frame: com.equiliser.dsp.model.VisualizerFrame,
+        val uiVisible: Boolean,
+        val screenInteractive: Boolean
+    )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as EquiliserApp
@@ -231,6 +262,10 @@ class EquiliserDspService : Service() {
             receiverRegistered = false
             runCatching { unregisterReceiver(dynamicSessionReceiver) }
         }
+        if (screenReceiverRegistered) {
+            screenReceiverRegistered = false
+            runCatching { unregisterReceiver(screenStateReceiver) }
+        }
         if (!(application as EquiliserApp).repository.configFlow.value.permanentBackgroundMode) {
             clearAllNotifications(this)
         }
@@ -262,6 +297,21 @@ class EquiliserDspService : Service() {
             ContextCompat.RECEIVER_EXPORTED
         )
         receiverRegistered = true
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            screenStateReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        screenReceiverRegistered = true
     }
 
     private fun promoteForeground(notification: Notification) {

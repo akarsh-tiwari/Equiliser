@@ -29,13 +29,15 @@ class EdgeLightingOverlayController(context: Context) {
         config: PersistedDspConfig,
         frame: VisualizerFrame,
         uiVisible: Boolean,
-        sessionActive: Boolean
+        sessionActive: Boolean,
+        screenInteractive: Boolean = true
     ) {
         // Attach TYPE_APPLICATION_OVERLAY ONLY when user explicitly enabled Overlay Over Other Apps,
-        // app session is active, Equiliser UI is in background, and music is actively playing.
-        // Immediately removeViewImmediate on pause, UI foreground, or Recents swipe so Android's
-        // "displayed over other apps" system notification never lingers!
+        // screen is ON, app session is active, Equiliser UI is in background, and music is actively playing.
+        // Immediately removeViewImmediate on screen off, pause, UI foreground, or Recents swipe so
+        // zero GPU/battery is used and Android's "displayed over other apps" banner never lingers.
         val shouldAttach = sessionActive &&
+            screenInteractive &&
             config.edgeLightingEnabled &&
             config.edgeOverlayOverOtherApps &&
             !uiVisible &&

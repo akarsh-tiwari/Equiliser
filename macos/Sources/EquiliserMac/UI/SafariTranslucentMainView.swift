@@ -88,11 +88,11 @@ public struct SafariTranslucentMainView: View {
                         }
                         backgroundThemeSection(tokens: tokens)
                         MacFrequencyResponseGraphView(
-                            bands: store.config.bands,
-                            bassBoostPercent: store.config.bassBoostPercent,
+                            bands: store.displayBands,
+                            bassBoostPercent: store.config.autoGenrePresetMode ? 0.0 : store.config.bassBoostPercent,
                             effectivePreampDb: store.effectivePreampDb,
                             netPeakDb: store.netPeakDb,
-                            limiterEnabled: store.config.limiterEnabled,
+                            limiterEnabled: store.config.autoGenrePresetMode ? true : store.config.limiterEnabled,
                             dspEnabled: store.config.dspEnabled,
                             selectedBandIndex: store.selectedBandIndex,
                             tokens: tokens,
@@ -170,10 +170,10 @@ public struct SafariTranslucentMainView: View {
                 set: { store.setAutoGenrePresetMode($0) }
             )) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("✨ Auto Mode (By Song)")
+                    Text("✨ Auto-Adaptive (Studio)")
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(store.config.autoGenrePresetMode ? tokens.accentPrimary : tokens.textPrimary)
-                    Text("Auto-selects preset from live audio")
+                    Text(store.config.autoGenrePresetMode ? store.adaptiveModeLabel : "Studio baseline + smooth live balancing")
                         .font(.system(size: 10))
                         .foregroundStyle(tokens.textSecondary)
                 }
@@ -311,7 +311,11 @@ public struct SafariTranslucentMainView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(tokens.accentPrimary)
 
-                    if let preset = store.activePreset {
+                    if store.config.autoGenrePresetMode {
+                        Text("• \(store.adaptiveModeLabel)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(tokens.accentSecondary)
+                    } else if let preset = store.activePreset {
                         Text("• \(preset.name)\(store.config.isModifiedFromPreset ? " (Edited)" : "")")
                             .font(.system(size: 11.5))
                             .foregroundStyle(tokens.textSecondary)
@@ -517,7 +521,7 @@ public struct SafariTranslucentMainView: View {
             }
 
             HStack(spacing: 8) {
-                ForEach(store.config.bands) { band in
+                ForEach(store.displayBands) { band in
                     let isSelected = band.index == store.selectedBandIndex
                     VStack(spacing: 6) {
                         Text(String(format: "%+.1f", band.gainDb))

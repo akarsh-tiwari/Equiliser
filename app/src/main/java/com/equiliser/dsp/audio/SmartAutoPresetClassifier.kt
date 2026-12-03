@@ -240,3 +240,239 @@ class SmartAutoPresetClassifier(
         }
     }
 }
+
+data class AdaptiveEqFrameResult(
+    val bandOffsetsDb: FloatArray,
+    val modeLabel: String,
+    val shouldCommitToDsp: Boolean
+)
+
+/**
+ * Smart Auto-Adaptive EQ Engine (Studio Baseline + Real-Time Dynamic Balancing).
+ *
+ * - Starts at a clean, transparent 0.0 dB Studio Reference Baseline preserving the artist's mix.
+ * - Continuously analyzes de-biased live frequency energy (lows/bass, mids/vocals, highs/treble)
+ *   at ~5 Hz (200ms cadence) to keep battery impact near zero.
+ * - Smoothly interpolates subtle, bounded EQ adjustments ([-2.2 dB, +2.6 dB]) using asymmetric
+ *   attack/release damping and max slew-rate clamping so transitions feel completely natural
+ *   without volume jumps, clipping, or bass-boost feedback lock.
+ */
+class AutoAdaptiveEqController(
+    private val updateIntervalMs: Long = 200L
+) {
+    private val currentOffsets = FloatArray(10)
+    private val lastCommittedOffsets = FloatArray(10)
+    private val targetOffsets = FloatArray(10)
+
+    private var emaSub = 0.20f
+    private var emaMid = 0.20f
+    private var emaVoc = 0.22f
+    private var emaPres = 0.20f
+    private var emaAir = 0.18f
+    private var emaRms = 0.30f
+    private var fastSub = 0.20f
+    private var emaPunch = 0.02f
+    private var initialized = false
+    private var lastUpdateMs = 0L
+    private var currentLabel = "Studio Reference Baseline"
+
+    @Synchronized
+    fun reset(): AdaptiveEqFrameResult {
+        currentOffsets.fill(0f)
+        lastCommittedOffsets.fill(0f)
+        targetOffsets.fill(0f)
+        initialized = false
+        lastUpdateMs = 0L
+        emaPunch = 0.02f
+        currentLabel = "Studio Reference Baseline"
+        return AdaptiveEqFrameResult(
+            bandOffsetsDb = FloatArray(10),
+            modeLabel = currentLabel,
+            shouldCommitToDsp = true
+        )
+    }
+
+    @Synchronized
+    fun process(frame: VisualizerFrame, nowMs: Long): AdaptiveEqFrameResult? {
+        if (lastUpdateMs > 0L && (nowMs - lastUpdateMs) < updateIntervalMs) {
+            return null
+        }
+        lastUpdateMs = nowMs
+
+        // On pause or synthetic fallback, smoothly relax back to 0.0 dB Studio Reference Baseline
+        if (!frame.isAudioActive || frame.isUsingFallbackSynthesis || frame.spectrum.size < 32) {
+            targetOffsets.fill(0f)
+            currentLabel = if (frame.isAudioActive) "Studio Reference Baseline" else "Studio Baseline (Standby)"
+            return interpolateAndCommit()
+        }
+
+        val bins = frame.spectrum
+        var rawPeak = 0f
+        val weightedBins = FloatArray(32)
+        for (b in 0 until 32) {
+            val v = bins[b].coerceIn(0f, 1f)
+            if (v > rawPeak) rawPeak = v
+            // Recover linear magnitude and apply perceptual pink-noise weighting (+3 dB/oct)
+            val linear = (10.0.pow((v * 2.1).coerceIn(0.0, 2.2)).toFloat() - 1f).coerceAtLeast(0f)
+            val pinkBalance = 0.65f + (b.toFloat() / 31f) * 1.15f
+            weightedBins[b] = linear * pinkBalance
+        }
+
+        if (rawPeak < 0.05f) {
+            targetOffsets.fill(0f)
+            currentLabel = "Studio Baseline (Quiet)"
+            return interpolateAndCommit()
+        }
+
+        // De-bias against our own currently applied adaptive offsets so the loop never self-locks
+        val subDeBias = dbToLinear((currentOffsets[0] + currentOffsets[1]) * 0.5f)
+        val midDeBias = dbToLinear((currentOffsets[2] + currentOffsets[3]) * 0.5f)
+        val vocDeBias = dbToLinear((currentOffsets[4] + currentOffsets[5] + currentOffsets[6]) / 3f)
+        val presDeBias = dbToLinear(currentOffsets[7])
+        val airDeBias = dbToLinear((currentOffsets[8] + currentOffsets[9]) * 0.5f)
+
+        val pSub = sqrt((avgRange(weightedBins, 0, 5) / subDeBias).coerceAtLeast(0f)) * 0.86f
+        val pMid = sqrt((avgRange(weightedBins, 6, 10) / midDeBias).coerceAtLeast(0f)) * 0.96f
+        val pVoc = sqrt((avgRange(weightedBins, 11, 21) / vocDeBias).coerceAtLeast(0f)) * 1.12f
+        val pPres = sqrt((avgRange(weightedBins, 22, 26) / presDeBias).coerceAtLeast(0f)) * 1.08f
+        val pAir = sqrt((avgRange(weightedBins, 27, 31) / airDeBias).coerceAtLeast(0f)) * 1.04f
+
+        val sum = pSub + pMid + pVoc + pPres + pAir
+        if (sum < 0.05f) return null
+
+        val rSub = pSub / sum
+        val rMid = pMid / sum
+        val rVoc = pVoc / sum
+        val rPres = pPres / sum
+        val rAir = pAir / sum
+        val rms = max(frame.overallRms, rawPeak * 0.5f).coerceIn(0f, 1f)
+
+        if (!initialized) {
+            emaSub = rSub
+            emaMid = rMid
+            emaVoc = rVoc
+            emaPres = rPres
+            emaAir = rAir
+            emaRms = rms
+            fastSub = rSub
+            emaPunch = 0.02f
+            initialized = true
+        } else {
+            fastSub += 0.50f * (rSub - fastSub)
+            val instPunch = abs(fastSub - emaSub)
+            emaPunch += 0.25f * (instPunch - emaPunch)
+
+            val alpha = 0.28f
+            emaSub += alpha * (rSub - emaSub)
+            emaMid += alpha * (rMid - emaMid)
+            emaVoc += alpha * (rVoc - emaVoc)
+            emaPres += alpha * (rPres - emaPres)
+            emaAir += alpha * (rAir - emaAir)
+            emaRms += alpha * (rms - emaRms)
+        }
+
+        // Compute subtle, musical Studio-Baseline dynamic balancing offsets (10 ISO bands: 31..16k Hz)
+        targetOffsets.fill(0f)
+
+        val vocalStrength = if (emaVoc > 0.23f && emaVoc > emaSub * 1.08f) {
+            ((emaVoc - 0.23f) / 0.16f).coerceIn(0f, 1f)
+        } else 0f
+
+        val bassDropStrength = max(
+            ((emaSub - 0.22f) / 0.16f).coerceIn(0f, 1f),
+            ((emaPunch - 0.035f) / 0.075f).coerceIn(0f, 1f)
+        )
+
+        val harshStrength = if (emaPres > 0.24f && emaRms > 0.34f) {
+            ((emaPres - 0.24f) / 0.14f).coerceIn(0f, 1f)
+        } else 0f
+
+        val quietStrength = if (emaRms in 0.04f..0.24f) {
+            ((0.24f - emaRms) / 0.20f).coerceIn(0f, 1f)
+        } else 0f
+
+        // 1. Vocal Clarity during vocal-heavy sections (clean 250Hz mud, lift 1k-4k presence)
+        if (vocalStrength > 0.05f) {
+            targetOffsets[2] -= 0.45f * vocalStrength // 125 Hz
+            targetOffsets[3] -= 0.95f * vocalStrength // 250 Hz
+            targetOffsets[5] += 0.70f * vocalStrength // 1 kHz
+            targetOffsets[6] += 1.55f * vocalStrength // 2 kHz
+            targetOffsets[7] += 1.20f * vocalStrength // 4 kHz
+        }
+
+        // 2. Tight Bass Control during drops (clean sub foundation + tighten boomy 125-250 Hz)
+        if (bassDropStrength > 0.05f) {
+            targetOffsets[0] += 0.85f * bassDropStrength // 31 Hz
+            targetOffsets[1] += 1.35f * bassDropStrength // 62 Hz
+            targetOffsets[2] -= 0.55f * bassDropStrength // 125 Hz
+            targetOffsets[3] -= 1.05f * bassDropStrength // 250 Hz
+            targetOffsets[6] += 0.45f * bassDropStrength // 2 kHz vocal cut-through
+        }
+
+        // 3. Gentle Sibilance / Harshness Taming on bright, loud mixes
+        if (harshStrength > 0.05f) {
+            targetOffsets[7] -= 0.95f * harshStrength // 4 kHz
+            targetOffsets[8] -= 0.85f * harshStrength // 8 kHz
+            targetOffsets[9] += 0.25f * harshStrength // 16 kHz silky air
+        }
+
+        // 4. Low-Volume Fletcher-Munson Detail Contour on soft acoustic/quiet passages
+        if (quietStrength > 0.05f) {
+            targetOffsets[1] += 0.85f * quietStrength // 62 Hz warmth
+            targetOffsets[8] += 0.55f * quietStrength // 8 kHz sparkle
+            targetOffsets[9] += 0.75f * quietStrength // 16 kHz air
+        }
+
+        for (i in 0 until 10) {
+            targetOffsets[i] = targetOffsets[i].coerceIn(-2.2f, 2.6f)
+        }
+
+        currentLabel = when {
+            vocalStrength >= bassDropStrength && vocalStrength > 0.28f -> "Studio • Vocal Clarity"
+            bassDropStrength > 0.28f -> "Studio • Tight Bass Drop"
+            harshStrength > 0.30f -> "Studio • Smooth Highs"
+            quietStrength > 0.35f -> "Studio • Quiet Detail"
+            else -> "Studio • Reference Balance"
+        }
+
+        return interpolateAndCommit()
+    }
+
+    private fun interpolateAndCommit(): AdaptiveEqFrameResult {
+        var maxCommitDelta = 0f
+        for (i in 0 until 10) {
+            val cur = currentOffsets[i]
+            val tgt = targetOffsets[i]
+            // Asymmetric attack/release damping + max slew clamp (0.32 dB per 200ms) for click-free transitions
+            val alpha = if (abs(tgt) > abs(cur)) 0.24f else 0.11f
+            val step = ((tgt - cur) * alpha).coerceIn(-0.32f, 0.32f)
+            val next = (cur + step).coerceIn(-2.2f, 2.6f)
+            currentOffsets[i] = if (abs(next) < 0.03f && abs(tgt) < 0.03f) 0f else next
+            maxCommitDelta = max(maxCommitDelta, abs(currentOffsets[i] - lastCommittedOffsets[i]))
+        }
+
+        val shouldCommit = maxCommitDelta >= 0.08f
+        if (shouldCommit) {
+            currentOffsets.copyInto(lastCommittedOffsets)
+        }
+        return AdaptiveEqFrameResult(
+            bandOffsetsDb = currentOffsets.copyOf(),
+            modeLabel = currentLabel,
+            shouldCommitToDsp = shouldCommit
+        )
+    }
+
+    private fun dbToLinear(db: Float): Float {
+        return 10.0.pow((db.coerceIn(-6f, 6f) / 20.0)).toFloat().coerceAtLeast(0.5f)
+    }
+
+    private fun avgRange(arr: FloatArray, start: Int, endInclusive: Int): Float {
+        var sum = 0f
+        var count = 0
+        for (i in start..endInclusive.coerceAtMost(arr.lastIndex)) {
+            sum += arr[i].coerceAtLeast(0f)
+            count++
+        }
+        return if (count > 0) sum / count else 0f
+    }
+}

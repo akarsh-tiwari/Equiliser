@@ -165,12 +165,13 @@ fun EquiliserScreen(
                     )
                 }
 
-                // 3. 18 Pro Audiophile Preset Selector + Smart Auto Mode + 2.5s Studio Preview + Output Auto-Switch
+                // 3. 18 Pro Audiophile Preset Selector + Studio Auto-Adaptive Mode + 2.5s Studio Preview + Output Auto-Switch
                 PresetAndOutputCard(
                     allPresets = state.allPresets,
                     activePreset = state.activePreset,
                     isModified = state.config.isModifiedFromPreset,
                     autoGenrePresetMode = state.config.autoGenrePresetMode,
+                    adaptiveModeLabel = state.adaptiveModeLabel,
                     autoDeviceSwitch = state.config.autoDeviceSwitch,
                     autoPreviewOnTap = state.config.autoPreviewOnPresetTap,
                     isPreviewPlaying = state.isPreviewPlaying,
@@ -748,6 +749,7 @@ private fun PresetAndOutputCard(
     activePreset: EqPreset?,
     isModified: Boolean,
     autoGenrePresetMode: Boolean,
+    adaptiveModeLabel: String,
     autoDeviceSwitch: Boolean,
     autoPreviewOnTap: Boolean,
     isPreviewPlaying: Boolean,
@@ -780,7 +782,7 @@ private fun PresetAndOutputCard(
                 ) {
                     Text(
                         text = if (autoGenrePresetMode) {
-                            "SMART AUTO MODE ACTIVE • SONG ADAPTIVE"
+                            "AUTO-ADAPTIVE • STUDIO BASELINE + DYNAMIC BALANCE"
                         } else {
                             "PRO AUDIOPHILE PRESETS (${allPresets.size})"
                         },
@@ -789,7 +791,7 @@ private fun PresetAndOutputCard(
                     )
                     val baseTitle = activePreset?.name ?: "Custom Profile"
                     val title = when {
-                        autoGenrePresetMode -> "Auto • $baseTitle"
+                        autoGenrePresetMode -> adaptiveModeLabel
                         isModified -> "$baseTitle • Edited"
                         else -> baseTitle
                     }
@@ -799,7 +801,12 @@ private fun PresetAndOutputCard(
                         color = tokens.accentPrimary,
                         fontWeight = FontWeight.Bold
                     )
-                    activePreset?.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                    val subtitleText = if (autoGenrePresetMode) {
+                        "Preserves maker's mix • smooth live vocal/bass balancing + -0.1 dBFS limiter"
+                    } else {
+                        activePreset?.subtitle
+                    }
+                    subtitleText?.takeIf { it.isNotBlank() }?.let { sub ->
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.labelSmall,
@@ -859,7 +866,7 @@ private fun PresetAndOutputCard(
                     onClick = { onToggleAutoGenreMode(!autoGenrePresetMode) },
                     label = {
                         Text(
-                            text = "✨ Auto (By Song)",
+                            text = "✨ Auto-Adaptive",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold
                         )

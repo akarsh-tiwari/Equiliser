@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import com.equiliser.dsp.audio.AudioDeviceMonitor
 import com.equiliser.dsp.audio.AudioVisualizerEngine
+import com.equiliser.dsp.audio.AutoAdaptiveEqController
 import com.equiliser.dsp.audio.DspEngineManager
 import com.equiliser.dsp.audio.SmartAutoPresetClassifier
 import com.equiliser.dsp.audio.UiSoundAndPreviewController
@@ -35,6 +36,7 @@ class EquiliserApp : Application() {
         private set
 
     val autoPresetClassifier = SmartAutoPresetClassifier()
+    val autoAdaptiveController = AutoAdaptiveEqController()
 
     lateinit var integrityReport: IntegrityReport
         private set
@@ -53,7 +55,17 @@ class EquiliserApp : Application() {
         deviceMonitor = AudioDeviceMonitor(this) { newProfile ->
             if (isSessionActive) {
                 appScope.launch {
-                    repository.onOutputDeviceChanged(newProfile)
+                    if (repository.configFlow.value.autoGenrePresetMode) {
+                        // Start cleanly from Studio Reference Baseline whenever a new audio device connects
+                        val baseline = autoAdaptiveController.reset()
+                        dspEngine.applyAdaptiveBandOffsets(
+                            offsetsDb = baseline.bandOffsetsDb,
+                            modeLabel = baseline.modeLabel,
+                            commitToDsp = true
+                        )
+                    } else {
+                        repository.onOutputDeviceChanged(newProfile)
+                    }
                 }
             }
         }
@@ -67,6 +79,8 @@ class EquiliserApp : Application() {
             repository.configFlow.collect { cfg ->
                 if (!cfg.autoGenrePresetMode) {
                     autoPresetClassifier.reset()
+                    autoAdaptiveController.reset()
+                    dspEngine.clearAdaptiveBandOffsets()
                 }
                 if (cfg.permanentBackgroundMode && !isSessionActive) {
                     ensureSessionActive()
@@ -74,6 +88,21 @@ class EquiliserApp : Application() {
                 if (isSessionActive) {
                     dspEngine.applyConfig(cfg)
                     visualizerEngine.onConfigChanged(cfg)
+                }
+            }
+        }
+
+        appScope.launch {
+            dspEngine.isAudioPlayingFlow.collect { playing ->
+                val cfg = repository.configFlow.value
+                if (isSessionActive && cfg.dspEnabled && cfg.autoGenrePresetMode) {
+                    // On playback start/stop transitions, smoothly anchor back to clean Studio Reference Baseline
+                    val baseline = autoAdaptiveController.reset()
+                    dspEngine.applyAdaptiveBandOffsets(
+                        offsetsDb = baseline.bandOffsetsDb,
+                        modeLabel = if (playing) baseline.modeLabel else "Studio Baseline (Standby)",
+                        commitToDsp = true
+                    )
                 }
             }
         }
@@ -88,16 +117,16 @@ class EquiliserApp : Application() {
             visualizerEngine.frameFlow.collect { frame ->
                 val cfg = repository.configFlow.value
                 if (isSessionActive && cfg.dspEnabled && cfg.autoGenrePresetMode && !dspEngine.isCallActiveFlow.value) {
-                    val recommended = autoPresetClassifier.evaluate(
+                    val result = autoAdaptiveController.process(
                         frame = frame,
-                        currentPresetId = cfg.activePresetId,
-                        activeBands = cfg.bands,
-                        bassBoostPercent = cfg.bassBoostPercent,
-                        dspEnabled = cfg.dspEnabled,
                         nowMs = SystemClock.elapsedRealtime()
                     )
-                    if (recommended != null) {
-                        repository.applyAutoDetectedPreset(recommended)
+                    if (result != null) {
+                        dspEngine.applyAdaptiveBandOffsets(
+                            offsetsDb = result.bandOffsetsDb,
+                            modeLabel = result.modeLabel,
+                            commitToDsp = result.shouldCommitToDsp
+                        )
                     }
                 }
             }

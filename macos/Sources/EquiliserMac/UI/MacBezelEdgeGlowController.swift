@@ -33,11 +33,20 @@ public final class MacBezelEdgeGlowController {
 
     private var overlayPanel: NSPanel?
     private var overlayState: BezelOverlayState?
+    private var isDisplayAwake: Bool = true
 
     public init() {}
 
+    public func setDisplayAwake(_ awake: Bool) {
+        isDisplayAwake = awake
+        if !awake {
+            detach()
+        }
+    }
+
     public func sync(config: PersistedDspConfig, frame: VisualizerFrame) {
-        let shouldShow = config.edgeLightingEnabled &&
+        let shouldShow = isDisplayAwake &&
+            config.edgeLightingEnabled &&
             config.edgeOverlayOverOtherApps &&
             frame.isAudioActive
 
@@ -69,12 +78,16 @@ public final class MacBezelEdgeGlowController {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.isMovable = false
+        panel.hidesOnDeactivate = false
         panel.ignoresMouseEvents = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let state = BezelOverlayState(config: config, frame: frame)
         let host = NSHostingView(rootView: BezelOverlayContentView(state: state))
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
         host.frame = CGRect(origin: .zero, size: screen.frame.size)
         host.autoresizingMask = [.width, .height]
         panel.contentView = host

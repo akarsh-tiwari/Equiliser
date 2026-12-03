@@ -163,22 +163,24 @@ public final class EquiliserStore: ObservableObject {
     @Published public private(set) var isAppNapActive: Bool = true
     @Published public private(set) var loadedTrackTitle: String?
     @Published public private(set) var availableDevices: [AudioDeviceDescriptor] = []
+    @Published public private(set) var adaptiveModeLabel: String = "Studio Reference Baseline"
+    @Published public private(set) var adaptiveBandOffsetsDb: [Double] = Array(repeating: 0.0, count: 10)
 
     private var audioEngine: CoreAudioSystemEngine!
     private var displayTimer: Timer?
+    private var currentTimerMode: Int = 0 // 0=off, 1=15Hz visual, 2=4Hz auto-only, 3=1Hz silent sleep probe
+    private var isDisplayAwake: Bool = true
     private let configFileURL: URL
     private var autoEmaSub: Float = 0.20
     private var autoEmaMidBass: Float = 0.20
-    private var autoEmaVocal: Float = 0.24
-    private var autoEmaPresence: Float = 0.19
-    private var autoEmaAir: Float = 0.17
-    private var autoEmaRms: Float = 0.25
-    private var autoEmaCrest: Float = 0.35
+    private var autoEmaVocal: Float = 0.22
+    private var autoEmaPresence: Float = 0.20
+    private var autoEmaAir: Float = 0.18
+    private var autoEmaRms: Float = 0.30
+    private var autoEmaCrest: Float = 0.30
     private var autoEmaCentroid: Float = 0.45
     private var autoInitialized: Bool = false
-    private var autoCandidateId: String? = nil
-    private var autoCandidateStreak: Int = 0
-    private var autoLastSwitchTime: TimeInterval = 0
+    private var adaptiveCommittedOffsets: [Double] = Array(repeating: 0.0, count: 10)
     private var autoTickCounter: Int = 0
     private var silentLoopbackFrameCount: Int = 0
 
@@ -195,19 +197,31 @@ public final class EquiliserStore: ObservableObject {
             ?? config.customPresets.first { $0.id == config.activePresetId }
     }
 
+    /// Bands shown in the Frequency Response graph & sliders: reflects live Studio Baseline + smooth
+    /// Auto-Adaptive offsets when Auto-Adaptive is ON, or the active preset/manual curve otherwise.
+    public var displayBands: [EqBandConfig] {
+        guard config.autoGenrePresetMode else { return config.bands }
+        return PersistedDspConfig.defaultFlatBands().enumerated().map { idx, band in
+            var b = band
+            b.gainDb = idx < adaptiveBandOffsetsDb.count ? adaptiveBandOffsetsDb[idx] : 0.0
+            b.enabled = true
+            return b.clamped()
+        }
+    }
+
     public var effectivePreampDb: Double {
         BiquadTransferMath.effectivePreampDb(
-            manualPreampDb: config.preampDb,
-            autoPreamp: config.autoPreamp,
-            bands: config.bands,
-            bassBoostPercent: config.bassBoostPercent
+            manualPreampDb: config.autoGenrePresetMode ? 0.0 : config.preampDb,
+            autoPreamp: config.autoGenrePresetMode ? true : config.autoPreamp,
+            bands: displayBands,
+            bassBoostPercent: config.autoGenrePresetMode ? 0.0 : config.bassBoostPercent
         )
     }
 
     public var maxBoostDb: Double {
         BiquadTransferMath.maxPositivePeakDb(
-            bands: config.bands,
-            bassBoostPercent: config.bassBoostPercent
+            bands: displayBands,
+            bassBoostPercent: config.autoGenrePresetMode ? 0.0 : config.bassBoostPercent
         )
     }
 
@@ -301,77 +315,153 @@ public final class EquiliserStore: ObservableObject {
         }
     }
 
-    /// Ultra-low-power Apple Silicon App Nap scheduler:
-    /// Runs a power-coalesced 15fps UI timer ONLY while audio is actively playing, runs Pre-EQ Auto Mode
-    /// analysis at ~4 Hz (every 4th tick), skips visualizer FFT completely when hidden, and releases
-    /// activity tokens immediately on silence.
+    public func setDisplayAwake(_ awake: Bool) {
+        guard isDisplayAwake != awake else { return }
+        isDisplayAwake = awake
+        if !awake {
+            visualizerModel.frame = VisualizerFrame()
+        }
+        reconcileDisplayTimer()
+    }
+
+    /// Apple Silicon ultra-low-power scheduler:
+    /// - Mode 1 (15 Hz, tolerance 30ms): active visuals / edge glow on awake display while audio is playing.
+    /// - Mode 2 (4 Hz, tolerance 80ms): Auto-Adaptive EQ only (window hidden / display asleep with music playing).
+    /// - Mode 3 (1 Hz, tolerance 500ms): silent audio standby probe using lock-free activity check (ZERO FFTs).
+    /// - Mode 0 (off): display asleep/locked without Auto-Adaptive, or audio source stopped.
     private func reconcileDisplayTimer() {
         let audioSourceRunning = isPlayingReferenceFile || isSystemLoopbackActive
-        let needTimer = (config.visualizerEnabled || config.edgeLightingEnabled || config.autoGenrePresetMode) && audioSourceRunning
-        if needTimer {
-            isAppNapActive = false
-            audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
-            guard displayTimer == nil else { return }
-            let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    let hasVisibleWindow = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
-                    let needsUiFrame = (hasVisibleWindow && (self.config.visualizerEnabled || self.config.edgeLightingEnabled)) ||
-                        (self.config.edgeLightingEnabled && self.config.edgeOverlayOverOtherApps)
-                    let needsAutoPreset = self.config.dspEnabled && self.config.autoGenrePresetMode
-                    guard needsUiFrame || needsAutoPreset else { return }
+        let hasVisibleWindow = isDisplayAwake && NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+        let needsVisualUi = isDisplayAwake && (
+            (hasVisibleWindow && (config.visualizerEnabled || config.edgeLightingEnabled)) ||
+            (config.edgeLightingEnabled && config.edgeOverlayOverOtherApps)
+        )
+        let needsAutoAdaptive = config.dspEnabled && config.autoGenrePresetMode
+        let needAnyTimer = audioSourceRunning && (needsVisualUi || needsAutoAdaptive)
 
-                    self.autoTickCounter &+= 1
-                    var isActiveAudio = false
-
-                    if needsUiFrame {
-                        let snap = self.audioEngine.kernel.snapshotVisualizerFrame()
-                        isActiveAudio = snap.isAudioActive
-                        if isActiveAudio {
-                            self.visualizerModel.frame = snap
-                        } else if self.silentLoopbackFrameCount == 0 {
-                            self.visualizerModel.frame = VisualizerFrame()
-                        }
-                    }
-
-                    if needsAutoPreset && (self.autoTickCounter % 4 == 0) {
-                        let preFeatures = self.audioEngine.kernel.snapshotPreEqFeatures()
-                        if preFeatures.isActive {
-                            isActiveAudio = true
-                            self.evaluateAutoPreset(from: preFeatures)
-                        }
-                    } else if !needsUiFrame {
-                        // When only Auto Mode is running without UI, keep active state between 4Hz checks
-                        isActiveAudio = self.silentLoopbackFrameCount < 30
-                    }
-
-                    if !isActiveAudio {
-                        self.silentLoopbackFrameCount += 1
-                        if self.silentLoopbackFrameCount > 30 {
-                            if !self.isAppNapActive {
-                                self.isAppNapActive = true
-                                self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: false)
-                            }
-                        }
-                    } else {
-                        self.silentLoopbackFrameCount = 0
-                        if self.isAppNapActive {
-                            self.isAppNapActive = false
-                            self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
-                        }
-                    }
-                }
-            }
-            timer.tolerance = 0.03
-            displayTimer = timer
-        } else {
-            displayTimer?.invalidate()
-            displayTimer = nil
+        guard needAnyTimer else {
+            stopDisplayTimer()
             silentLoopbackFrameCount = 0
             autoTickCounter = 0
             visualizerModel.frame = VisualizerFrame()
             isAppNapActive = !audioSourceRunning
             audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: audioSourceRunning)
+            return
+        }
+
+        let audioNow = audioEngine.kernel.isAudioCurrentlyActive()
+        let desiredMode: Int
+        if !audioNow && silentLoopbackFrameCount > 20 {
+            desiredMode = 3 // 1 Hz ultra-sleepy standby probe (zero FFTs)
+        } else if needsVisualUi {
+            desiredMode = 1 // 15 Hz visual + 4 Hz auto-adaptive
+        } else {
+            desiredMode = 2 // 4 Hz auto-adaptive only
+        }
+
+        if desiredMode == currentTimerMode && displayTimer != nil {
+            return
+        }
+
+        displayTimer?.invalidate()
+        displayTimer = nil
+        currentTimerMode = desiredMode
+
+        let interval: TimeInterval
+        let tolerance: TimeInterval
+        switch desiredMode {
+        case 1:
+            interval = 1.0 / 15.0
+            tolerance = 0.03
+        case 2:
+            interval = 0.25
+            tolerance = 0.08
+        default:
+            interval = 1.0
+            tolerance = 0.50
+        }
+
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleSchedulerTick()
+            }
+        }
+        timer.tolerance = tolerance
+        displayTimer = timer
+    }
+
+    private func stopDisplayTimer() {
+        displayTimer?.invalidate()
+        displayTimer = nil
+        currentTimerMode = 0
+    }
+
+    private func handleSchedulerTick() {
+        let hasVisibleWindow = isDisplayAwake && NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+        let needsUiFrame = isDisplayAwake && (
+            (hasVisibleWindow && (config.visualizerEnabled || config.edgeLightingEnabled)) ||
+            (config.edgeLightingEnabled && config.edgeOverlayOverOtherApps)
+        )
+        let needsAutoAdaptive = config.dspEnabled && config.autoGenrePresetMode
+
+        // Fast lock-free check during 1 Hz silent sleep probe (zero FFTs!)
+        if currentTimerMode == 3 {
+            if audioEngine.kernel.isAudioCurrentlyActive() {
+                silentLoopbackFrameCount = 0
+                isAppNapActive = false
+                if needsAutoAdaptive {
+                    resetAdaptiveToStudioBaseline(applyToEngine: true)
+                }
+                reconcileDisplayTimer()
+            }
+            return
+        }
+
+        autoTickCounter &+= 1
+        var isActiveAudio = audioEngine.kernel.isAudioCurrentlyActive()
+
+        if needsUiFrame && isActiveAudio {
+            let snap = audioEngine.kernel.snapshotVisualizerFrame()
+            isActiveAudio = snap.isAudioActive
+            if isActiveAudio {
+                visualizerModel.frame = snap
+            }
+        } else if needsUiFrame && silentLoopbackFrameCount == 0 {
+            visualizerModel.frame = VisualizerFrame()
+        }
+
+        let shouldRunAutoStep = needsAutoAdaptive && (currentTimerMode == 2 || autoTickCounter % 4 == 0)
+        if shouldRunAutoStep {
+            if isActiveAudio {
+                let preFeatures = audioEngine.kernel.snapshotPreEqFeatures()
+                evaluateAutoAdaptiveEq(from: preFeatures)
+            } else {
+                relaxAdaptiveTowardStudioBaseline()
+            }
+        }
+
+        if !isActiveAudio {
+            silentLoopbackFrameCount += 1
+            if silentLoopbackFrameCount > 20 {
+                if !isAppNapActive {
+                    isAppNapActive = true
+                    visualizerModel.frame = VisualizerFrame()
+                    audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: false)
+                }
+                // Drop down to 1 Hz zero-FFT standby probe until audio resumes
+                reconcileDisplayTimer()
+            }
+        } else {
+            silentLoopbackFrameCount = 0
+            if isAppNapActive {
+                isAppNapActive = false
+                audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
+            }
+            // Dynamically switch between 15 Hz visual and 4 Hz auto-only if window visibility changed
+            let expectedMode = needsUiFrame ? 1 : 2
+            if currentTimerMode != expectedMode {
+                reconcileDisplayTimer()
+            }
         }
     }
 
@@ -379,10 +469,14 @@ public final class EquiliserStore: ObservableObject {
         let previousProfile = connectedOutput.profile
         connectedOutput = output
         availableDevices = audioEngine.listAudioDevices()
-        guard !output.isVirtualLoopback,
-              config.autoDeviceSwitch,
-              !config.autoGenrePresetMode,
-              previousProfile != output.profile else { return }
+        guard !output.isVirtualLoopback else { return }
+
+        if config.autoGenrePresetMode {
+            // Initialize cleanly to Studio Reference Baseline whenever a new audio device connects
+            resetAdaptiveToStudioBaseline(applyToEngine: true)
+            return
+        }
+        guard config.autoDeviceSwitch, previousProfile != output.profile else { return }
         let targetId = config.devicePresetMap[output.profile.rawValue] ?? output.profile.defaultPresetId
         selectPreset(targetId)
         bannerMessage = "Switched to '\(activePreset?.name ?? targetId)' for \(output.deviceName)"
@@ -465,6 +559,7 @@ public final class EquiliserStore: ObservableObject {
         let canonical = MacBuiltInPresets.resolveCanonicalId(id)
         guard let preset = MacBuiltInPresets.findById(canonical)
                 ?? config.customPresets.first(where: { $0.id == canonical }) else { return }
+        audioEngine.clearAdaptiveBandOffsets()
         persistAndSync { cfg in
             cfg.activePresetId = preset.id
             cfg.autoGenrePresetMode = false
@@ -481,21 +576,45 @@ public final class EquiliserStore: ObservableObject {
     }
 
     public func setAutoGenrePresetMode(_ enabled: Bool) {
-        autoInitialized = false
-        autoCandidateId = nil
-        autoCandidateStreak = 0
+        resetAdaptiveToStudioBaseline(applyToEngine: false)
         persistAndSync { $0.autoGenrePresetMode = enabled }
+        if enabled {
+            audioEngine.applyAdaptiveBandOffsets(adaptiveBandOffsetsDb, baseConfig: config)
+        } else {
+            audioEngine.clearAdaptiveBandOffsets()
+            audioEngine.syncParameters(config)
+        }
         bannerMessage = enabled
-            ? "Smart Auto Mode ON — automatically selects the best preset for the playing song/audio"
-            : "Smart Auto Mode OFF — manual preset selection active"
+            ? "Auto-Adaptive EQ ON — Studio Reference Baseline + smooth real-time balancing"
+            : "Auto-Adaptive EQ OFF — manual/preset profile active"
     }
 
-    /// Smart Pre-EQ Multi-Feature Adaptive Preset Classifier:
-    /// Uses pink-noise-compensated 5-band PRE-EQ audio features + spectral brightness (`centroid`) +
-    /// transient punch (`crest`) + loudness (`rms`). Because features are measured BEFORE EQ is applied,
-    /// switching to a bass-heavy preset never creates a feedback loop or gets stuck on Pure Sub Bass.
-    private func evaluateAutoPreset(from features: PreEqAudioFeatures) {
-        guard features.isActive else { return }
+    private func resetAdaptiveToStudioBaseline(applyToEngine: Bool) {
+        autoInitialized = false
+        let zeros = Array(repeating: 0.0, count: 10)
+        adaptiveBandOffsetsDb = zeros
+        adaptiveCommittedOffsets = zeros
+        adaptiveModeLabel = "Studio Reference Baseline"
+        if applyToEngine && config.autoGenrePresetMode {
+            audioEngine.applyAdaptiveBandOffsets(zeros, baseConfig: config)
+        }
+    }
+
+    private func relaxAdaptiveTowardStudioBaseline() {
+        let zeros = Array(repeating: 0.0, count: 10)
+        applyInterpolatedAdaptiveTargets(zeros, label: "Studio Baseline (Standby)")
+    }
+
+    /// Smart Auto-Adaptive EQ (Studio Baseline + Real-Time Dynamic Balancing):
+    /// Measures PRE-EQ pink-noise-compensated 5-band energy, brightness (`centroid`), beat punch (`crest`),
+    /// and loudness (`rms`), then smoothly interpolates subtle band gains (`[-2.2, +2.6 dB]`) around a
+    /// clean 0.0 dB Studio Reference Baseline with asymmetric attack/release smoothing and a transparent
+    /// lookahead limiter — zero preset jumping and zero disk writes.
+    private func evaluateAutoAdaptiveEq(from features: PreEqAudioFeatures) {
+        guard features.isActive else {
+            relaxAdaptiveTowardStudioBaseline()
+            return
+        }
 
         if !autoInitialized {
             autoEmaSub = features.sub
@@ -508,8 +627,7 @@ public final class EquiliserStore: ObservableObject {
             autoEmaCentroid = features.centroid
             autoInitialized = true
         } else {
-            // Calibrated for ~4 Hz evaluation so Auto Mode dynamically follows drops, vocals, choruses & quiet bridges
-            let a: Float = 0.50
+            let a: Float = 0.32
             autoEmaSub += a * (features.sub - autoEmaSub)
             autoEmaMidBass += a * (features.midBass - autoEmaMidBass)
             autoEmaVocal += a * (features.vocal - autoEmaVocal)
@@ -520,97 +638,109 @@ public final class EquiliserStore: ObservableObject {
             autoEmaCentroid += a * (features.centroid - autoEmaCentroid)
         }
 
-        // Prototypes: (id, sub, midBass, vocal, presence, air, rms, crest, centroid)
-        // Calibrated for pink-noise-compensated perceptual shares where balanced music sits near (0.20, 0.20, 0.22, 0.20, 0.18).
-        let prototypes: [(String, Float, Float, Float, Float, Float, Float, Float, Float)] = [
-            ("podcast_clear_speech",      0.08, 0.15, 0.40, 0.25, 0.12, 0.30, 0.42, 0.44),
-            ("sub_bass_cannon_808",       0.35, 0.23, 0.16, 0.14, 0.12, 0.58, 0.55, 0.32),
-            ("punchy_club_edm",           0.27, 0.24, 0.15, 0.15, 0.19, 0.65, 0.60, 0.48),
-            ("rock_metal_clarity",        0.16, 0.23, 0.20, 0.24, 0.17, 0.62, 0.32, 0.52),
-            ("acoustic_ghazal_unplugged", 0.11, 0.17, 0.28, 0.21, 0.23, 0.32, 0.48, 0.56),
-            ("lofi_chill_fletcher",       0.24, 0.27, 0.24, 0.15, 0.10, 0.24, 0.28, 0.33),
-            ("sony_xm5_warm",             0.24, 0.26, 0.23, 0.15, 0.12, 0.46, 0.38, 0.37),
-            ("bollywood_hindi_vocals",    0.19, 0.21, 0.29, 0.18, 0.13, 0.48, 0.44, 0.45),
-            ("dolby_cinema_pro",          0.26, 0.19, 0.23, 0.17, 0.15, 0.45, 0.62, 0.43),
-            ("competitive_gaming_fps",    0.10, 0.14, 0.21, 0.30, 0.25, 0.42, 0.52, 0.62),
-            ("sennheiser_hd600_800s",     0.14, 0.17, 0.23, 0.22, 0.24, 0.38, 0.45, 0.58),
-            ("harman_over_ear_2018",      0.20, 0.20, 0.22, 0.20, 0.18, 0.44, 0.40, 0.48)
-        ]
+        var targets = Array(repeating: 0.0, count: 10)
 
-        var detected = "harman_over_ear_2018"
-        var bestDist = Float.greatestFiniteMagnitude
-        var currentPresetDist = Float.greatestFiniteMagnitude
+        let vocalStrength: Double = (autoEmaVocal > 0.23 && autoEmaVocal > autoEmaSub * 1.08)
+            ? Double(min(max((autoEmaVocal - 0.23) / 0.16, 0.0), 1.0))
+            : 0.0
+        let bassDropStrength: Double = Double(max(
+            min(max((autoEmaSub - 0.22) / 0.16, 0.0), 1.0),
+            min(max((autoEmaCrest - 0.48) / 0.35, 0.0), 1.0) * (autoEmaSub > 0.20 ? 1.0 : 0.0)
+        ))
+        let harshStrength: Double = (autoEmaPresence > 0.24 && autoEmaRms > 0.34)
+            ? Double(min(max((autoEmaPresence - 0.24) / 0.14, 0.0), 1.0))
+            : 0.0
+        let quietStrength: Double = (autoEmaRms > 0.04 && autoEmaRms < 0.24)
+            ? Double(min(max((0.24 - autoEmaRms) / 0.20, 0.0), 1.0))
+            : 0.0
 
-        for (pid, pS, pM, pV, pP, pA, pL, pCr, pCe) in prototypes {
-            let dS = (autoEmaSub - pS) * 2.5
-            let dM = (autoEmaMidBass - pM) * 2.0
-            let dV = (autoEmaVocal - pV) * 2.4
-            let dP = (autoEmaPresence - pP) * 2.2
-            let dA = (autoEmaAir - pA) * 2.2
-            let dL = (autoEmaRms - pL) * 0.85
-            let dCr = (autoEmaCrest - pCr) * 0.90
-            let dCe = (autoEmaCentroid - pCe) * 1.45
-
-            // Guard against sub_bass_cannon_808 winning unless sub-bass genuinely dominates mid-bass & vocals
-            var penalty: Float = 0.0
-            if pid == "sub_bass_cannon_808" && (autoEmaSub < 0.27 || autoEmaSub < autoEmaMidBass * 1.12) {
-                penalty += 0.08
-            } else if pid == "harman_over_ear_2018" {
-                penalty += 0.004
-            }
-
-            let dist = dS * dS + dM * dM + dV * dV + dP * dP + dA * dA + dL * dL + dCr * dCr + dCe * dCe + penalty
-            if pid == config.activePresetId {
-                currentPresetDist = dist
-            }
-            if dist < bestDist {
-                bestDist = dist
-                detected = pid
-            }
+        // 1. Vocal clarity during vocal-focused parts (trim muddy 250Hz, lift 1k-4k presence)
+        if vocalStrength > 0.05 {
+            targets[2] -= 0.45 * vocalStrength // 125 Hz
+            targets[3] -= 0.95 * vocalStrength // 250 Hz
+            targets[5] += 0.70 * vocalStrength // 1 kHz
+            targets[6] += 1.55 * vocalStrength // 2 kHz
+            targets[7] += 1.20 * vocalStrength // 4 kHz
         }
 
-        if detected == config.activePresetId {
-            autoCandidateId = nil
-            autoCandidateStreak = 0
-            return
+        // 2. Tight low-end punch during bass-heavy drops (clean sub foundation, tighten 125-250 Hz mud)
+        if bassDropStrength > 0.05 {
+            targets[0] += 0.85 * bassDropStrength // 31 Hz
+            targets[1] += 1.35 * bassDropStrength // 62 Hz
+            targets[2] -= 0.55 * bassDropStrength // 125 Hz
+            targets[3] -= 1.05 * bassDropStrength // 250 Hz
+            targets[6] += 0.45 * bassDropStrength // 2 kHz vocal cut-through
         }
-        if detected == autoCandidateId {
-            autoCandidateStreak += 1
+
+        // 3. Gentle high-frequency smoothing on bright/sibilant passages
+        if harshStrength > 0.05 {
+            targets[7] -= 0.95 * harshStrength // 4 kHz
+            targets[8] -= 0.85 * harshStrength // 8 kHz
+            targets[9] += 0.25 * harshStrength // 16 kHz air
+        }
+
+        // 4. Low-volume Fletcher-Munson detail preservation on quiet acoustic sections
+        if quietStrength > 0.05 {
+            targets[1] += 0.85 * quietStrength // 62 Hz
+            targets[8] += 0.55 * quietStrength // 8 kHz
+            targets[9] += 0.75 * quietStrength // 16 kHz
+        }
+
+        for i in 0..<10 {
+            targets[i] = min(max(targets[i], -2.2), 2.6)
+        }
+
+        let label: String
+        if vocalStrength >= bassDropStrength && vocalStrength > 0.28 {
+            label = "Studio • Vocal Clarity"
+        } else if bassDropStrength > 0.28 {
+            label = "Studio • Tight Bass Drop"
+        } else if harshStrength > 0.30 {
+            label = "Studio • Smooth Highs"
+        } else if quietStrength > 0.35 {
+            label = "Studio • Quiet Detail"
         } else {
-            autoCandidateId = detected
-            autoCandidateStreak = 1
+            label = "Studio • Reference Balance"
         }
 
-        // Dynamic ~1.0s reaction at ~4 Hz: confirm in 0.5s (2 ticks) on sharp transitions or 0.75s (3 ticks) normally!
-        let strongTransition = bestDist < currentPresetDist * 0.75
-        let requiredStreak = strongTransition ? 2 : 3
-        guard autoCandidateStreak >= requiredStreak else { return }
+        applyInterpolatedAdaptiveTargets(targets, label: label)
+    }
 
-        let now = Date().timeIntervalSince1970
-        let minCooldown: TimeInterval = strongTransition ? 0.95 : 1.35
-        guard now - autoLastSwitchTime >= minCooldown else { return }
+    private func applyInterpolatedAdaptiveTargets(_ targets: [Double], label: String) {
+        var nextOffsets = adaptiveBandOffsetsDb
+        var maxDeltaFromCommitted = 0.0
 
-        guard let preset = MacBuiltInPresets.findById(detected) else { return }
-        autoLastSwitchTime = now
-        autoCandidateId = nil
-        autoCandidateStreak = 0
-        persistAndSync { cfg in
-            cfg.activePresetId = preset.id
-            cfg.isModifiedFromPreset = false
-            cfg.bands = preset.bands.map { $0.clamped() }
-            cfg.preampDb = preset.preampDb
-            cfg.autoPreamp = preset.autoPreamp
-            cfg.bassBoostPercent = preset.bassBoostPercent
-            cfg.virtualizerPercent = preset.virtualizerPercent
-            cfg.limiterEnabled = preset.limiterEnabled
-            cfg.stageMode = preset.stageMode
+        for i in 0..<10 {
+            let cur = nextOffsets[i]
+            let tgt = targets[i]
+            // Asymmetric attack/release smoothing + 0.32 dB max slew clamp prevents pumping or clicks
+            let alpha = abs(tgt) > abs(cur) ? 0.24 : 0.11
+            let rawStep = (tgt - cur) * alpha
+            let clampedStep = min(max(rawStep, -0.32), 0.32)
+            let updated = min(max(cur + clampedStep, -2.2), 2.6)
+            nextOffsets[i] = (abs(updated) < 0.03 && abs(tgt) < 0.03) ? 0.0 : updated
+            maxDeltaFromCommitted = max(maxDeltaFromCommitted, abs(nextOffsets[i] - adaptiveCommittedOffsets[i]))
+        }
+
+        if adaptiveModeLabel != label {
+            adaptiveModeLabel = label
+        }
+
+        if maxDeltaFromCommitted >= 0.08 {
+            adaptiveBandOffsetsDb = nextOffsets
+            adaptiveCommittedOffsets = nextOffsets
+            audioEngine.applyAdaptiveBandOffsets(nextOffsets, baseConfig: config)
         }
     }
 
     public func updateBandGain(index: Int, gainDb: Double) {
         selectedBandIndex = min(max(index, 0), 9)
+        if config.autoGenrePresetMode {
+            audioEngine.clearAdaptiveBandOffsets()
+        }
         persistAndSync { cfg in
             guard index < cfg.bands.count else { return }
+            cfg.autoGenrePresetMode = false
             cfg.bands[index].gainDb = gainDb
             cfg.bands[index] = cfg.bands[index].clamped()
             cfg.isModifiedFromPreset = true

@@ -27,8 +27,10 @@ public struct PreEqAudioFeatures: Equatable {
 public final class AccelerateDspKernel {
 
     private static let sectionCount = 11 // 1 Sub-Bass Low-Shelf + 10 ISO Peaking Bands
-    private static let fftLength = 1024
+    private static let fftLength = 512   // 512-pt DFT halves Apple Silicon FFT energy while preserving smooth 32-bin visuals
     private static let maxFrames = 4096
+    private static let lookaheadFrames = 64 // ~1.33 ms @ 48 kHz transparent lookahead limiter buffer
+    private static let lookaheadMask = lookaheadFrames - 1
 
     private let lock = NSLock()
 
@@ -49,6 +51,10 @@ public final class AccelerateDspKernel {
     private var orbitPhaseRad: Double = 0.0
     private var limiterEnvelope: Double = 1.0
     private var compressorEnvelope: Double = 0.0
+    private var lookaheadLeft = [Double](repeating: 0.0, count: lookaheadFrames)
+    private var lookaheadRight = [Double](repeating: 0.0, count: lookaheadFrames)
+    private var lookaheadWriteIdx: Int = 0
+    private var consecutiveSilentFrames: Int = 0
     private var cachedAttackCoeff: Double = 0.979
     private var cachedReleaseCoeff: Double = 0.9996
     private var cachedCompAttack: Double = 0.997
@@ -198,8 +204,19 @@ public final class AccelerateDspKernel {
         let count = min(frameCount, Self.maxFrames)
         let cfg = config
 
-        // Capture raw PRE-EQ input samples first so Smart Auto Mode never feeds back on its own EQ!
-        ingestPreEqSamplesLocked(left: left, right: right, count: count)
+        // Capture raw PRE-EQ input samples first so Auto-Adaptive Mode never feeds back on its own EQ!
+        let inputPeak = ingestPreEqSamplesLocked(left: left, right: right, count: count)
+
+        // Fast digital-silence short-circuit: once biquad/lookahead tails settle (~170ms of silence),
+        // skip vDSP_biquadD + dynamics completely for ~0.0% idle DSP CPU on Apple Silicon.
+        if inputPeak < 0.00001 {
+            consecutiveSilentFrames += count
+            if consecutiveSilentFrames > 8192 {
+                return
+            }
+        } else {
+            consecutiveSilentFrames = 0
+        }
 
         if !cfg.dspEnabled {
             ingestVisualizerSamplesLocked(left: left, right: right, count: count)
@@ -286,17 +303,25 @@ public final class AccelerateDspKernel {
                 r *= gR
             }
 
-            // Stereo-linked -0.1 dBFS Brickwall Peak Limiter
+            // Transparent 64-sample (~1.3 ms) stereo-linked -0.1 dBFS lookahead brickwall limiter
             if useLimiter {
-                let peak = max(abs(l), abs(r))
-                let targetGain = peak > ceiling ? (ceiling / peak) : 1.0
+                let lookPeak = max(abs(l), abs(r))
+                let targetGain = lookPeak > ceiling ? (ceiling / lookPeak) : 1.0
                 if targetGain < limiterEnvelope {
                     limiterEnvelope = attackCoeff * limiterEnvelope + (1.0 - attackCoeff) * targetGain
                 } else {
                     limiterEnvelope = releaseCoeff * limiterEnvelope + (1.0 - releaseCoeff) * targetGain
                 }
-                l *= limiterEnvelope
-                r *= limiterEnvelope
+                let delayedL = lookaheadLeft[lookaheadWriteIdx]
+                let delayedR = lookaheadRight[lookaheadWriteIdx]
+                lookaheadLeft[lookaheadWriteIdx] = l
+                lookaheadRight[lookaheadWriteIdx] = r
+                lookaheadWriteIdx = (lookaheadWriteIdx + 1) & Self.lookaheadMask
+
+                let safetyPeak = max(abs(delayedL), abs(delayedR)) * limiterEnvelope
+                let finalGain = safetyPeak > ceiling ? (limiterEnvelope * (ceiling / safetyPeak)) : limiterEnvelope
+                l = delayedL * finalGain
+                r = delayedR * finalGain
             }
 
             left[i] = Float(min(max(l, -0.999), 0.999))
@@ -306,11 +331,19 @@ public final class AccelerateDspKernel {
         ingestVisualizerSamplesLocked(left: left, right: right, count: count)
     }
 
+    public func isAudioCurrentlyActive() -> Bool {
+        lock.lock()
+        let ts = lastActiveAudioTimestamp
+        lock.unlock()
+        return (ProcessInfo.processInfo.systemUptime - ts) < 0.45
+    }
+
+    @discardableResult
     private func ingestPreEqSamplesLocked(
         left: UnsafePointer<Float>,
         right: UnsafePointer<Float>,
         count: Int
-    ) {
+    ) -> Float {
         var sumSq: Float = 0.0
         var peakSignal: Float = 0.0
         for i in 0..<count {
@@ -327,6 +360,7 @@ public final class AccelerateDspKernel {
         if peakSignal > 0.0020 {
             lastActiveAudioTimestamp = ProcessInfo.processInfo.systemUptime
         }
+        return peakSignal
     }
 
     private func ingestVisualizerSamplesLocked(

@@ -8,6 +8,10 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
     let bezelGlowController = MacBezelEdgeGlowController()
     private var cancellables = Set<AnyCancellable>()
     private var closeObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    private var lockObserver: NSObjectProtocol?
+    private var unlockObserver: NSObjectProtocol?
     private var cmdQMonitor: Any?
 
     func bind(store: EquiliserStore) {
@@ -19,6 +23,50 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
                 self?.bezelGlowController.sync(config: cfg, frame: frame)
             }
             .store(in: &cancellables)
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        sleepObserver = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.bezelGlowController.setDisplayAwake(false)
+                self?.store?.setDisplayAwake(false)
+            }
+        }
+        wakeObserver = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.bezelGlowController.setDisplayAwake(true)
+                self?.store?.setDisplayAwake(true)
+            }
+        }
+
+        let distCenter = DistributedNotificationCenter.default()
+        lockObserver = distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.bezelGlowController.setDisplayAwake(false)
+                self?.store?.setDisplayAwake(false)
+            }
+        }
+        unlockObserver = distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.bezelGlowController.setDisplayAwake(true)
+                self?.store?.setDisplayAwake(true)
+            }
+        }
 
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
@@ -65,6 +113,12 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(obs)
             closeObserver = nil
         }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        if let obs = sleepObserver { wsCenter.removeObserver(obs); sleepObserver = nil }
+        if let obs = wakeObserver { wsCenter.removeObserver(obs); wakeObserver = nil }
+        let distCenter = DistributedNotificationCenter.default()
+        if let obs = lockObserver { distCenter.removeObserver(obs); lockObserver = nil }
+        if let obs = unlockObserver { distCenter.removeObserver(obs); unlockObserver = nil }
         if let monitor = cmdQMonitor {
             NSEvent.removeMonitor(monitor)
             cmdQMonitor = nil
@@ -141,23 +195,21 @@ private struct StatsMenuBarPopoverView: View {
             .toggleStyle(.switch)
             .font(.system(size: 12, weight: .semibold))
 
-            Toggle("✨ Auto Preset Mode (By Song)", isOn: Binding(
+            Toggle("✨ Auto-Adaptive EQ (Studio)", isOn: Binding(
                 get: { store.config.autoGenrePresetMode },
                 set: { store.setAutoGenrePresetMode($0) }
             ))
             .toggleStyle(.switch)
             .font(.system(size: 11.5, weight: .medium))
 
-            if let preset = store.activePreset {
-                HStack {
-                    Text("Preset")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(preset.name)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(tokens.accentPrimary)
-                }
+            HStack {
+                Text(store.config.autoGenrePresetMode ? "Adaptive" : "Preset")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(store.config.autoGenrePresetMode ? store.adaptiveModeLabel : (store.activePreset?.name ?? "Custom"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(tokens.accentPrimary)
             }
 
             HStack(spacing: 6) {

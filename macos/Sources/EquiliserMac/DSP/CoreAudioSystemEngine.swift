@@ -538,6 +538,8 @@ public final class CoreAudioSystemEngine {
     private var loopbackBridge: CoreAudioLoopbackBridge?
     private var processTapBridge: AnyObject?
     private var lastAppliedConfig: PersistedDspConfig = PersistedDspConfig()
+    private var isMixerTapInstalled: Bool = false
+    private var adaptiveOffsetsDb: [Double] = Array(repeating: 0.0, count: 10)
 
     public init(onOutputChanged: ((ConnectedMacOutput) -> Void)? = nil) {
         self.onOutputChanged = onOutputChanged
@@ -564,21 +566,66 @@ public final class CoreAudioSystemEngine {
 
         engine.connect(playerNode, to: eqNode, format: nil)
         engine.connect(eqNode, to: engine.mainMixerNode, format: nil)
+    }
 
-        // Realtime post-EQ analyzer + brickwall safety tap on mainMixerNode
-        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+    private func installMixerTapIfNeeded() {
+        guard !isMixerTapInstalled else { return }
+        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 512, format: nil) { [weak self] buffer, _ in
             guard let self = self,
                   let chData = buffer.floatChannelData else { return }
             let frames = Int(buffer.frameLength)
             let left = chData[0]
             let right = buffer.format.channelCount > 1 ? chData[1] : chData[0]
-            // Feeds 1024-pt Accelerate vDSP FFT & brickwall envelope telemetry
             self.kernel.processStereoInPlace(left: left, right: right, frameCount: frames)
+        }
+        isMixerTapInstalled = true
+    }
+
+    private func removeMixerTapIfInstalled() {
+        guard isMixerTapInstalled else { return }
+        engine.mainMixerNode.removeTap(onBus: 0)
+        isMixerTapInstalled = false
+    }
+
+    private func effectiveDspConfig(for raw: PersistedDspConfig) -> PersistedDspConfig {
+        guard raw.autoGenrePresetMode else { return raw }
+        // Auto-Adaptive Mode: clean 0.0 dB Studio Reference Baseline + smooth live dynamic offsets
+        // with automatic headroom preamp and transparent -0.1 dBFS lookahead limiter enforced.
+        var studio = raw
+        studio.bands = PersistedDspConfig.defaultFlatBands().enumerated().map { idx, band in
+            var b = band
+            let off = idx < adaptiveOffsetsDb.count ? adaptiveOffsetsDb[idx] : 0.0
+            b.gainDb = min(max(off, -2.2), 2.6)
+            b.enabled = true
+            return b.clamped()
+        }
+        studio.preampDb = 0.0
+        studio.autoPreamp = true
+        studio.bassBoostPercent = 0.0
+        studio.virtualizerPercent = 0.0
+        studio.mbcEnabled = true
+        studio.limiterEnabled = true
+        return studio
+    }
+
+    public func applyAdaptiveBandOffsets(_ offsetsDb: [Double], baseConfig: PersistedDspConfig) {
+        if offsetsDb.count >= 10 {
+            adaptiveOffsetsDb = Array(offsetsDb.prefix(10))
+        } else {
+            adaptiveOffsetsDb = Array(repeating: 0.0, count: 10)
+        }
+        if baseConfig.autoGenrePresetMode {
+            syncParameters(baseConfig)
         }
     }
 
-    public func syncParameters(_ config: PersistedDspConfig) {
-        lastAppliedConfig = config
+    public func clearAdaptiveBandOffsets() {
+        adaptiveOffsetsDb = Array(repeating: 0.0, count: 10)
+    }
+
+    public func syncParameters(_ rawConfig: PersistedDspConfig) {
+        lastAppliedConfig = rawConfig
+        let config = effectiveDspConfig(for: rawConfig)
         let sr: Double
         if #available(macOS 14.2, *), let tap = processTapBridge as? CoreAudioProcessTapBridge {
             sr = tap.sampleRate
@@ -638,10 +685,10 @@ public final class CoreAudioSystemEngine {
         loadedTrackName = url.deletingPathExtension().lastPathComponent
 
         syncParameters(config)
+        installMixerTapIfNeeded()
         if !engine.isRunning {
             try engine.start()
         }
-        beginLowLatencyActivityIfNeeded()
 
         playerNode.scheduleFile(file, at: nil, completionHandler: nil)
         playerNode.play()
@@ -653,12 +700,13 @@ public final class CoreAudioSystemEngine {
         if playerNode.isPlaying {
             playerNode.pause()
             isPlayingFile = false
+            removeMixerTapIfInstalled()
             endActivityIfIdle()
         } else {
+            installMixerTapIfNeeded()
             if !engine.isRunning {
                 try? engine.start()
             }
-            beginLowLatencyActivityIfNeeded()
             playerNode.play()
             isPlayingFile = true
         }
@@ -667,6 +715,7 @@ public final class CoreAudioSystemEngine {
     public func stopPlayback() {
         playerNode.stop()
         isPlayingFile = false
+        removeMixerTapIfInstalled()
         endActivityIfIdle()
     }
 
@@ -685,7 +734,8 @@ public final class CoreAudioSystemEngine {
                 )
             }
 
-            // Stop AVAudioEngine file player so it does not compete or keep extra audio threads running
+            // Stop AVAudioEngine file player and tear down its mixer tap so zero idle tap callbacks run
+            removeMixerTapIfInstalled()
             if engine.isRunning {
                 playerNode.stop()
                 isPlayingFile = false
@@ -693,7 +743,7 @@ public final class CoreAudioSystemEngine {
             }
 
             let targetRate = nominalSampleRate(for: physicalOutputId)
-            kernel.updateConfig(config, sampleRate: targetRate)
+            kernel.updateConfig(effectiveDspConfig(for: config), sampleRate: targetRate)
 
             // 1. Prefer macOS 14.2+ Native CoreAudio Process Tap (ZERO orange/yellow mic dot, ZERO BlackHole needed!)
             if #available(macOS 14.2, *),
@@ -793,7 +843,7 @@ public final class CoreAudioSystemEngine {
         stopActiveLoopbackBridges()
         isLoopbackRunning = false
         isUsingNativeProcessTap = false
-        engine.mainMixerNode.removeTap(onBus: 0)
+        removeMixerTapIfInstalled()
         if engine.isRunning {
             engine.stop()
         }
@@ -803,18 +853,15 @@ public final class CoreAudioSystemEngine {
     }
 
     private func beginLowLatencyActivityIfNeeded() {
-        guard activityToken == nil else { return }
-        // Avoid .latencyCritical so Apple Silicon stays on efficient E-cores instead of boosting P-cores!
-        activityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep],
-            reason: "Equiliser Apple Silicon CoreAudio DSP"
-        )
+        // Intentionally a no-op: CoreAudio HAL IO procs already run on macOS real-time audio workgroups
+        // without holding a process-level sleep/App-Nap assertion, allowing full Apple Silicon energy efficiency.
     }
 
     private func endActivityIfIdle() {
         if !isPlayingFile && !isLoopbackRunning {
+            removeMixerTapIfInstalled()
             if engine.isRunning {
-                engine.pause()
+                engine.stop()
             }
             releaseActivityToken()
         }

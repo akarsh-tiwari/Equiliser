@@ -403,17 +403,22 @@ public struct MacEdgeGlowBorderView: View {
         // Zero-.blur() Canvas rendering eliminates full-screen 17MP Metal blur textures,
         // slashing GPU/Battery usage from ~80% down to ~1-3% while looking sharper!
         Canvas { ctx, size in
-            guard visibleOpacity > 0.01, size.width > 12, size.height > 12 else { return }
+            // Guard against transient/zero-sized layouts so nothing ever draws at (0,0) corner
+            guard visibleOpacity > 0.015, size.width > 40, size.height > 40 else { return }
 
-            let inset = max(lineW * 0.8, 3.0)
-            let rect = CGRect(x: inset, y: inset, width: size.width - inset * 2, height: size.height - inset * 2)
-            let perimeterPath = Path(roundedRect: rect, cornerRadius: cornerRadius, style: .continuous)
-            let phaseNorm = Double(frame.phaseRad) / (2.0 * Double.pi)
+            let inset = max(lineW * 0.85, 3.0)
+            let rectW = size.width - inset * 2
+            let rectH = size.height - inset * 2
+            guard rectW > 20, rectH > 20 else { return }
+
+            let rect = CGRect(x: inset, y: inset, width: rectW, height: rectH)
+            let safeRadius = min(max(cornerRadius, 4.0), min(rectW, rectH) * 0.25)
+            let perimeterPath = Path(roundedRect: rect, cornerRadius: safeRadius, style: .continuous)
+            let rawPhase = Double(frame.phaseRad) / (2.0 * Double.pi)
+            let phaseNorm = (rawPhase.truncatingRemainder(dividingBy: 1.0) + 1.0).truncatingRemainder(dividingBy: 1.0)
 
             if config.edgeColorTheme == .VOICE_FLOW_LINE {
                 // Dynamic 4-sided Voice & Audio-Reactive Flowing Light Runners!
-                // Hues continuously morph around all 4 sides with voice, bass & shimmer while
-                // 4 chasing neon light lines stream along the perimeter instead of staying static.
                 let baseHue = (phaseNorm + vocal * 0.42 + high * 0.25).truncatingRemainder(dividingBy: 1.0)
                 let hue1 = baseHue
                 let hue2 = (baseHue + 0.22 + bass * 0.14).truncatingRemainder(dividingBy: 1.0)
@@ -427,37 +432,53 @@ public struct MacEdgeGlowBorderView: View {
                     Color(hue: hue4, saturation: 0.95, brightness: 1.0)
                 ]
 
-                // Subtle moving ambient base ribbon around all 4 sides
+                // Subtle moving ambient base ribbon around all 4 sides (properly scaled by visibleOpacity)
                 ctx.stroke(
                     perimeterPath,
                     with: .conicGradient(
-                        Gradient(colors: [runnerColors[0], runnerColors[1], runnerColors[2], runnerColors[3], runnerColors[0]]),
+                        Gradient(colors: [
+                            runnerColors[0].opacity(0.20 * visibleOpacity),
+                            runnerColors[1].opacity(0.20 * visibleOpacity),
+                            runnerColors[2].opacity(0.20 * visibleOpacity),
+                            runnerColors[3].opacity(0.20 * visibleOpacity),
+                            runnerColors[0].opacity(0.20 * visibleOpacity)
+                        ]),
                         center: CGPoint(x: size.width * 0.5, y: size.height * 0.5),
                         angle: .radians(Double(frame.phaseRad) * 1.4)
                     ),
-                    style: StrokeStyle(lineWidth: max(1.5, lineW * 0.55), lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: max(1.5, lineW * 0.55), lineCap: .butt, lineJoin: .round)
                 )
 
-                // 4 chasing light lines whose length & energy surge dynamically with voice & beat
+                // 4 chasing light lines — enforce minimum segment length (>= 0.012) before stroking
+                // with rounded caps so zero-length wrap fragments never render as a stray corner dot!
                 let runnerLen = min(max(0.11 + vocal * 0.11 + bass * 0.09, 0.10), 0.22)
+                let minSegLen = 0.012
+                let haloStyle = StrokeStyle(lineWidth: lineW * 2.0, lineCap: .round, lineJoin: .round)
+                let coreStyle = StrokeStyle(lineWidth: lineW, lineCap: .round, lineJoin: .round)
+
                 for idx in 0..<4 {
                     let start = (phaseNorm + Double(idx) * 0.25).truncatingRemainder(dividingBy: 1.0)
                     let end = start + runnerLen
                     let col = runnerColors[idx]
-                    let haloStyle = StrokeStyle(lineWidth: lineW * 2.1, lineCap: .round, lineJoin: .round)
-                    let coreStyle = StrokeStyle(lineWidth: lineW, lineCap: .round, lineJoin: .round)
 
                     if end <= 1.0 {
-                        let seg = perimeterPath.trimmedPath(from: start, to: end)
-                        ctx.stroke(seg, with: .color(col.opacity(0.28 * visibleOpacity)), style: haloStyle)
-                        ctx.stroke(seg, with: .color(col.opacity(0.96 * visibleOpacity)), style: coreStyle)
+                        if end - start >= minSegLen {
+                            let seg = perimeterPath.trimmedPath(from: start, to: end)
+                            ctx.stroke(seg, with: .color(col.opacity(0.28 * visibleOpacity)), style: haloStyle)
+                            ctx.stroke(seg, with: .color(col.opacity(0.96 * visibleOpacity)), style: coreStyle)
+                        }
                     } else {
-                        let segA = perimeterPath.trimmedPath(from: start, to: 1.0)
-                        let segB = perimeterPath.trimmedPath(from: 0.0, to: end - 1.0)
-                        ctx.stroke(segA, with: .color(col.opacity(0.28 * visibleOpacity)), style: haloStyle)
-                        ctx.stroke(segB, with: .color(col.opacity(0.28 * visibleOpacity)), style: haloStyle)
-                        ctx.stroke(segA, with: .color(col.opacity(0.96 * visibleOpacity)), style: coreStyle)
-                        ctx.stroke(segB, with: .color(col.opacity(0.96 * visibleOpacity)), style: coreStyle)
+                        if (1.0 - start) >= minSegLen {
+                            let segA = perimeterPath.trimmedPath(from: start, to: 1.0)
+                            ctx.stroke(segA, with: .color(col.opacity(0.28 * visibleOpacity)), style: haloStyle)
+                            ctx.stroke(segA, with: .color(col.opacity(0.96 * visibleOpacity)), style: coreStyle)
+                        }
+                        let wrapEnd = end - 1.0
+                        if wrapEnd >= minSegLen {
+                            let segB = perimeterPath.trimmedPath(from: 0.0, to: wrapEnd)
+                            ctx.stroke(segB, with: .color(col.opacity(0.28 * visibleOpacity)), style: haloStyle)
+                            ctx.stroke(segB, with: .color(col.opacity(0.96 * visibleOpacity)), style: coreStyle)
+                        }
                     }
                 }
                 return
