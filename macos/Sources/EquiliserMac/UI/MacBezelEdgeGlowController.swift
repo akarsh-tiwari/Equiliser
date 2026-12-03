@@ -1,14 +1,38 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+private final class BezelOverlayState: ObservableObject {
+    @Published var config: PersistedDspConfig
+    @Published var frame: VisualizerFrame
+
+    init(config: PersistedDspConfig, frame: VisualizerFrame) {
+        self.config = config
+        self.frame = frame
+    }
+}
+
+private struct BezelOverlayContentView: View {
+    @ObservedObject var state: BezelOverlayState
+
+    var body: some View {
+        MacEdgeGlowBorderView(
+            config: state.config,
+            frame: state.frame,
+            cornerRadius: 16
+        )
+    }
+}
+
 /// Optional click-through full-screen Liquid Retina bezel border light for M-Series MacBooks.
 /// Attaches ONLY while audio is actively playing AND user enabled `edgeOverlayOverOtherApps`;
-/// detaches immediately on pause or window close so zero background windows linger.
+/// updates lightweight ObservableObject state in-place (never recreates NSHostingView) and
+/// detaches immediately on pause or window close so zero background GPU/CPU work lingers.
 @MainActor
 public final class MacBezelEdgeGlowController {
 
     private var overlayPanel: NSPanel?
-    private var hostingView: NSHostingView<MacEdgeGlowBorderView>?
+    private var overlayState: BezelOverlayState?
 
     public init() {}
 
@@ -22,15 +46,16 @@ public final class MacBezelEdgeGlowController {
             return
         }
 
-        if overlayPanel == nil {
-            createPanel(for: screen, config: config, frame: frame)
+        if let panel = overlayPanel, let state = overlayState {
+            if panel.frame != screen.frame {
+                panel.setFrame(screen.frame, display: false)
+            }
+            if state.config != config {
+                state.config = config
+            }
+            state.frame = frame
         } else {
-            overlayPanel?.setFrame(screen.frame, display: false)
-            hostingView?.rootView = MacEdgeGlowBorderView(
-                config: config,
-                frame: frame,
-                cornerRadius: 16
-            )
+            createPanel(for: screen, config: config, frame: frame)
         }
     }
 
@@ -48,14 +73,15 @@ public final class MacBezelEdgeGlowController {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
-        let root = MacEdgeGlowBorderView(config: config, frame: frame, cornerRadius: 16)
-        let host = NSHostingView(rootView: root)
-        host.frame = screen.frame
+        let state = BezelOverlayState(config: config, frame: frame)
+        let host = NSHostingView(rootView: BezelOverlayContentView(state: state))
+        host.frame = CGRect(origin: .zero, size: screen.frame.size)
+        host.autoresizingMask = [.width, .height]
         panel.contentView = host
         panel.orderFrontRegardless()
 
         self.overlayPanel = panel
-        self.hostingView = host
+        self.overlayState = state
     }
 
     public func detach() {
@@ -63,6 +89,6 @@ public final class MacBezelEdgeGlowController {
         panel.orderOut(nil)
         panel.close()
         overlayPanel = nil
-        hostingView = nil
+        overlayState = nil
     }
 }

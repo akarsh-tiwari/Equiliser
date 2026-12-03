@@ -174,6 +174,7 @@ public enum EdgeTriggerMode: String, Codable, CaseIterable, Identifiable {
 
 public enum EdgeColorTheme: String, Codable, CaseIterable, Identifiable {
     case ADAPTIVE_THEME
+    case VOICE_FLOW_LINE
     case CYBER_CYAN
     case RGB_SPECTRUM
     case BASS_RED_GOLD
@@ -185,6 +186,7 @@ public enum EdgeColorTheme: String, Codable, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .ADAPTIVE_THEME: return "Match Theme"
+        case .VOICE_FLOW_LINE: return "Voice Flow Runner (Dynamic)"
         case .CYBER_CYAN: return "Safari Cyan"
         case .RGB_SPECTRUM: return "Liquid Spectrum"
         case .BASS_RED_GOLD: return "Warm Amber-Crimson"

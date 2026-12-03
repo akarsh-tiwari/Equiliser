@@ -49,6 +49,10 @@ public final class AccelerateDspKernel {
     private var orbitPhaseRad: Double = 0.0
     private var limiterEnvelope: Double = 1.0
     private var compressorEnvelope: Double = 0.0
+    private var cachedAttackCoeff: Double = 0.979
+    private var cachedReleaseCoeff: Double = 0.9996
+    private var cachedCompAttack: Double = 0.997
+    private var cachedCompRelease: Double = 0.99978
 
     // FFT & Visualizer Ring Buffer
     private let dftRealSetup: vDSP_DFT_Setup?
@@ -91,6 +95,14 @@ public final class AccelerateDspKernel {
         }
 
         rebuildFilterSetupLocked()
+        updateDynamicsCoeffsLocked()
+    }
+
+    private func updateDynamicsCoeffsLocked() {
+        cachedAttackCoeff = exp(-1.0 / (0.001 * sampleRate))
+        cachedReleaseCoeff = exp(-1.0 / (0.060 * sampleRate))
+        cachedCompAttack = exp(-1.0 / (0.008 * sampleRate))
+        cachedCompRelease = exp(-1.0 / (0.095 * sampleRate))
     }
 
     deinit {
@@ -113,6 +125,7 @@ public final class AccelerateDspKernel {
         } else {
             rateChanged = false
         }
+        updateDynamicsCoeffsLocked()
 
         let filtersChanged = rateChanged ||
             config.bands != newConfig.bands ||
@@ -225,16 +238,16 @@ public final class AccelerateDspKernel {
 
         // -0.1 dBFS ceiling = 10^(-0.1 / 20) = 0.9885530946569389
         let ceiling = 0.9885530946569389
-        let attackCoeff = exp(-1.0 / (0.001 * sampleRate))   // 1.0 ms fast brickwall attack
-        let releaseCoeff = exp(-1.0 / (0.060 * sampleRate))  // 60.0 ms smooth musical release
-        let compAttack = exp(-1.0 / (0.008 * sampleRate))
-        let compRelease = exp(-1.0 / (0.095 * sampleRate))
+        let attackCoeff = cachedAttackCoeff
+        let releaseCoeff = cachedReleaseCoeff
+        let compAttack = cachedCompAttack
+        let compRelease = cachedCompRelease
 
         for i in 0..<count {
             var l = leftDoubleOut[i]
             var r = rightDoubleOut[i]
 
-            // Gentle studio soft-knee dynamic glue
+            // Gentle studio soft-knee dynamic glue (fast algebraic curve avoids 96k pow() calls/sec)
             if useMbc {
                 let det = max(abs(l), abs(r))
                 if det > compressorEnvelope {
@@ -244,7 +257,7 @@ public final class AccelerateDspKernel {
                 }
                 if compressorEnvelope > 0.22 {
                     let overRatio = compressorEnvelope / 0.22
-                    let compGain = pow(overRatio, -0.24) * 1.04
+                    let compGain = 1.04 / (1.0 + 0.24 * (overRatio - 1.0))
                     l *= compGain
                     r *= compGain
                 }
@@ -424,7 +437,7 @@ public final class AccelerateDspKernel {
 
         if active {
             let speed = Float(min(max(cfg.edgeSpeed, 0.3), 2.5))
-            phaseAccumulator = (phaseAccumulator + (0.032 + smoothBass * 0.045) * speed)
+            phaseAccumulator = (phaseAccumulator + (0.065 + smoothBass * 0.095 + smoothVocal * 0.085) * speed)
                 .truncatingRemainder(dividingBy: 2.0 * Float.pi)
         }
 

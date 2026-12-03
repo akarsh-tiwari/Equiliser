@@ -837,6 +837,102 @@ public struct SafariTranslucentMainView: View {
                     }
                 }
 
+                if store.config.edgeColorTheme == .VOICE_FLOW_LINE {
+                    Text("Voice Flow Runner: 4-sided neon light lines chase around the bezel and automatically shift color with voice, bass & highs.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(tokens.accentPrimary)
+                }
+
+                if store.config.edgeColorTheme == .CUSTOM {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ColorPicker("Custom Edge Color", selection: Binding(
+                            get: { MacThemeTokens.argbToColor(store.config.edgeCustomColorArgb) },
+                            set: { store.setEdgeCustomColor($0) }
+                        ))
+                        .font(.system(size: 11.5, weight: .medium))
+
+                        HStack(spacing: 8) {
+                            Text("Quick Neon:")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(tokens.textSecondary)
+                            ForEach([
+                                Int64(0xFF00E5FF),
+                                Int64(0xFFFF2E93),
+                                Int64(0xFFA855F7),
+                                Int64(0xFF00E676),
+                                Int64(0xFFFFB300),
+                                Int64(0xFFFF3D57)
+                            ], id: \.self) { swatch in
+                                Button {
+                                    store.setEdgeCustomColorArgb(swatch)
+                                } label: {
+                                    Circle()
+                                        .fill(MacThemeTokens.argbToColor(swatch))
+                                        .frame(width: 16, height: 16)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(
+                                                    store.config.edgeCustomColorArgb == swatch ? Color.white : Color.clear,
+                                                    lineWidth: 2
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(tokens.elevatedSurface)
+                    )
+                }
+
+                if store.config.edgeLightingEnabled {
+                    HStack {
+                        Text("Thickness")
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.textSecondary)
+                        Slider(
+                            value: Binding(get: { store.config.edgeThicknessDp }, set: { store.setEdgeThickness($0) }),
+                            in: 2.0...14.0
+                        )
+                        Text("\(Int(store.config.edgeThicknessDp))px")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(tokens.textSecondary)
+                            .frame(width: 30, alignment: .trailing)
+                    }
+
+                    HStack {
+                        Text("Brightness")
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.textSecondary)
+                        Slider(
+                            value: Binding(get: { store.config.edgeOpacity }, set: { store.setEdgeOpacity($0) }),
+                            in: 0.25...1.0
+                        )
+                        Text("\(Int(store.config.edgeOpacity * 100))%")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(tokens.textSecondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+
+                    HStack {
+                        Text("Flow Speed")
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.textSecondary)
+                        Slider(
+                            value: Binding(get: { store.config.edgeSpeed }, set: { store.setEdgeSpeed($0) }),
+                            in: 0.30...2.50
+                        )
+                        Text(String(format: "%.1fx", store.config.edgeSpeed))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(tokens.textSecondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+
                 Divider()
 
                 Toggle("Keep running in Menu Bar (Hide Dock Icon on Close)", isOn: Binding(

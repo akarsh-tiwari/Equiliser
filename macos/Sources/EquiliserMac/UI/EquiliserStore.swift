@@ -179,6 +179,7 @@ public final class EquiliserStore: ObservableObject {
     private var autoCandidateId: String? = nil
     private var autoCandidateStreak: Int = 0
     private var autoLastSwitchTime: TimeInterval = 0
+    private var autoTickCounter: Int = 0
     private var silentLoopbackFrameCount: Int = 0
 
     public var themeTokens: MacThemeTokens {
@@ -300,8 +301,10 @@ public final class EquiliserStore: ObservableObject {
         }
     }
 
-    /// Safari-grade App Nap scheduler: runs a power-coalesced 20fps UI timer ONLY while audio is actively playing,
-    /// skips UI redraws when the window is hidden or silent, and releases activity tokens immediately on silence.
+    /// Ultra-low-power Apple Silicon App Nap scheduler:
+    /// Runs a power-coalesced 15fps UI timer ONLY while audio is actively playing, runs Pre-EQ Auto Mode
+    /// analysis at ~4 Hz (every 4th tick), skips visualizer FFT completely when hidden, and releases
+    /// activity tokens immediately on silence.
     private func reconcileDisplayTimer() {
         let audioSourceRunning = isPlayingReferenceFile || isSystemLoopbackActive
         let needTimer = (config.visualizerEnabled || config.edgeLightingEnabled || config.autoGenrePresetMode) && audioSourceRunning
@@ -309,21 +312,42 @@ public final class EquiliserStore: ObservableObject {
             isAppNapActive = false
             audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
             guard displayTimer == nil else { return }
-            let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self = self else { return }
                     let hasVisibleWindow = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
-                    let needsUiFrame = (hasVisibleWindow && self.config.visualizerEnabled) || self.config.edgeLightingEnabled
+                    let needsUiFrame = (hasVisibleWindow && (self.config.visualizerEnabled || self.config.edgeLightingEnabled)) ||
+                        (self.config.edgeLightingEnabled && self.config.edgeOverlayOverOtherApps)
                     let needsAutoPreset = self.config.dspEnabled && self.config.autoGenrePresetMode
                     guard needsUiFrame || needsAutoPreset else { return }
 
-                    let snap = self.audioEngine.kernel.snapshotVisualizerFrame()
-                    if !snap.isAudioActive {
-                        self.silentLoopbackFrameCount += 1
-                        if self.silentLoopbackFrameCount == 1 && needsUiFrame {
+                    self.autoTickCounter &+= 1
+                    var isActiveAudio = false
+
+                    if needsUiFrame {
+                        let snap = self.audioEngine.kernel.snapshotVisualizerFrame()
+                        isActiveAudio = snap.isAudioActive
+                        if isActiveAudio {
+                            self.visualizerModel.frame = snap
+                        } else if self.silentLoopbackFrameCount == 0 {
                             self.visualizerModel.frame = VisualizerFrame()
                         }
-                        if self.silentLoopbackFrameCount > 40 {
+                    }
+
+                    if needsAutoPreset && (self.autoTickCounter % 4 == 0) {
+                        let preFeatures = self.audioEngine.kernel.snapshotPreEqFeatures()
+                        if preFeatures.isActive {
+                            isActiveAudio = true
+                            self.evaluateAutoPreset(from: preFeatures)
+                        }
+                    } else if !needsUiFrame {
+                        // When only Auto Mode is running without UI, keep active state between 4Hz checks
+                        isActiveAudio = self.silentLoopbackFrameCount < 30
+                    }
+
+                    if !isActiveAudio {
+                        self.silentLoopbackFrameCount += 1
+                        if self.silentLoopbackFrameCount > 30 {
                             if !self.isAppNapActive {
                                 self.isAppNapActive = true
                                 self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: false)
@@ -335,22 +359,16 @@ public final class EquiliserStore: ObservableObject {
                             self.isAppNapActive = false
                             self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
                         }
-                        if needsUiFrame {
-                            self.visualizerModel.frame = snap
-                        }
-                        if needsAutoPreset {
-                            let preFeatures = self.audioEngine.kernel.snapshotPreEqFeatures()
-                            self.evaluateAutoPreset(from: preFeatures)
-                        }
                     }
                 }
             }
-            timer.tolerance = 0.02
+            timer.tolerance = 0.03
             displayTimer = timer
         } else {
             displayTimer?.invalidate()
             displayTimer = nil
             silentLoopbackFrameCount = 0
+            autoTickCounter = 0
             visualizerModel.frame = VisualizerFrame()
             isAppNapActive = !audioSourceRunning
             audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: audioSourceRunning)
@@ -490,8 +508,8 @@ public final class EquiliserStore: ObservableObject {
             autoEmaCentroid = features.centroid
             autoInitialized = true
         } else {
-            // Fast 0.25s tracking at 20 FPS so Auto Mode adapts dynamically to drops, vocals, choruses & quiet bridges
-            let a: Float = 0.30
+            // Calibrated for ~4 Hz evaluation so Auto Mode dynamically follows drops, vocals, choruses & quiet bridges
+            let a: Float = 0.50
             autoEmaSub += a * (features.sub - autoEmaSub)
             autoEmaMidBass += a * (features.midBass - autoEmaMidBass)
             autoEmaVocal += a * (features.vocal - autoEmaVocal)
@@ -563,9 +581,9 @@ public final class EquiliserStore: ObservableObject {
             autoCandidateStreak = 1
         }
 
-        // Dynamic ~1.0s reaction: confirm in 0.45s (9 ticks @ 20 FPS), or 0.25s (5 ticks) on a sharp musical transition!
-        let strongTransition = bestDist < currentPresetDist * 0.72
-        let requiredStreak = strongTransition ? 5 : 9
+        // Dynamic ~1.0s reaction at ~4 Hz: confirm in 0.5s (2 ticks) on sharp transitions or 0.75s (3 ticks) normally!
+        let strongTransition = bestDist < currentPresetDist * 0.75
+        let requiredStreak = strongTransition ? 2 : 3
         guard autoCandidateStreak >= requiredStreak else { return }
 
         let now = Date().timeIntervalSince1970
@@ -703,7 +721,41 @@ public final class EquiliserStore: ObservableObject {
     }
 
     public func setEdgeColorTheme(_ theme: EdgeColorTheme) {
-        persistAndSync { $0.edgeColorTheme = theme }
+        persistAndSync {
+            $0.edgeColorTheme = theme
+            if !$0.edgeLightingEnabled {
+                $0.edgeLightingEnabled = true
+            }
+        }
+    }
+
+    public func setEdgeCustomColor(_ color: Color) {
+        let argb = MacThemeTokens.colorToArgb(color)
+        persistAndSync {
+            $0.edgeCustomColorArgb = argb
+            $0.edgeColorTheme = .CUSTOM
+            $0.edgeLightingEnabled = true
+        }
+    }
+
+    public func setEdgeCustomColorArgb(_ argb: Int64) {
+        persistAndSync {
+            $0.edgeCustomColorArgb = argb
+            $0.edgeColorTheme = .CUSTOM
+            $0.edgeLightingEnabled = true
+        }
+    }
+
+    public func setEdgeThickness(_ dp: Double) {
+        persistAndSync { $0.edgeThicknessDp = min(max(dp, 2.0), 16.0) }
+    }
+
+    public func setEdgeOpacity(_ opacity: Double) {
+        persistAndSync { $0.edgeOpacity = min(max(opacity, 0.20), 1.0) }
+    }
+
+    public func setEdgeSpeed(_ speed: Double) {
+        persistAndSync { $0.edgeSpeed = min(max(speed, 0.30), 2.50) }
     }
 
     public func saveCustomPreset(name: String) {
