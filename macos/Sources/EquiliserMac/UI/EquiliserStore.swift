@@ -169,10 +169,12 @@ public final class EquiliserStore: ObservableObject {
     private let configFileURL: URL
     private var autoEmaSub: Float = 0.20
     private var autoEmaMidBass: Float = 0.20
-    private var autoEmaVocal: Float = 0.28
-    private var autoEmaPresence: Float = 0.18
-    private var autoEmaAir: Float = 0.14
-    private var autoEmaRms: Float = 0.15
+    private var autoEmaVocal: Float = 0.24
+    private var autoEmaPresence: Float = 0.19
+    private var autoEmaAir: Float = 0.17
+    private var autoEmaRms: Float = 0.25
+    private var autoEmaCrest: Float = 0.35
+    private var autoEmaCentroid: Float = 0.45
     private var autoInitialized: Bool = false
     private var autoCandidateId: String? = nil
     private var autoCandidateStreak: Int = 0
@@ -337,7 +339,8 @@ public final class EquiliserStore: ObservableObject {
                             self.visualizerModel.frame = snap
                         }
                         if needsAutoPreset {
-                            self.evaluateAutoPreset(from: snap)
+                            let preFeatures = self.audioEngine.kernel.snapshotPreEqFeatures()
+                            self.evaluateAutoPreset(from: preFeatures)
                         }
                     }
                 }
@@ -469,97 +472,79 @@ public final class EquiliserStore: ObservableObject {
             : "Smart Auto Mode OFF — manual preset selection active"
     }
 
-    private func evaluateAutoPreset(from frame: VisualizerFrame) {
-        let bins = frame.spectrum
-        guard bins.count >= 32 else { return }
-
-        // 1. Unpack log10 + pinkTilt from AccelerateDspKernel back to linear energy & de-bias active EQ
-        var linearBins = [Float](repeating: 0, count: 32)
-        var rawPeak: Float = 0
-        for b in 0..<32 {
-            let v = min(max(bins[b], 0), 1)
-            if v > rawPeak { rawPeak = v }
-            let pinkTilt: Float = 1.0 + (Float(b) / 32.0) * 1.35
-            let lin = max(0, powf(10.0, (v * 34.0) / 20.0) - 1.0) / (pinkTilt * 420.0)
-            linearBins[b] = lin
-        }
-        guard rawPeak >= 0.05 else { return }
-
-        func avg(_ lo: Int, _ hi: Int) -> Float {
-            let slice = linearBins[lo...min(hi, linearBins.count - 1)]
-            return slice.reduce(0, +) / Float(max(1, slice.count))
-        }
-        func bandGain(_ lo: Int, _ hi: Int) -> Float {
-            guard !config.bands.isEmpty else { return 0 }
-            let slice = config.bands[lo...min(hi, config.bands.count - 1)]
-            let sum = slice.filter(\.enabled).reduce(0.0) { $0 + $1.gainDb }
-            return Float(sum / Double(max(1, slice.count)))
-        }
-        func dbToLin(_ db: Float) -> Float {
-            return max(0.25, powf(10.0, min(max(db, -12.0), 15.0) / 20.0))
-        }
-
-        let appSub = config.dspEnabled ? (bandGain(0, 1) + Float(config.bassBoostPercent / 100.0) * 6.0) : 0
-        let appMid = config.dspEnabled ? bandGain(2, 3) : 0
-        let appVoc = config.dspEnabled ? bandGain(4, 6) : 0
-        let appPre = config.dspEnabled ? bandGain(7, 7) : 0
-        let appAir = config.dspEnabled ? bandGain(8, 9) : 0
-
-        let pSub = sqrtf(max(0, avg(0, 5) / dbToLin(appSub * 0.75)))
-        let pMid = sqrtf(max(0, avg(6, 10) / dbToLin(appMid * 0.75)))
-        let pVoc = sqrtf(max(0, avg(11, 21) / dbToLin(appVoc * 0.75)))
-        let pPre = sqrtf(max(0, avg(22, 26) / dbToLin(appPre * 0.75)))
-        let pAir = sqrtf(max(0, avg(27, 31) / dbToLin(appAir * 0.75)))
-        let total = pSub + pMid + pVoc + pPre + pAir
-        guard total >= 0.005 else { return }
-
-        let rSub = pSub / total
-        let rMid = pMid / total
-        let rVoc = pVoc / total
-        let rPres = pPre / total
-        let rAir = pAir / total
-        let rms = min(max(max(frame.overallRms, rawPeak * 0.55), 0), 1)
+    /// Smart Pre-EQ Multi-Feature Adaptive Preset Classifier:
+    /// Uses pink-noise-compensated 5-band PRE-EQ audio features + spectral brightness (`centroid`) +
+    /// transient punch (`crest`) + loudness (`rms`). Because features are measured BEFORE EQ is applied,
+    /// switching to a bass-heavy preset never creates a feedback loop or gets stuck on Pure Sub Bass.
+    private func evaluateAutoPreset(from features: PreEqAudioFeatures) {
+        guard features.isActive else { return }
 
         if !autoInitialized {
-            autoEmaSub = rSub; autoEmaMidBass = rMid; autoEmaVocal = rVoc
-            autoEmaPresence = rPres; autoEmaAir = rAir; autoEmaRms = rms
+            autoEmaSub = features.sub
+            autoEmaMidBass = features.midBass
+            autoEmaVocal = features.vocal
+            autoEmaPresence = features.presence
+            autoEmaAir = features.air
+            autoEmaRms = features.rms
+            autoEmaCrest = features.crest
+            autoEmaCentroid = features.centroid
             autoInitialized = true
         } else {
-            let a: Float = 0.14
-            autoEmaSub += a * (rSub - autoEmaSub)
-            autoEmaMidBass += a * (rMid - autoEmaMidBass)
-            autoEmaVocal += a * (rVoc - autoEmaVocal)
-            autoEmaPresence += a * (rPres - autoEmaPresence)
-            autoEmaAir += a * (rAir - autoEmaAir)
-            autoEmaRms += a * (rms - autoEmaRms)
+            // Fast 0.25s tracking at 20 FPS so Auto Mode adapts dynamically to drops, vocals, choruses & quiet bridges
+            let a: Float = 0.30
+            autoEmaSub += a * (features.sub - autoEmaSub)
+            autoEmaMidBass += a * (features.midBass - autoEmaMidBass)
+            autoEmaVocal += a * (features.vocal - autoEmaVocal)
+            autoEmaPresence += a * (features.presence - autoEmaPresence)
+            autoEmaAir += a * (features.air - autoEmaAir)
+            autoEmaRms += a * (features.rms - autoEmaRms)
+            autoEmaCrest += a * (features.crest - autoEmaCrest)
+            autoEmaCentroid += a * (features.centroid - autoEmaCentroid)
         }
 
-        let prototypes: [(String, Float, Float, Float, Float, Float, Float)] = [
-            ("podcast_clear_speech",      0.10, 0.16, 0.42, 0.21, 0.11, 0.22),
-            ("sub_bass_cannon_808",       0.36, 0.24, 0.17, 0.12, 0.11, 0.34),
-            ("punchy_club_edm",           0.29, 0.23, 0.16, 0.14, 0.18, 0.36),
-            ("rock_metal_clarity",        0.17, 0.23, 0.21, 0.23, 0.16, 0.33),
-            ("acoustic_ghazal_unplugged", 0.12, 0.18, 0.30, 0.19, 0.21, 0.24),
-            ("lofi_chill_fletcher",       0.26, 0.28, 0.23, 0.13, 0.10, 0.16),
-            ("sony_xm5_warm",             0.25, 0.27, 0.24, 0.13, 0.11, 0.28),
-            ("bollywood_hindi_vocals",    0.21, 0.22, 0.30, 0.15, 0.12, 0.29),
-            ("dolby_cinema_pro",          0.26, 0.19, 0.24, 0.17, 0.14, 0.30),
-            ("competitive_gaming_fps",    0.11, 0.15, 0.23, 0.28, 0.23, 0.26),
-            ("sennheiser_hd600_800s",     0.15, 0.17, 0.24, 0.21, 0.23, 0.25),
-            ("harman_over_ear_2018",      0.21, 0.21, 0.24, 0.18, 0.16, 0.26)
+        // Prototypes: (id, sub, midBass, vocal, presence, air, rms, crest, centroid)
+        // Calibrated for pink-noise-compensated perceptual shares where balanced music sits near (0.20, 0.20, 0.22, 0.20, 0.18).
+        let prototypes: [(String, Float, Float, Float, Float, Float, Float, Float, Float)] = [
+            ("podcast_clear_speech",      0.08, 0.15, 0.40, 0.25, 0.12, 0.30, 0.42, 0.44),
+            ("sub_bass_cannon_808",       0.35, 0.23, 0.16, 0.14, 0.12, 0.58, 0.55, 0.32),
+            ("punchy_club_edm",           0.27, 0.24, 0.15, 0.15, 0.19, 0.65, 0.60, 0.48),
+            ("rock_metal_clarity",        0.16, 0.23, 0.20, 0.24, 0.17, 0.62, 0.32, 0.52),
+            ("acoustic_ghazal_unplugged", 0.11, 0.17, 0.28, 0.21, 0.23, 0.32, 0.48, 0.56),
+            ("lofi_chill_fletcher",       0.24, 0.27, 0.24, 0.15, 0.10, 0.24, 0.28, 0.33),
+            ("sony_xm5_warm",             0.24, 0.26, 0.23, 0.15, 0.12, 0.46, 0.38, 0.37),
+            ("bollywood_hindi_vocals",    0.19, 0.21, 0.29, 0.18, 0.13, 0.48, 0.44, 0.45),
+            ("dolby_cinema_pro",          0.26, 0.19, 0.23, 0.17, 0.15, 0.45, 0.62, 0.43),
+            ("competitive_gaming_fps",    0.10, 0.14, 0.21, 0.30, 0.25, 0.42, 0.52, 0.62),
+            ("sennheiser_hd600_800s",     0.14, 0.17, 0.23, 0.22, 0.24, 0.38, 0.45, 0.58),
+            ("harman_over_ear_2018",      0.20, 0.20, 0.22, 0.20, 0.18, 0.44, 0.40, 0.48)
         ]
 
         var detected = "harman_over_ear_2018"
         var bestDist = Float.greatestFiniteMagnitude
-        for (pid, pS, pM, pV, pP, pA, pL) in prototypes {
-            let dS = (autoEmaSub - pS) * 2.4
-            let dM = (autoEmaMidBass - pM) * 1.9
-            let dV = (autoEmaVocal - pV) * 2.3
-            let dP = (autoEmaPresence - pP) * 2.1
-            let dA = (autoEmaAir - pA) * 2.1
-            let dL = (autoEmaRms - pL) * 0.7
-            let pen: Float = (pid == "harman_over_ear_2018") ? 0.0045 : 0.0
-            let dist = dS * dS + dM * dM + dV * dV + dP * dP + dA * dA + dL * dL + pen
+        var currentPresetDist = Float.greatestFiniteMagnitude
+
+        for (pid, pS, pM, pV, pP, pA, pL, pCr, pCe) in prototypes {
+            let dS = (autoEmaSub - pS) * 2.5
+            let dM = (autoEmaMidBass - pM) * 2.0
+            let dV = (autoEmaVocal - pV) * 2.4
+            let dP = (autoEmaPresence - pP) * 2.2
+            let dA = (autoEmaAir - pA) * 2.2
+            let dL = (autoEmaRms - pL) * 0.85
+            let dCr = (autoEmaCrest - pCr) * 0.90
+            let dCe = (autoEmaCentroid - pCe) * 1.45
+
+            // Guard against sub_bass_cannon_808 winning unless sub-bass genuinely dominates mid-bass & vocals
+            var penalty: Float = 0.0
+            if pid == "sub_bass_cannon_808" && (autoEmaSub < 0.27 || autoEmaSub < autoEmaMidBass * 1.12) {
+                penalty += 0.08
+            } else if pid == "harman_over_ear_2018" {
+                penalty += 0.004
+            }
+
+            let dist = dS * dS + dM * dM + dV * dV + dP * dP + dA * dA + dL * dL + dCr * dCr + dCe * dCe + penalty
+            if pid == config.activePresetId {
+                currentPresetDist = dist
+            }
             if dist < bestDist {
                 bestDist = dist
                 detected = pid
@@ -577,9 +562,16 @@ public final class EquiliserStore: ObservableObject {
             autoCandidateId = detected
             autoCandidateStreak = 1
         }
-        guard autoCandidateStreak >= 30 else { return }
+
+        // Dynamic ~1.0s reaction: confirm in 0.45s (9 ticks @ 20 FPS), or 0.25s (5 ticks) on a sharp musical transition!
+        let strongTransition = bestDist < currentPresetDist * 0.72
+        let requiredStreak = strongTransition ? 5 : 9
+        guard autoCandidateStreak >= requiredStreak else { return }
+
         let now = Date().timeIntervalSince1970
-        guard now - autoLastSwitchTime >= 3.5 else { return }
+        let minCooldown: TimeInterval = strongTransition ? 0.95 : 1.35
+        guard now - autoLastSwitchTime >= minCooldown else { return }
+
         guard let preset = MacBuiltInPresets.findById(detected) else { return }
         autoLastSwitchTime = now
         autoCandidateId = nil
@@ -780,26 +772,36 @@ public final class EquiliserStore: ObservableObject {
 
     public func toggleSystemLoopback() {
         let next = !isSystemLoopbackActive
-        if next && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    if granted {
-                        self.toggleSystemLoopback()
-                    } else {
-                        self.bannerMessage = "Microphone permission required for BlackHole loopback."
+        // On macOS 14.2+, CoreAudio Process Tap captures system audio natively with ZERO Microphone access
+        // (and ZERO orange/yellow mic dot). Only request Microphone permission on macOS < 14.2 BlackHole fallback.
+        if next {
+            if #available(macOS 14.2, *) {
+                // No Microphone prompt needed for Native System Audio Tap
+            } else if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    Task { @MainActor in
+                        guard let self = self else { return }
+                        if granted {
+                            self.toggleSystemLoopback()
+                        } else {
+                            self.bannerMessage = "Microphone permission required for BlackHole loopback."
+                        }
                     }
                 }
+                return
             }
-            return
         }
         do {
             try audioEngine.setSystemLoopbackEnabled(next, config: config)
             isSystemLoopbackActive = audioEngine.isLoopbackRunning
             reconcileDisplayTimer()
-            bannerMessage = next
-                ? "CoreAudio Loopback Active (BlackHole → Physical Output)"
-                : "CoreAudio Loopback Stopped"
+            if next {
+                bannerMessage = audioEngine.isUsingNativeProcessTap
+                    ? "Native System Audio Tap Active (No Mic • 64-bit vDSP)"
+                    : "CoreAudio Loopback Active (BlackHole → Physical Output)"
+            } else {
+                bannerMessage = "System Audio DSP Stopped"
+            }
         } catch {
             bannerMessage = error.localizedDescription
         }

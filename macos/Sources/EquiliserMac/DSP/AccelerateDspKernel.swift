@@ -1,6 +1,20 @@
 import Accelerate
 import Foundation
 
+/// Pre-EQ, pink-noise-compensated perceptual audio features for Smart Auto Preset classification.
+/// Measured BEFORE EQ is applied so active presets (like Sub-Bass Boost) never bias detection.
+public struct PreEqAudioFeatures: Equatable {
+    public let sub: Float       // 28 - 85 Hz perceptual share
+    public let midBass: Float   // 85 - 240 Hz perceptual share
+    public let vocal: Float     // 240 - 2400 Hz perceptual share
+    public let presence: Float  // 2400 - 6000 Hz perceptual share
+    public let air: Float       // 6000 - 16000 Hz perceptual share
+    public let rms: Float       // Normalized perceptual loudness (0...1)
+    public let crest: Float     // Transient / beat punch factor (0...1)
+    public let centroid: Float  // Spectral brightness (0...1)
+    public let isActive: Bool
+}
+
 /// Lock-guarded, zero-allocation realtime Apple Silicon `Accelerate` (`vDSP`) 64-bit Audio DSP Kernel.
 ///
 /// Signal Chain on Apple M-Series (`arm64` NEON/AMX):
@@ -41,6 +55,10 @@ public final class AccelerateDspKernel {
     private var hannWindow = [Float](repeating: 0.0, count: fftLength)
     private var monoRing = [Float](repeating: 0.0, count: fftLength)
     private var ringWriteIndex: Int = 0
+    private var preEqMonoRing = [Float](repeating: 0.0, count: fftLength)
+    private var preEqWriteIndex: Int = 0
+    private var preEqRmsEma: Float = 0.0
+    private var preEqPeakEma: Float = 0.0
     private var fftWindowed = [Float](repeating: 0.0, count: fftLength)
     private var fftImagZero = [Float](repeating: 0.0, count: fftLength)
     private var fftOutReal = [Float](repeating: 0.0, count: fftLength)
@@ -167,6 +185,9 @@ public final class AccelerateDspKernel {
         let count = min(frameCount, Self.maxFrames)
         let cfg = config
 
+        // Capture raw PRE-EQ input samples first so Smart Auto Mode never feeds back on its own EQ!
+        ingestPreEqSamplesLocked(left: left, right: right, count: count)
+
         if !cfg.dspEnabled {
             ingestVisualizerSamplesLocked(left: left, right: right, count: count)
             return
@@ -270,6 +291,29 @@ public final class AccelerateDspKernel {
         }
 
         ingestVisualizerSamplesLocked(left: left, right: right, count: count)
+    }
+
+    private func ingestPreEqSamplesLocked(
+        left: UnsafePointer<Float>,
+        right: UnsafePointer<Float>,
+        count: Int
+    ) {
+        var sumSq: Float = 0.0
+        var peakSignal: Float = 0.0
+        for i in 0..<count {
+            let mono = 0.5 * (left[i] + right[i])
+            preEqMonoRing[preEqWriteIndex] = mono
+            preEqWriteIndex = (preEqWriteIndex + 1) & (Self.fftLength - 1)
+            sumSq += mono * mono
+            let a = abs(mono)
+            if a > peakSignal { peakSignal = a }
+        }
+        let rms = sqrtf(sumSq / Float(max(1, count)))
+        preEqRmsEma += 0.25 * (rms - preEqRmsEma)
+        preEqPeakEma += (peakSignal > preEqPeakEma ? 0.50 : 0.14) * (peakSignal - preEqPeakEma)
+        if peakSignal > 0.0020 {
+            lastActiveAudioTimestamp = ProcessInfo.processInfo.systemUptime
+        }
     }
 
     private func ingestVisualizerSamplesLocked(
@@ -394,6 +438,95 @@ public final class AccelerateDspKernel {
             overallRms: rms < 0.005 ? 0.0 : min(max(rms, 0.0), 1.0),
             isAudioActive: active,
             phaseRad: phaseAccumulator
+        )
+    }
+
+    /// Computes pink-noise-compensated 5-band PRE-EQ perceptual audio features for Smart Auto Preset switching.
+    public func snapshotPreEqFeatures() -> PreEqAudioFeatures {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let active = (now - lastActiveAudioTimestamp) < 0.45
+        guard active, let dft = dftRealSetup else {
+            return PreEqAudioFeatures(
+                sub: 0.2, midBass: 0.2, vocal: 0.2, presence: 0.2, air: 0.2,
+                rms: 0.0, crest: 0.0, centroid: 0.4, isActive: false
+            )
+        }
+
+        for i in 0..<Self.fftLength {
+            let idx = (preEqWriteIndex + i) & (Self.fftLength - 1)
+            fftWindowed[i] = preEqMonoRing[idx] * hannWindow[i]
+        }
+        vDSP_DFT_Execute(dft, fftWindowed, fftImagZero, &fftOutReal, &fftOutImag)
+
+        let half = Self.fftLength / 2
+        let binHz = Float(sampleRate / Double(Self.fftLength))
+
+        var eSub: Float = 0, cSub: Float = 0
+        var eMid: Float = 0, cMid: Float = 0
+        var eVoc: Float = 0, cVoc: Float = 0
+        var ePre: Float = 0, cPre: Float = 0
+        var eAir: Float = 0, cAir: Float = 0
+        var weightedFreqSum: Float = 0
+        var totalWeight: Float = 0
+
+        for k in 1..<half {
+            let freq = Float(k) * binHz
+            if freq < 28.0 || freq > 16000.0 { continue }
+            let mag = hypot(fftOutReal[k], fftOutImag[k]) / Float(Self.fftLength)
+            // Pink-noise perceptual compensation (+3 dB/octave = sqrt(f / 500)) so bass doesn't drown out vocals/highs
+            let pinkComp = sqrtf(freq / 500.0)
+            let pMag = mag * pinkComp
+
+            weightedFreqSum += log2f(max(freq, 28.0) / 28.0) * pMag
+            totalWeight += pMag
+
+            if freq < 85.0 {
+                eSub += pMag; cSub += 1
+            } else if freq < 240.0 {
+                eMid += pMag; cMid += 1
+            } else if freq < 2400.0 {
+                eVoc += pMag; cVoc += 1
+            } else if freq < 6000.0 {
+                ePre += pMag; cPre += 1
+            } else {
+                eAir += pMag; cAir += 1
+            }
+        }
+
+        // Mean perceptual magnitude per band (normalized by band bin count so wide bands don't overpower narrow bands)
+        let bSub = cSub > 0 ? (eSub / cSub) * 0.72 : 0.0
+        let bMid = cMid > 0 ? (eMid / cMid) * 0.90 : 0.0
+        let bVoc = cVoc > 0 ? (eVoc / cVoc) * 1.35 : 0.0
+        let bPre = cPre > 0 ? (ePre / cPre) * 1.45 : 0.0
+        let bAir = cAir > 0 ? (eAir / cAir) * 1.55 : 0.0
+        let sumBands = bSub + bMid + bVoc + bPre + bAir
+
+        guard sumBands > 0.00008 else {
+            return PreEqAudioFeatures(
+                sub: 0.2, midBass: 0.2, vocal: 0.2, presence: 0.2, air: 0.2,
+                rms: 0.0, crest: 0.0, centroid: 0.4, isActive: false
+            )
+        }
+
+        // Log-normalized spectral centroid in [0, 1] (log2(16000/28) ≈ 9.16 octaves)
+        let normCentroid = totalWeight > 0 ? min(max((weightedFreqSum / totalWeight) / 9.16, 0.0), 1.0) : 0.45
+        let normRms = min(max(preEqRmsEma * 3.8, 0.0), 1.0)
+        let crestRaw = preEqRmsEma > 0.001 ? (preEqPeakEma / preEqRmsEma) : 1.0
+        let normCrest = min(max((crestRaw - 1.4) / 4.2, 0.0), 1.0)
+
+        return PreEqAudioFeatures(
+            sub: bSub / sumBands,
+            midBass: bMid / sumBands,
+            vocal: bVoc / sumBands,
+            presence: bPre / sumBands,
+            air: bAir / sumBands,
+            rms: normRms,
+            crest: normCrest,
+            centroid: normCentroid,
+            isActive: true
         )
     }
 }
