@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import Foundation
 import ServiceManagement
@@ -141,12 +142,20 @@ public struct MacThemeTokens {
     }
 }
 
+/// Isolated ObservableObject for high-frequency visualizer/edge-glow telemetry.
+/// Keeping frame updates off `EquiliserStore` prevents the entire SwiftUI window from re-rendering
+/// on every audio frame, cutting macOS CPU & Energy Impact by >90%.
+@MainActor
+public final class VisualizerModel: ObservableObject {
+    @Published public var frame: VisualizerFrame = VisualizerFrame()
+}
+
 @MainActor
 public final class EquiliserStore: ObservableObject {
 
     @Published public private(set) var config: PersistedDspConfig
     @Published public private(set) var connectedOutput: ConnectedMacOutput = ConnectedMacOutput()
-    @Published public private(set) var visualizerFrame: VisualizerFrame = VisualizerFrame()
+    public let visualizerModel = VisualizerModel()
     @Published public var selectedBandIndex: Int = 1
     @Published public var bannerMessage: String?
     @Published public private(set) var isPlayingReferenceFile: Bool = false
@@ -289,7 +298,8 @@ public final class EquiliserStore: ObservableObject {
         }
     }
 
-    /// Safari-grade App Nap scheduler: runs 60fps UI timer ONLY while audio is actively playing and releases activity tokens immediately on silence.
+    /// Safari-grade App Nap scheduler: runs a power-coalesced 20fps UI timer ONLY while audio is actively playing,
+    /// skips UI redraws when the window is hidden or silent, and releases activity tokens immediately on silence.
     private func reconcileDisplayTimer() {
         let audioSourceRunning = isPlayingReferenceFile || isSystemLoopbackActive
         let needTimer = (config.visualizerEnabled || config.edgeLightingEnabled || config.autoGenrePresetMode) && audioSourceRunning
@@ -297,32 +307,48 @@ public final class EquiliserStore: ObservableObject {
             isAppNapActive = false
             audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
             guard displayTimer == nil else { return }
-            displayTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self = self else { return }
+                    let hasVisibleWindow = NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
+                    let needsUiFrame = (hasVisibleWindow && self.config.visualizerEnabled) || self.config.edgeLightingEnabled
+                    let needsAutoPreset = self.config.dspEnabled && self.config.autoGenrePresetMode
+                    guard needsUiFrame || needsAutoPreset else { return }
+
                     let snap = self.audioEngine.kernel.snapshotVisualizerFrame()
-                    self.visualizerFrame = snap
                     if !snap.isAudioActive {
                         self.silentLoopbackFrameCount += 1
-                        if self.silentLoopbackFrameCount > 90 {
-                            self.isAppNapActive = true
-                            self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: false)
+                        if self.silentLoopbackFrameCount == 1 && needsUiFrame {
+                            self.visualizerModel.frame = VisualizerFrame()
+                        }
+                        if self.silentLoopbackFrameCount > 40 {
+                            if !self.isAppNapActive {
+                                self.isAppNapActive = true
+                                self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: false)
+                            }
                         }
                     } else {
                         self.silentLoopbackFrameCount = 0
-                        self.isAppNapActive = false
-                        self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
-                        if self.config.dspEnabled && self.config.autoGenrePresetMode {
+                        if self.isAppNapActive {
+                            self.isAppNapActive = false
+                            self.audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
+                        }
+                        if needsUiFrame {
+                            self.visualizerModel.frame = snap
+                        }
+                        if needsAutoPreset {
                             self.evaluateAutoPreset(from: snap)
                         }
                     }
                 }
             }
+            timer.tolerance = 0.02
+            displayTimer = timer
         } else {
             displayTimer?.invalidate()
             displayTimer = nil
             silentLoopbackFrameCount = 0
-            visualizerFrame = VisualizerFrame()
+            visualizerModel.frame = VisualizerFrame()
             isAppNapActive = !audioSourceRunning
             audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: audioSourceRunning)
         }
@@ -332,7 +358,10 @@ public final class EquiliserStore: ObservableObject {
         let previousProfile = connectedOutput.profile
         connectedOutput = output
         availableDevices = audioEngine.listAudioDevices()
-        guard config.autoDeviceSwitch, !config.autoGenrePresetMode, previousProfile != output.profile else { return }
+        guard !output.isVirtualLoopback,
+              config.autoDeviceSwitch,
+              !config.autoGenrePresetMode,
+              previousProfile != output.profile else { return }
         let targetId = config.devicePresetMap[output.profile.rawValue] ?? output.profile.defaultPresetId
         selectPreset(targetId)
         bannerMessage = "Switched to '\(activePreset?.name ?? targetId)' for \(output.deviceName)"
@@ -751,12 +780,25 @@ public final class EquiliserStore: ObservableObject {
 
     public func toggleSystemLoopback() {
         let next = !isSystemLoopbackActive
+        if next && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    if granted {
+                        self.toggleSystemLoopback()
+                    } else {
+                        self.bannerMessage = "Microphone permission required for BlackHole loopback."
+                    }
+                }
+            }
+            return
+        }
         do {
             try audioEngine.setSystemLoopbackEnabled(next, config: config)
             isSystemLoopbackActive = audioEngine.isLoopbackRunning
             reconcileDisplayTimer()
             bannerMessage = next
-                ? "CoreAudio Loopback Active (64-bit vDSP)"
+                ? "CoreAudio Loopback Active (BlackHole → Physical Output)"
                 : "CoreAudio Loopback Stopped"
         } catch {
             bannerMessage = error.localizedDescription

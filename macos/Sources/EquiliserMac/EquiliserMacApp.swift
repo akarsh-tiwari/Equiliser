@@ -13,7 +13,7 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
     func bind(store: EquiliserStore) {
         guard self.store == nil else { return }
         self.store = store
-        Publishers.CombineLatest(store.$config, store.$visualizerFrame)
+        Publishers.CombineLatest(store.$config, store.visualizerModel.$frame)
             .receive(on: RunLoop.main)
             .sink { [weak self] cfg, frame in
                 self?.bezelGlowController.sync(config: cfg, frame: frame)

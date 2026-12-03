@@ -107,9 +107,9 @@ public struct SafariTranslucentMainView: View {
             }
 
             if store.config.edgeLightingEnabled {
-                MacEdgeGlowBorderView(
+                IsolatedEdgeGlowBorderView(
                     config: store.config,
-                    frame: store.visualizerFrame,
+                    visualizerModel: store.visualizerModel,
                     cornerRadius: 12
                 )
                 .ignoresSafeArea()
@@ -616,8 +616,8 @@ public struct SafariTranslucentMainView: View {
             }
 
             if store.config.visualizerEnabled {
-                MacLiveVisualizerView(
-                    frame: store.visualizerFrame,
+                IsolatedLiveVisualizerView(
+                    visualizerModel: store.visualizerModel,
                     style: store.config.visualizerStyle,
                     palette: store.config.visualizerPalette,
                     tokens: tokens
@@ -879,5 +879,35 @@ public struct SafariTranslucentMainView: View {
         case .BLUETOOTH: return "airpodspro"
         case .USB_DAC: return "cable.connector"
         }
+    }
+}
+
+private struct IsolatedLiveVisualizerView: View {
+    @ObservedObject var visualizerModel: VisualizerModel
+    let style: VisualizerStyle
+    let palette: VisualizerPalette
+    let tokens: MacThemeTokens
+
+    var body: some View {
+        MacLiveVisualizerView(
+            frame: visualizerModel.frame,
+            style: style,
+            palette: palette,
+            tokens: tokens
+        )
+    }
+}
+
+private struct IsolatedEdgeGlowBorderView: View {
+    let config: PersistedDspConfig
+    @ObservedObject var visualizerModel: VisualizerModel
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        MacEdgeGlowBorderView(
+            config: config,
+            frame: visualizerModel.frame,
+            cornerRadius: cornerRadius
+        )
     }
 }

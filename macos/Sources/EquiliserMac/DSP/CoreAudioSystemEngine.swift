@@ -2,6 +2,290 @@ import AVFoundation
 import AudioToolbox
 import CoreAudio
 import Foundation
+import os
+
+/// Ultra-low-CPU dual-AUHAL CoreAudio loopback bridge (BlackHole 2ch -> 64-bit vDSP -> Physical Output).
+/// Avoids AVAudioEngine dual-device clock conflicts, never opens the built-in microphone, and runs
+/// `AccelerateDspKernel.processStereoInPlace` directly on CoreAudio's realtime output render thread.
+private final class CoreAudioLoopbackBridge {
+    private static let ringCapacity = 16384
+    private static let ringMask = ringCapacity - 1
+    private static let maxCallbackFrames = 4096
+
+    private let kernel: AccelerateDspKernel
+    private var inputUnit: AudioUnit?
+    private var outputUnit: AudioUnit?
+
+    private let ringLock: UnsafeMutablePointer<os_unfair_lock>
+    private let ringLeft: UnsafeMutablePointer<Float>
+    private let ringRight: UnsafeMutablePointer<Float>
+    private var writeIndex: Int = 0
+    private var readIndex: Int = 0
+
+    private let scratchLeft: UnsafeMutablePointer<Float>
+    private let scratchRight: UnsafeMutablePointer<Float>
+    private let scratchBufferList: UnsafeMutableAudioBufferListPointer
+
+    let sampleRate: Double
+
+    init(
+        inputDeviceId: AudioDeviceID,
+        outputDeviceId: AudioDeviceID,
+        sampleRate: Double,
+        kernel: AccelerateDspKernel
+    ) throws {
+        self.kernel = kernel
+        self.sampleRate = sampleRate
+
+        self.ringLock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+        self.ringLock.initialize(to: os_unfair_lock())
+        self.ringLeft = UnsafeMutablePointer<Float>.allocate(capacity: Self.ringCapacity)
+        self.ringRight = UnsafeMutablePointer<Float>.allocate(capacity: Self.ringCapacity)
+        self.ringLeft.initialize(repeating: 0.0, count: Self.ringCapacity)
+        self.ringRight.initialize(repeating: 0.0, count: Self.ringCapacity)
+
+        self.scratchLeft = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxCallbackFrames)
+        self.scratchRight = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxCallbackFrames)
+        self.scratchLeft.initialize(repeating: 0.0, count: Self.maxCallbackFrames)
+        self.scratchRight.initialize(repeating: 0.0, count: Self.maxCallbackFrames)
+        self.scratchBufferList = AudioBufferList.allocate(maximumBuffers: 2)
+
+        do {
+            try setupUnits(inputDeviceId: inputDeviceId, outputDeviceId: outputDeviceId)
+        } catch {
+            stopAndDispose()
+            throw error
+        }
+    }
+
+    deinit {
+        stopAndDispose()
+        free(scratchBufferList.unsafeMutablePointer)
+        scratchLeft.deallocate()
+        scratchRight.deallocate()
+        ringLeft.deallocate()
+        ringRight.deallocate()
+        ringLock.deallocate()
+    }
+
+    private func setupUnits(inputDeviceId: AudioDeviceID, outputDeviceId: AudioDeviceID) throws {
+        var desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        guard let component = AudioComponentFindNext(nil, &desc) else {
+            throw Self.makeError(20, "CoreAudio HALOutput component unavailable.")
+        }
+
+        var inUnit: AudioUnit?
+        var outUnit: AudioUnit?
+        var status = AudioComponentInstanceNew(component, &inUnit)
+        guard status == noErr, let inAU = inUnit else {
+            throw Self.makeError(21, "Failed to create input AUHAL (\(status)).")
+        }
+        status = AudioComponentInstanceNew(component, &outUnit)
+        guard status == noErr, let outAU = outUnit else {
+            AudioComponentInstanceDispose(inAU)
+            throw Self.makeError(22, "Failed to create output AUHAL (\(status)).")
+        }
+        self.inputUnit = inAU
+        self.outputUnit = outAU
+
+        var enableIO: UInt32 = 1
+        var disableIO: UInt32 = 0
+        let u32Size = UInt32(MemoryLayout<UInt32>.size)
+        let devSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+
+        // Configure Input AUHAL (BlackHole 2ch only: bus 1 input ON, bus 0 output OFF)
+        try check(AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enableIO, u32Size), "in EnableIO(1)")
+        try check(AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disableIO, u32Size), "in EnableIO(0)")
+        var inDev = inputDeviceId
+        try check(AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &inDev, devSize), "in CurrentDevice")
+
+        // Configure Output AUHAL (Physical speakers/headphones only: bus 0 output ON, bus 1 input OFF)
+        try check(AudioUnitSetProperty(outAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enableIO, u32Size), "out EnableIO(0)")
+        try check(AudioUnitSetProperty(outAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &disableIO, u32Size), "out EnableIO(1)")
+        var outDev = outputDeviceId
+        try check(AudioUnitSetProperty(outAU, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &outDev, devSize), "out CurrentDevice")
+
+        // Query each device's actual hardware sample rate so AUHAL never throws -10868 on Bluetooth (44.1 kHz)
+        var inHwAsbd = AudioStreamBasicDescription()
+        var outHwAsbd = AudioStreamBasicDescription()
+        var asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        _ = AudioUnitGetProperty(inAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &inHwAsbd, &asbdSize)
+        asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        _ = AudioUnitGetProperty(outAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &outHwAsbd, &asbdSize)
+
+        let inRate = inHwAsbd.mSampleRate > 0 ? inHwAsbd.mSampleRate : sampleRate
+        let outRate = outHwAsbd.mSampleRate > 0 ? outHwAsbd.mSampleRate : sampleRate
+
+        // Non-interleaved Float32 stereo stream format matching each unit's actual hardware sample rate
+        var inAsbd = AudioStreamBasicDescription(
+            mSampleRate: inRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: UInt32(MemoryLayout<Float>.size),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(MemoryLayout<Float>.size),
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var outAsbd = inAsbd
+        outAsbd.mSampleRate = outRate
+
+        asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try check(AudioUnitSetProperty(inAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &inAsbd, asbdSize), "in StreamFormat")
+        try check(AudioUnitSetProperty(outAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &outAsbd, asbdSize), "out StreamFormat")
+
+        let refCon = Unmanaged.passUnretained(self).toOpaque()
+        var inCb = AURenderCallbackStruct(inputProc: Self.inputCallback, inputProcRefCon: refCon)
+        try check(
+            AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &inCb, UInt32(MemoryLayout<AURenderCallbackStruct>.size)),
+            "in SetInputCallback"
+        )
+
+        var outCb = AURenderCallbackStruct(inputProc: Self.outputCallback, inputProcRefCon: refCon)
+        try check(
+            AudioUnitSetProperty(outAU, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &outCb, UInt32(MemoryLayout<AURenderCallbackStruct>.size)),
+            "out SetRenderCallback"
+        )
+
+        try check(AudioUnitInitialize(inAU), "in Initialize")
+        try check(AudioUnitInitialize(outAU), "out Initialize")
+        try check(AudioOutputUnitStart(inAU), "in Start")
+        try check(AudioOutputUnitStart(outAU), "out Start")
+    }
+
+    func stopAndDispose() {
+        if let inAU = inputUnit {
+            AudioOutputUnitStop(inAU)
+            AudioUnitUninitialize(inAU)
+            AudioComponentInstanceDispose(inAU)
+            inputUnit = nil
+        }
+        if let outAU = outputUnit {
+            AudioOutputUnitStop(outAU)
+            AudioUnitUninitialize(outAU)
+            AudioComponentInstanceDispose(outAU)
+            outputUnit = nil
+        }
+    }
+
+    private static let inputCallback: AURenderCallback = { inRefCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, _ in
+        let bridge = Unmanaged<CoreAudioLoopbackBridge>.fromOpaque(inRefCon).takeUnretainedValue()
+        return bridge.handleInput(
+            ioActionFlags: ioActionFlags,
+            inTimeStamp: inTimeStamp,
+            inBusNumber: inBusNumber,
+            inNumberFrames: inNumberFrames
+        )
+    }
+
+    private static let outputCallback: AURenderCallback = { inRefCon, _, _, _, inNumberFrames, ioData in
+        let bridge = Unmanaged<CoreAudioLoopbackBridge>.fromOpaque(inRefCon).takeUnretainedValue()
+        return bridge.handleOutput(inNumberFrames: inNumberFrames, ioData: ioData)
+    }
+
+    private func handleInput(
+        ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+        inTimeStamp: UnsafePointer<AudioTimeStamp>,
+        inBusNumber: UInt32,
+        inNumberFrames: UInt32
+    ) -> OSStatus {
+        guard let inAU = inputUnit else { return noErr }
+        let frames = Int(inNumberFrames)
+        guard frames > 0 && frames <= Self.maxCallbackFrames else { return noErr }
+
+        let byteSize = UInt32(frames * MemoryLayout<Float>.size)
+        scratchBufferList[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: byteSize, mData: scratchLeft)
+        scratchBufferList[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: byteSize, mData: scratchRight)
+
+        let status = AudioUnitRender(
+            inAU,
+            ioActionFlags,
+            inTimeStamp,
+            inBusNumber,
+            inNumberFrames,
+            scratchBufferList.unsafeMutablePointer
+        )
+        guard status == noErr else { return status }
+
+        os_unfair_lock_lock(ringLock)
+        var w = writeIndex
+        for i in 0..<frames {
+            let idx = w & Self.ringMask
+            ringLeft[idx] = scratchLeft[i]
+            ringRight[idx] = scratchRight[i]
+            w += 1
+        }
+        writeIndex = w
+        // Prevent clock-drift latency buildup (cap buffered frames to ~21 ms)
+        if writeIndex - readIndex > 4096 {
+            readIndex = writeIndex - 1024
+        }
+        os_unfair_lock_unlock(ringLock)
+        return noErr
+    }
+
+    private func handleOutput(
+        inNumberFrames: UInt32,
+        ioData: UnsafeMutablePointer<AudioBufferList>?
+    ) -> OSStatus {
+        guard let ioData = ioData else { return noErr }
+        let frames = Int(inNumberFrames)
+        guard frames > 0 else { return noErr }
+
+        let abl = UnsafeMutableAudioBufferListPointer(ioData)
+        guard abl.count >= 1,
+              let leftPtr = abl[0].mData?.assumingMemoryBound(to: Float.self) else {
+            return noErr
+        }
+        let rightPtr: UnsafeMutablePointer<Float>? = abl.count >= 2
+            ? abl[1].mData?.assumingMemoryBound(to: Float.self)
+            : nil
+
+        os_unfair_lock_lock(ringLock)
+        let available = writeIndex - readIndex
+        if available >= frames {
+            var r = readIndex
+            for i in 0..<frames {
+                let idx = r & Self.ringMask
+                leftPtr[i] = ringLeft[idx]
+                rightPtr?[i] = ringRight[idx]
+                r += 1
+            }
+            readIndex = r
+        } else {
+            for i in 0..<frames {
+                leftPtr[i] = 0.0
+                rightPtr?[i] = 0.0
+            }
+        }
+        os_unfair_lock_unlock(ringLock)
+
+        // Real 64-bit Apple Silicon vDSP EQ + Sub-Bass + MBC + Width + 8D Orbit + Limiter!
+        kernel.processStereoInPlace(
+            left: leftPtr,
+            right: rightPtr ?? leftPtr,
+            frameCount: frames
+        )
+        return noErr
+    }
+
+    private func check(_ status: OSStatus, _ step: String) throws {
+        if status != noErr {
+            throw Self.makeError(Int(status), "CoreAudio \(step) failed (OSStatus \(status)).")
+        }
+    }
+
+    private static func makeError(_ code: Int, _ msg: String) -> NSError {
+        NSError(domain: "EquiliserCoreAudio", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
+    }
+}
 
 public struct AudioDeviceDescriptor: Identifiable, Equatable {
     public let id: AudioDeviceID
@@ -36,6 +320,8 @@ public final class CoreAudioSystemEngine {
 
     private var onOutputChanged: ((ConnectedMacOutput) -> Void)?
     private var propertyListenerBlock: AudioObjectPropertyListenerBlock?
+    private var previousDefaultOutputDeviceId: AudioDeviceID?
+    private var loopbackBridge: CoreAudioLoopbackBridge?
 
     public init(onOutputChanged: ((ConnectedMacOutput) -> Void)? = nil) {
         self.onOutputChanged = onOutputChanged
@@ -76,8 +362,13 @@ public final class CoreAudioSystemEngine {
     }
 
     public func syncParameters(_ config: PersistedDspConfig) {
-        let outFormat = engine.outputNode.outputFormat(forBus: 0)
-        let sr = outFormat.sampleRate > 0 ? outFormat.sampleRate : 48000.0
+        let sr: Double
+        if let bridge = loopbackBridge {
+            sr = bridge.sampleRate
+        } else {
+            let outFormat = engine.outputNode.outputFormat(forBus: 0)
+            sr = outFormat.sampleRate > 0 ? outFormat.sampleRate : 48000.0
+        }
         kernel.updateConfig(config, sampleRate: sr)
 
         guard let eqNode = dspUnitNode else { return }
@@ -164,30 +455,73 @@ public final class CoreAudioSystemEngine {
 
     public func setSystemLoopbackEnabled(_ enabled: Bool, config: PersistedDspConfig) throws {
         if enabled == isLoopbackRunning { return }
-        guard let eqNode = dspUnitNode else { return }
 
         if enabled {
-            let inputNode = engine.inputNode
-            let inputFormat = inputNode.inputFormat(forBus: 0)
-            guard inputFormat.channelCount > 0 && inputFormat.sampleRate > 0 else {
+            let authStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+            if authStatus == .denied || authStatus == .restricted {
                 throw NSError(
                     domain: "EquiliserCoreAudio",
-                    code: 10,
-                    userInfo: [NSLocalizedDescriptionKey: "No active CoreAudio input stream found."]
+                    code: 11,
+                    userInfo: [NSLocalizedDescriptionKey: "Microphone permission denied. Enable Equiliser in System Settings → Privacy & Security → Microphone."]
                 )
             }
+
+            guard let blackHoleDevice = findBlackHoleInputDevice() else {
+                throw NSError(
+                    domain: "EquiliserCoreAudio",
+                    code: 12,
+                    userInfo: [NSLocalizedDescriptionKey: "No virtual loopback driver (BlackHole 2ch) found."]
+                )
+            }
+            guard let physicalOutputId = findPhysicalOutputDevice() else {
+                throw NSError(
+                    domain: "EquiliserCoreAudio",
+                    code: 13,
+                    userInfo: [NSLocalizedDescriptionKey: "No physical output device (Speakers / Headphones) found."]
+                )
+            }
+
+            // Stop AVAudioEngine file player so it does not compete or keep extra audio threads running
             if engine.isRunning {
+                playerNode.stop()
+                isPlayingFile = false
                 engine.stop()
             }
-            engine.connect(inputNode, to: eqNode, format: nil)
-            syncParameters(config)
-            engine.prepare()
-            try engine.start()
-            beginLowLatencyActivityIfNeeded()
-            isLoopbackRunning = true
+
+            // Match BlackHole 2ch sample rate to the physical output device (e.g. 44.1 kHz Bluetooth or 48 kHz Speakers)
+            let targetRate = nominalSampleRate(for: physicalOutputId)
+            if abs(nominalSampleRate(for: blackHoleDevice.id) - targetRate) > 1.0 {
+                setNominalSampleRate(targetRate, for: blackHoleDevice.id)
+                Thread.sleep(forTimeInterval: 0.08)
+            }
+            kernel.updateConfig(config, sampleRate: targetRate)
+
+            // Route macOS system output into BlackHole 2ch so all apps feed our 64-bit vDSP bridge
+            let currentDefaultOut = defaultOutputDeviceId()
+            if currentDefaultOut != blackHoleDevice.id {
+                previousDefaultOutputDeviceId = currentDefaultOut
+                _ = setDefaultOutputDevice(blackHoleDevice.id)
+            }
+
+            do {
+                let bridge = try CoreAudioLoopbackBridge(
+                    inputDeviceId: blackHoleDevice.id,
+                    outputDeviceId: physicalOutputId,
+                    sampleRate: targetRate,
+                    kernel: kernel
+                )
+                self.loopbackBridge = bridge
+                self.isLoopbackRunning = true
+                beginLowLatencyActivityIfNeeded()
+            } catch {
+                restorePreviousDefaultOutputIfNeeded()
+                throw error
+            }
         } else {
-            engine.disconnectNodeOutput(engine.inputNode)
+            loopbackBridge?.stopAndDispose()
+            loopbackBridge = nil
             isLoopbackRunning = false
+            restorePreviousDefaultOutputIfNeeded()
             endActivityIfIdle()
         }
     }
@@ -195,20 +529,24 @@ public final class CoreAudioSystemEngine {
     public func shutdownAll() {
         playerNode.stop()
         isPlayingFile = false
+        loopbackBridge?.stopAndDispose()
+        loopbackBridge = nil
         isLoopbackRunning = false
         engine.mainMixerNode.removeTap(onBus: 0)
         if engine.isRunning {
             engine.stop()
         }
+        restorePreviousDefaultOutputIfNeeded()
         endActivityIfIdle()
         unregisterDefaultOutputDeviceListener()
     }
 
     private func beginLowLatencyActivityIfNeeded() {
         guard activityToken == nil else { return }
+        // Avoid .latencyCritical so Apple Silicon stays on efficient E-cores instead of boosting P-cores!
         activityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .latencyCritical],
-            reason: "Equiliser Apple Silicon Realtime CoreAudio DSP"
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Equiliser Apple Silicon CoreAudio DSP"
         )
     }
 
@@ -333,6 +671,92 @@ public final class CoreAudioSystemEngine {
         }
     }
 
+    private func defaultOutputDeviceId() -> AudioDeviceID? {
+        var deviceId = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceId
+        )
+        return (status == noErr && deviceId != kAudioObjectUnknown) ? deviceId : nil
+    }
+
+    private func setDefaultOutputDevice(_ deviceId: AudioDeviceID) -> OSStatus {
+        var id = deviceId
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        return AudioObjectSetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<AudioDeviceID>.size),
+            &id
+        )
+    }
+
+    private func restorePreviousDefaultOutputIfNeeded() {
+        guard let prevOut = previousDefaultOutputDeviceId else { return }
+        _ = setDefaultOutputDevice(prevOut)
+        _ = setAudioUnitDevice(engine.outputNode.audioUnit, deviceId: prevOut)
+        previousDefaultOutputDeviceId = nil
+    }
+
+    private func setAudioUnitDevice(_ audioUnit: AudioUnit?, deviceId: AudioDeviceID) -> OSStatus {
+        guard let unit = audioUnit else { return kAudioUnitErr_Uninitialized }
+        var id = deviceId
+        return AudioUnitSetProperty(
+            unit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &id,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+    }
+
+    private func isVirtualDevice(_ id: AudioDeviceID) -> Bool {
+        let name = (deviceName(for: id) ?? "").lowercased()
+        let transport = transportType(for: id)
+        return transport == kAudioDeviceTransportTypeVirtual ||
+            name.contains("blackhole") ||
+            name.contains("soundflower") ||
+            name.contains("loopback")
+    }
+
+    private func findBlackHoleInputDevice() -> AudioDeviceDescriptor? {
+        let devices = listAudioDevices().filter { $0.isInput && $0.isVirtualLoopback }
+        return devices.first(where: { $0.name.lowercased().contains("blackhole") }) ?? devices.first
+    }
+
+    private func findPhysicalOutputDevice() -> AudioDeviceID? {
+        if let current = defaultOutputDeviceId(),
+           !isVirtualDevice(current),
+           channelCount(for: current, scope: kAudioDevicePropertyScopeOutput) > 0 {
+            return current
+        }
+        let physicalOutputs = listAudioDevices().filter {
+            !$0.isVirtualLoopback && channelCount(for: $0.id, scope: kAudioDevicePropertyScopeOutput) > 0
+        }
+        // Prefer external/headphones/Bluetooth/USB over built-in speakers if available.
+        return physicalOutputs.first(where: {
+            let lower = $0.name.lowercased()
+            return !lower.contains("macbook") && !lower.contains("built-in")
+        })?.id ?? physicalOutputs.first?.id
+    }
+
     private func deviceName(for id: AudioDeviceID) -> String? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertyName,
@@ -369,6 +793,23 @@ public final class CoreAudioSystemEngine {
         var size = UInt32(MemoryLayout<Float64>.size)
         AudioObjectGetPropertyData(id, &address, 0, nil, &size, &rate)
         return rate > 0 ? rate : 48000.0
+    }
+
+    private func setNominalSampleRate(_ sampleRate: Double, for id: AudioDeviceID) {
+        var rate = Float64(sampleRate)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectSetPropertyData(
+            id,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<Float64>.size),
+            &rate
+        )
     }
 
     private func channelCount(for id: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
