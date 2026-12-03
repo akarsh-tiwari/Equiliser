@@ -8,6 +8,7 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
     let bezelGlowController = MacBezelEdgeGlowController()
     private var cancellables = Set<AnyCancellable>()
     private var closeObserver: NSObjectProtocol?
+    private var cmdQMonitor: Any?
 
     func bind(store: EquiliserStore) {
         guard self.store == nil else { return }
@@ -37,6 +38,20 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+
+        cmdQMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "q" {
+                if self?.store?.config.permanentBackgroundMode == true {
+                    for win in NSApp.windows where win.isVisible && win.canBecomeMain {
+                        win.close()
+                    }
+                    NSApp.setActivationPolicy(.accessory)
+                    return nil
+                }
+            }
+            return event
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -49,6 +64,10 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
         if let obs = closeObserver {
             NotificationCenter.default.removeObserver(obs)
             closeObserver = nil
+        }
+        if let monitor = cmdQMonitor {
+            NSEvent.removeMonitor(monitor)
+            cmdQMonitor = nil
         }
         bezelGlowController.detach()
         store?.shutdownForTermination()
@@ -70,21 +89,6 @@ struct EquiliserMacApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .commands {
-            CommandGroup(replacing: .appTermination) {
-                Button(store.config.permanentBackgroundMode ? "Close Window (Keep in Menu Bar)" : "Quit Equiliser DSP") {
-                    if store.config.permanentBackgroundMode {
-                        for window in NSApp.windows where window.isVisible && window.canBecomeMain {
-                            window.close()
-                        }
-                        NSApp.setActivationPolicy(.accessory)
-                    } else {
-                        NSApplication.shared.terminate(nil)
-                    }
-                }
-                .keyboardShortcut("q", modifiers: .command)
-            }
-        }
 
         MenuBarExtra(
             "Equiliser DSP",
