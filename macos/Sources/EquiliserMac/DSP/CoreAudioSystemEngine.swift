@@ -176,11 +176,13 @@ public final class CoreAudioSystemEngine {
                     userInfo: [NSLocalizedDescriptionKey: "No active CoreAudio input stream found."]
                 )
             }
-            engine.connect(inputNode, to: eqNode, format: inputFormat)
-            syncParameters(config)
-            if !engine.isRunning {
-                try engine.start()
+            if engine.isRunning {
+                engine.stop()
             }
+            engine.connect(inputNode, to: eqNode, format: nil)
+            syncParameters(config)
+            engine.prepare()
+            try engine.start()
             beginLowLatencyActivityIfNeeded()
             isLoopbackRunning = true
         } else {
