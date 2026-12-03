@@ -10,6 +10,9 @@ export class AudioPreviewController {
     this.filters = [];
     this.preampNode = null;
     this.bassNode = null;
+    this.pannerNode = null;
+    this.orbitLfo = null;
+    this.orbitDepthGain = null;
     this.limiterNode = null;
     this.analyser = null;
     this.isPreviewing = false;
@@ -34,6 +37,16 @@ export class AudioPreviewController {
         return node;
       });
 
+      this.pannerNode = this.ctx.createStereoPanner();
+      this.orbitLfo = this.ctx.createOscillator();
+      this.orbitLfo.type = "sine";
+      this.orbitLfo.frequency.value = 0.14;
+      this.orbitDepthGain = this.ctx.createGain();
+      this.orbitDepthGain.gain.value = 0;
+      this.orbitLfo.connect(this.orbitDepthGain);
+      this.orbitDepthGain.connect(this.pannerNode.pan);
+      this.orbitLfo.start();
+
       this.limiterNode = this.ctx.createDynamicsCompressor();
       this.limiterNode.threshold.value = -0.5;
       this.limiterNode.knee.value = 0;
@@ -51,7 +64,8 @@ export class AudioPreviewController {
         prev.connect(f);
         prev = f;
       }
-      prev.connect(this.limiterNode);
+      prev.connect(this.pannerNode);
+      this.pannerNode.connect(this.limiterNode);
       this.limiterNode.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
     }
@@ -97,6 +111,13 @@ export class AudioPreviewController {
     const preampDb = computeEffectivePreampDb(cfg);
     this.preampNode.gain.setTargetAtTime(Math.pow(10, preampDb / 20), now, 0.015);
     this.bassNode.gain.setTargetAtTime(((cfg.bassBoostPercent || 0) / 100) * 9, now, 0.015);
+    if (this.pannerNode && this.orbitLfo && this.orbitDepthGain) {
+      const bal = Math.max(-1, Math.min(1, (cfg.stereoBalance || 0) / 100));
+      this.pannerNode.pan.setTargetAtTime(bal, now, 0.02);
+      this.orbitLfo.frequency.setTargetAtTime(Math.max(0.05, Math.min(0.5, cfg.orbit3dSpeedHz || 0.14)), now, 0.02);
+      const depth = cfg.orbit3dEnabled ? Math.max(0.15, Math.min(1, (cfg.orbit3dDepthPercent || 80) / 100)) : 0;
+      this.orbitDepthGain.gain.setTargetAtTime(depth, now, 0.02);
+    }
     (cfg.bands || []).forEach((b, idx) => {
       if (this.filters[idx]) {
         this.filters[idx].gain.setTargetAtTime(b.enabled ? b.gainDb : 0, now, 0.015);

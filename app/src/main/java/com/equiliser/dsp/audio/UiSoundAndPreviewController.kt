@@ -34,6 +34,8 @@ class UiSoundAndPreviewController(context: Context) {
 
     private var previewPlayer: MediaPlayer? = null
     private var previewSessionId: Int = -1
+    private var lastLeftVol: Float = 1.0f
+    private var lastRightVol: Float = 1.0f
 
     private val _isPreviewPlaying = MutableStateFlow(false)
     val isPreviewPlaying: StateFlow<Boolean> = _isPreviewPlaying.asStateFlow()
@@ -72,6 +74,8 @@ class UiSoundAndPreviewController(context: Context) {
         }
 
         val started = runCatching {
+            mp.isLooping = true
+            mp.setVolume(lastLeftVol, lastRightVol)
             mp.start()
             true
         }.getOrDefault(false)
@@ -100,6 +104,18 @@ class UiSoundAndPreviewController(context: Context) {
         }
         if (sid > 0) {
             dspEngine?.onAppAudioSessionClosed(sid)
+        }
+    }
+
+    @Synchronized
+    fun applyStereoVolumes(left: Float, right: Float) {
+        lastLeftVol = left.coerceIn(0f, 1f)
+        lastRightVol = right.coerceIn(0f, 1f)
+        val player = previewPlayer ?: return
+        runCatching {
+            if (player.isPlaying) {
+                player.setVolume(lastLeftVol, lastRightVol)
+            }
         }
     }
 

@@ -24,13 +24,22 @@ import com.equiliser.dsp.security.RuntimeIntegrityGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Low-latency system AudioFX DSP engine built on `DynamicsProcessing` (API 28+) with
@@ -112,6 +121,13 @@ class DspEngineManager(context: Context) {
 
     private val _isCallActiveFlow = MutableStateFlow(false)
     val isCallActiveFlow: StateFlow<Boolean> = _isCallActiveFlow.asStateFlow()
+
+    private val _stereoVolumesFlow = MutableStateFlow(1.0f to 1.0f)
+    val stereoVolumesFlow: StateFlow<Pair<Float, Float>> = _stereoVolumesFlow.asStateFlow()
+
+    private var orbitJob: Job? = null
+    private var orbitPhaseRad: Double = 0.0
+    private var lastOrbitTickMs: Long = 0L
 
     private var playbackCallbackRegistered = false
     private var modeListenerRegistered = false
@@ -206,6 +222,9 @@ class DspEngineManager(context: Context) {
 
     fun stopAndReleaseAllImmediate() {
         sessionSuspended = true
+        orbitJob?.cancel()
+        orbitJob = null
+        _stereoVolumesFlow.value = 1.0f to 1.0f
         mainHandler.removeCallbacksAndMessages(null)
         _isAudioPlayingFlow.value = false
         _isCallActiveFlow.value = false
@@ -237,7 +256,6 @@ class DspEngineManager(context: Context) {
     }
 
     fun preferredVisualizerSessionId(): Int {
-        if (activeBundles.containsKey(GLOBAL_SESSION_ID)) return GLOBAL_SESSION_ID
         return knownAppSessions.keys.maxOrNull() ?: GLOBAL_SESSION_ID
     }
 
@@ -272,7 +290,123 @@ class DspEngineManager(context: Context) {
             if (config.dspEnabled) {
                 applyParametersToAllBundles(config)
             }
+            reconcileOrbitLoop()
             publishSessionSnapshot()
+        }
+    }
+
+    private fun computeChannelSpatialOffsets(
+        config: PersistedDspConfig,
+        phaseRad: Double,
+        isCallVoice: Boolean
+    ): Triple<Float, Float, Float> {
+        if (!config.dspEnabled || isCallVoice) {
+            _stereoVolumesFlow.value = 1.0f to 1.0f
+            return Triple(0f, 0f, 0f)
+        }
+        val bal = (config.stereoBalance.coerceIn(-100f, 100f)) / 100f
+        val orbitPan = if (config.orbit3dEnabled) {
+            (sin(phaseRad).toFloat()) * (config.orbit3dDepthPercent.coerceIn(15f, 100f) / 100f)
+        } else {
+            0f
+        }
+        val pan = (orbitPan + bal).coerceIn(-1f, 1f)
+        if (abs(pan) < 0.01f && !config.orbit3dEnabled) {
+            _stereoVolumesFlow.value = 1.0f to 1.0f
+            return Triple(0f, 0f, 0f)
+        }
+
+        // Smooth ear-to-ear constant-power & interaural level difference (-16.5 dB far ear, +1.8 dB near ear)
+        val leftDb = if (pan > 0f) (-16.5f * pan) else (-1.8f * pan)
+        val rightDb = if (pan < 0f) (16.5f * pan) else (1.8f * pan)
+
+        val leftLin = min(1.0f, max(0.08f, if (pan > 0f) 1.0f - 0.88f * pan else 1.0f))
+        val rightLin = min(1.0f, max(0.08f, if (pan < 0f) 1.0f + 0.88f * pan else 1.0f))
+        _stereoVolumesFlow.value = leftLin to rightLin
+        return Triple(leftDb, rightDb, pan)
+    }
+
+    private fun reconcileOrbitLoop() {
+        val cfg = latestConfig
+        val isCall = _isCallActiveFlow.value && cfg.callClarityEnabled
+        val playbackActive = _isAudioPlayingFlow.value ||
+            knownAppSessions.isNotEmpty() ||
+            runCatching { audioManager.isMusicActive }.getOrDefault(false)
+
+        val shouldSpin = !sessionSuspended && cfg.dspEnabled && cfg.orbit3dEnabled && !isCall &&
+            (!cfg.ultraLowBatteryMode || playbackActive)
+
+        if (!shouldSpin) {
+            orbitJob?.cancel()
+            orbitJob = null
+            computeChannelSpatialOffsets(cfg, orbitPhaseRad, isCall)
+            return
+        }
+        if (orbitJob?.isActive == true) return
+
+        lastOrbitTickMs = android.os.SystemClock.elapsedRealtime()
+        orbitJob = dspScope.launch {
+            while (isActive && !sessionSuspended) {
+                val curCfg = latestConfig
+                val callNow = _isCallActiveFlow.value && curCfg.callClarityEnabled
+                val activeNow = _isAudioPlayingFlow.value ||
+                    knownAppSessions.isNotEmpty() ||
+                    runCatching { audioManager.isMusicActive }.getOrDefault(false)
+                if (!curCfg.dspEnabled || !curCfg.orbit3dEnabled || callNow || (curCfg.ultraLowBatteryMode && !activeNow)) {
+                    computeChannelSpatialOffsets(curCfg, orbitPhaseRad, callNow)
+                    break
+                }
+                val now = android.os.SystemClock.elapsedRealtime()
+                val dtSec = ((now - lastOrbitTickMs).coerceIn(10L, 120L)) / 1000.0
+                lastOrbitTickMs = now
+                val speedHz = curCfg.orbit3dSpeedHz.coerceIn(0.05f, 0.50f).toDouble()
+                orbitPhaseRad = (orbitPhaseRad + 2.0 * PI * speedHz * dtSec) % (2.0 * PI)
+
+                val runtimeCfg = resolveEffectiveRuntimeConfig(curCfg)
+                val effPreamp = BiquadMath.effectivePreampDb(
+                    manualPreampDb = runtimeCfg.preampDb,
+                    autoPreamp = runtimeCfg.autoPreamp,
+                    bands = runtimeCfg.bands,
+                    bassBoostPercent = runtimeCfg.bassBoostPercent
+                )
+                val (leftOffDb, rightOffDb, pan) = computeChannelSpatialOffsets(runtimeCfg, orbitPhaseRad, false)
+                val frontBack = cos(orbitPhaseRad).toFloat() // +1 front presence, -1 behind-head warmth
+                val (_, basePostGains) = BiquadMath.synthesizeStageGains(
+                    preCenters = preCenters,
+                    postCenters = postCenters,
+                    bands = runtimeCfg.bands,
+                    bassBoostPercent = runtimeCfg.bassBoostPercent,
+                    stageMode = runtimeCfg.stageMode
+                )
+
+                for (bundle in activeBundles.values) {
+                    val dp = bundle.dynamics ?: continue
+                    val postEq = bundle.postEq ?: continue
+                    runCatching {
+                        dp.setInputGainbyChannel(0, effPreamp + leftOffDb)
+                        dp.setInputGainbyChannel(1, effPreamp + rightOffDb)
+                        // Apply psychoacoustic HRTF pinna head-shadow (>1.6 kHz) per ear so both speakers & earphones project 3D space
+                        for (i in basePostGains.indices) {
+                            val fc = postCenters[i]
+                            val hrtfWeight = if (fc >= 1600f) min(1f, (fc - 1600f) / 4400f) else 0f
+                            val elevDb = frontBack * 1.4f * hrtfWeight
+                            val leftHrtf = (if (pan > 0f) -5.5f * pan else -1.8f * pan) * hrtfWeight + elevDb
+                            postEq.setBand(i, DynamicsProcessing.EqBand(true, postCutoffs[i], basePostGains[i] + leftHrtf))
+                        }
+                        dp.setPostEqByChannelIndex(0, postEq)
+
+                        for (i in basePostGains.indices) {
+                            val fc = postCenters[i]
+                            val hrtfWeight = if (fc >= 1600f) min(1f, (fc - 1600f) / 4400f) else 0f
+                            val elevDb = frontBack * 1.4f * hrtfWeight
+                            val rightHrtf = (if (pan < 0f) 5.5f * pan else 1.8f * pan) * hrtfWeight + elevDb
+                            postEq.setBand(i, DynamicsProcessing.EqBand(true, postCutoffs[i], basePostGains[i] + rightHrtf))
+                        }
+                        dp.setPostEqByChannelIndex(1, postEq)
+                    }
+                }
+                delay(40L)
+            }
         }
     }
 
@@ -513,9 +647,10 @@ class DspEngineManager(context: Context) {
             if (isCallVoice) -0.5f else DspConstants.LIMITER_THRESHOLD_DBFS,
             0.0f
         )
-        val virtStrength = ((config.virtualizerPercent.coerceIn(0f, 100f) / 100f) * 1000f)
+        val baseVirt = ((config.virtualizerPercent.coerceIn(0f, 100f) / 100f) * 1000f)
             .roundToInt()
             .coerceIn(0, 1000)
+        val virtStrength = (if (config.orbit3dEnabled && !isCallVoice) max(baseVirt, 780) else baseVirt)
             .toShort()
 
         val playbackActive = _isAudioPlayingFlow.value ||
@@ -555,7 +690,9 @@ class DspEngineManager(context: Context) {
                 if (dp.enabled != enabled) {
                     dp.enabled = enabled
                 }
-                dp.setInputGainAllChannelsTo(effectivePreampDb)
+                val (leftOffDb, rightOffDb, _) = computeChannelSpatialOffsets(runtimeConfig, orbitPhaseRad, isCallVoice)
+                dp.setInputGainbyChannel(0, effectivePreampDb + leftOffDb)
+                dp.setInputGainbyChannel(1, effectivePreampDb + rightOffDb)
 
                 for (i in preGains.indices) {
                     bundle.preEq.setBand(i, DynamicsProcessing.EqBand(true, preCutoffs[i], preGains[i]))

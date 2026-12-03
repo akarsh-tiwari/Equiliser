@@ -102,47 +102,66 @@ test("WasapiBridge degrades gracefully when native addon is not built", () => {
 
 test("Smart Auto Preset Mode classifies audio genres & enforces streak/cooldown hysteresis", () => {
   assert.equal(
-    classifyAudioRatiosToPresetId({ sub: 0.08, midBass: 0.14, vocal: 0.54, presence: 0.14, air: 0.10, rms: 0.22 }),
+    classifyAudioRatiosToPresetId({ sub: 0.10, midBass: 0.16, vocal: 0.42, presence: 0.21, air: 0.11, punch: 0.02, rms: 0.22 }),
     "podcast_clear_speech"
   );
   assert.equal(
-    classifyAudioRatiosToPresetId({ sub: 0.42, midBass: 0.22, vocal: 0.16, presence: 0.10, air: 0.10, rms: 0.35 }),
+    classifyAudioRatiosToPresetId({ sub: 0.36, midBass: 0.24, vocal: 0.17, presence: 0.12, air: 0.11, punch: 0.07, rms: 0.34 }),
     "sub_bass_cannon_808"
   );
   assert.equal(
-    classifyAudioRatiosToPresetId({ sub: 0.26, midBass: 0.24, vocal: 0.18, presence: 0.14, air: 0.18, rms: 0.30 }),
+    classifyAudioRatiosToPresetId({ sub: 0.29, midBass: 0.23, vocal: 0.16, presence: 0.14, air: 0.18, punch: 0.07, rms: 0.36 }),
     "punchy_club_edm"
   );
   assert.equal(
-    classifyAudioRatiosToPresetId({ sub: 0.12, midBass: 0.16, vocal: 0.34, presence: 0.16, air: 0.22, rms: 0.24 }),
+    classifyAudioRatiosToPresetId({ sub: 0.17, midBass: 0.23, vocal: 0.21, presence: 0.23, air: 0.16, punch: 0.05, rms: 0.33 }),
+    "rock_metal_clarity"
+  );
+  assert.equal(
+    classifyAudioRatiosToPresetId({ sub: 0.12, midBass: 0.18, vocal: 0.30, presence: 0.19, air: 0.21, punch: 0.02, rms: 0.24 }),
     "acoustic_ghazal_unplugged"
   );
   assert.equal(
-    classifyAudioRatiosToPresetId({ sub: 0.16, midBass: 0.18, vocal: 0.36, presence: 0.16, air: 0.14, rms: 0.26 }),
+    classifyAudioRatiosToPresetId({ sub: 0.26, midBass: 0.28, vocal: 0.23, presence: 0.13, air: 0.10, punch: 0.03, rms: 0.16 }),
+    "lofi_chill_fletcher"
+  );
+  assert.equal(
+    classifyAudioRatiosToPresetId({ sub: 0.21, midBass: 0.22, vocal: 0.30, presence: 0.15, air: 0.12, punch: 0.05, rms: 0.29 }),
     "bollywood_hindi_vocals"
   );
 
-  const tracker = new SmartAutoPresetTracker({ minSwitchIntervalMs: 4000, requiredConfirmations: 4, emaAlpha: 0.5 });
+  const tracker = new SmartAutoPresetTracker({ minSwitchIntervalMs: 3500, requiredConfirmations: 4, emaAlpha: 0.5 });
   // Build a heavy 808 sub-bass spectrum frame
   const bassBins = new Array(32).fill(0.08);
-  for (let i = 0; i <= 5; i++) bassBins[i] = 0.85;
+  for (let i = 0; i <= 5; i++) bassBins[i] = 0.88;
   const bassFrame = { isPlaying: true, bins: bassBins };
 
-  let switched = null;
   for (let step = 0; step < 3; step++) {
     assert.equal(tracker.evaluate(bassFrame, "harman_over_ear_2018", 1000 + step * 100), null);
   }
-  switched = tracker.evaluate(bassFrame, "harman_over_ear_2018", 1400);
+  const switched = tracker.evaluate(bassFrame, "harman_over_ear_2018", 1400);
   assert.equal(switched, "sub_bass_cannon_808");
 
-  // Cooldown prevents immediate flip within 4000ms even if speech plays
+  // Cooldown prevents immediate flip within 3500ms even if speech plays
   const speechBins = new Array(32).fill(0.05);
-  for (let i = 11; i <= 21; i++) speechBins[i] = 0.80;
+  for (let i = 11; i <= 21; i++) speechBins[i] = 0.82;
   const speechFrame = { isPlaying: true, bins: speechBins };
   for (let step = 0; step < 6; step++) {
     assert.equal(tracker.evaluate(speechFrame, "sub_bass_cannon_808", 2000 + step * 100), null);
   }
-  // Once past 1400 + 4000 = 5400ms cooldown, switches cleanly to podcast_clear_speech
-  const afterCooldown = tracker.evaluate(speechFrame, "sub_bass_cannon_808", 6000);
+  // Once past 1400 + 3500 = 4900ms cooldown, switches cleanly to podcast_clear_speech
+  const afterCooldown = tracker.evaluate(speechFrame, "sub_bass_cannon_808", 5500);
   assert.equal(afterCooldown, "podcast_clear_speech");
+
+  // Orbit 3D & Balance sanitization check
+  const orbitCfg = sanitizeWindowsConfig({
+    orbit3dEnabled: true,
+    orbit3dSpeedHz: 9.0,
+    orbit3dDepthPercent: 5,
+    stereoBalance: -150
+  });
+  assert.equal(orbitCfg.orbit3dEnabled, true);
+  assert.equal(orbitCfg.orbit3dSpeedHz, 0.5);
+  assert.equal(orbitCfg.orbit3dDepthPercent, 15);
+  assert.equal(orbitCfg.stereoBalance, -100);
 });

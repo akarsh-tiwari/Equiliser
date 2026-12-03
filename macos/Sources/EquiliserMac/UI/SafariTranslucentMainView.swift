@@ -717,6 +717,56 @@ public struct SafariTranslucentMainView: View {
                     in: 0...100
                 )
 
+                Toggle("8D / 3D Ear-to-Ear Orbit Audio", isOn: Binding(
+                    get: { store.config.orbit3dEnabled },
+                    set: { store.setOrbit3dEnabled($0) }
+                ))
+                .font(.system(size: 12, weight: .semibold))
+
+                if store.config.orbit3dEnabled {
+                    HStack {
+                        Text("3D Orbit Speed")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(tokens.textSecondary)
+                        Spacer()
+                        Text(String(format: "%.2f Hz", store.config.orbit3dSpeedHz))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(tokens.accentPrimary)
+                    }
+                    Slider(
+                        value: Binding(get: { store.config.orbit3dSpeedHz }, set: { store.setOrbit3dSpeedHz($0) }),
+                        in: 0.05...0.50
+                    )
+
+                    HStack {
+                        Text("3D Orbit Depth / Sweep")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(tokens.textSecondary)
+                        Spacer()
+                        Text("\(Int(store.config.orbit3dDepthPercent))%")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(tokens.accentSecondary)
+                    }
+                    Slider(
+                        value: Binding(get: { store.config.orbit3dDepthPercent }, set: { store.setOrbit3dDepthPercent($0) }),
+                        in: 15...100
+                    )
+                }
+
+                HStack {
+                    Text("L / R Ear Balance")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(tokens.textSecondary)
+                    Spacer()
+                    Text(abs(store.config.stereoBalance) < 2 ? "Center" : (store.config.stereoBalance < 0 ? "L \(Int(-store.config.stereoBalance))%" : "R \(Int(store.config.stereoBalance))%"))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(tokens.textSecondary)
+                }
+                Slider(
+                    value: Binding(get: { store.config.stereoBalance }, set: { store.setStereoBalance($0) }),
+                    in: -100...100
+                )
+
                 Toggle("Auto-Preamp Anti-Clipping Headroom", isOn: Binding(
                     get: { store.config.autoPreamp },
                     set: { store.setAutoPreamp($0) }

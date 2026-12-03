@@ -79,12 +79,21 @@ class EquiliserApp : Application() {
         }
 
         appScope.launch {
+            dspEngine.stereoVolumesFlow.collect { (leftVol, rightVol) ->
+                uiSoundController.applyStereoVolumes(leftVol, rightVol)
+            }
+        }
+
+        appScope.launch {
             visualizerEngine.frameFlow.collect { frame ->
                 val cfg = repository.configFlow.value
                 if (isSessionActive && cfg.dspEnabled && cfg.autoGenrePresetMode && !dspEngine.isCallActiveFlow.value) {
                     val recommended = autoPresetClassifier.evaluate(
                         frame = frame,
                         currentPresetId = cfg.activePresetId,
+                        activeBands = cfg.bands,
+                        bassBoostPercent = cfg.bassBoostPercent,
+                        dspEnabled = cfg.dspEnabled,
                         nowMs = SystemClock.elapsedRealtime()
                     )
                     if (recommended != null) {

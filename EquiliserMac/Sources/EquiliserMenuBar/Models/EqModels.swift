@@ -130,6 +130,9 @@ public struct MenuBarConfig: Codable, Hashable {
     public var limiterEnabled: Bool = true
     public var callClarityMode: CallClarityMode = .off
     public var autoGenrePresetMode: Bool = false
+    public var orbit3dEnabled: Bool = false
+    public var orbit3dSpeedHz: Double = 0.14
+    public var orbit3dDepthPercent: Double = 80.0
     public var theme: MenuBarTheme = .amoledPitchBlack
     public var customPresets: [MenuBarPreset] = []
 

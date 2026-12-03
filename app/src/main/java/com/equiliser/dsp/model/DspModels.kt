@@ -177,6 +177,10 @@ data class EqPreset(
     val autoPreamp: Boolean = true,
     val bassBoostPercent: Float = 0.0f,
     val virtualizerPercent: Float = 0.0f,
+    val orbit3dEnabled: Boolean = false,
+    val orbit3dSpeedHz: Float = 0.14f,
+    val orbit3dDepthPercent: Float = 80.0f,
+    val stereoBalance: Float = 0.0f,
     val limiterEnabled: Boolean = true,
     val stageMode: EqStageMode = EqStageMode.DUAL_PRE_POST
 )
@@ -224,6 +228,10 @@ data class PersistedDspConfig(
     val autoPreamp: Boolean = true,
     val bassBoostPercent: Float = 0.0f,
     val virtualizerPercent: Float = 0.0f,
+    val orbit3dEnabled: Boolean = false,
+    val orbit3dSpeedHz: Float = 0.14f,
+    val orbit3dDepthPercent: Float = 80.0f,
+    val stereoBalance: Float = 0.0f,
     val limiterEnabled: Boolean = true,
     val mbcEnabled: Boolean = true,
     val stageMode: EqStageMode = EqStageMode.DUAL_PRE_POST,

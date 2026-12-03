@@ -134,6 +134,20 @@
               <input type="range" id="virtualizerSlider" min="0" max="100" step="1" />
             </div>
             <label class="switch-row">
+              <span>8D / 3D Ear-to-Ear Orbit Audio</span>
+              <input type="checkbox" id="orbit3dToggle" />
+            </label>
+            <div class="slider-row" id="orbitControlsWrap" style="display:none;">
+              <label><span>3D Orbit Speed</span><span id="orbitSpeedVal">0.14 Hz</span></label>
+              <input type="range" id="orbitSpeedSlider" min="0.05" max="0.50" step="0.01" />
+              <label><span>3D Orbit Depth / Sweep</span><span id="orbitDepthVal">80%</span></label>
+              <input type="range" id="orbitDepthSlider" min="15" max="100" step="1" />
+            </div>
+            <div class="slider-row">
+              <label><span>L / R Ear Balance</span><span id="balanceVal">Center</span></label>
+              <input type="range" id="balanceSlider" min="-100" max="100" step="1" />
+            </div>
+            <label class="switch-row">
               <span>-0.1 dBFS Brickwall Limiter</span>
               <input type="checkbox" id="limiterToggle" />
             </label>

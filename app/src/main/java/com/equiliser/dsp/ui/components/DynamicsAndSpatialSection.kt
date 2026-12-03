@@ -52,6 +52,10 @@ fun DynamicsAndSpatialSection(
     mbcEnabled: Boolean,
     bassBoostPercent: Float,
     virtualizerPercent: Float,
+    orbit3dEnabled: Boolean,
+    orbit3dSpeedHz: Float,
+    orbit3dDepthPercent: Float,
+    stereoBalance: Float,
     attachGlobalMix: Boolean,
     permanentBackgroundMode: Boolean,
     ultraLowBatteryMode: Boolean,
@@ -66,6 +70,10 @@ fun DynamicsAndSpatialSection(
     onMbcChange: (Boolean) -> Unit,
     onBassBoostChange: (Float) -> Unit,
     onVirtualizerChange: (Float) -> Unit,
+    onOrbit3dEnabledChange: (Boolean) -> Unit,
+    onOrbit3dSpeedChange: (Float) -> Unit,
+    onOrbit3dDepthChange: (Float) -> Unit,
+    onStereoBalanceChange: (Float) -> Unit,
     onAttachGlobalMixChange: (Boolean) -> Unit,
     onPermanentBackgroundChange: (Boolean) -> Unit,
     onUltraLowBatteryChange: (Boolean) -> Unit,
@@ -261,6 +269,109 @@ fun DynamicsAndSpatialSection(
                     colors = SliderDefaults.colors(
                         thumbColor = tokens.accentSecondary,
                         activeTrackColor = tokens.accentSecondary,
+                        inactiveTrackColor = tokens.borderSubtle
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "8D / 3D Ear-to-Ear Orbit Audio",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (orbit3dEnabled) tokens.accentPrimary else tokens.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Rotates sound smoothly Left ↔ Right on speakers, earphones & wired audio",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                    Switch(
+                        checked = orbit3dEnabled,
+                        onCheckedChange = {
+                            onUiTap(view)
+                            onOrbit3dEnabledChange(it)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = if (tokens.isLight) Color.White else Color.Black,
+                            checkedTrackColor = tokens.accentPrimary,
+                            uncheckedThumbColor = tokens.textSecondary,
+                            uncheckedTrackColor = tokens.elevatedSurface,
+                            uncheckedBorderColor = tokens.borderSubtle
+                        )
+                    )
+                }
+
+                if (orbit3dEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("3D Orbit Speed", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                        Text(
+                            text = String.format(Locale.US, "%.2f Hz (%.1fs/spin)", orbit3dSpeedHz, 1f / orbit3dSpeedHz.coerceAtLeast(0.05f)),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.accentPrimary
+                        )
+                    }
+                    Slider(
+                        value = orbit3dSpeedHz,
+                        onValueChange = onOrbit3dSpeedChange,
+                        valueRange = 0.05f..0.50f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = tokens.accentPrimary,
+                            activeTrackColor = tokens.accentPrimary,
+                            inactiveTrackColor = tokens.borderSubtle
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("3D Orbit Depth / Sweep", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                        Text("${orbit3dDepthPercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
+                    }
+                    Slider(
+                        value = orbit3dDepthPercent,
+                        onValueChange = onOrbit3dDepthChange,
+                        valueRange = 15f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = tokens.accentSecondary,
+                            activeTrackColor = tokens.accentSecondary,
+                            inactiveTrackColor = tokens.borderSubtle
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("L / R Ear Balance", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                    val balLabel = when {
+                        stereoBalance < -2f -> "Left ${(-stereoBalance).roundToInt()}%"
+                        stereoBalance > 2f -> "Right ${stereoBalance.roundToInt()}%"
+                        else -> "Center"
+                    }
+                    Text(balLabel, style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                }
+                Slider(
+                    value = stereoBalance,
+                    onValueChange = onStereoBalanceChange,
+                    valueRange = -100f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = tokens.accentPrimary,
+                        activeTrackColor = tokens.accentPrimary,
                         inactiveTrackColor = tokens.borderSubtle
                     )
                 )

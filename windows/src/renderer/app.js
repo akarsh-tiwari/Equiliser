@@ -196,6 +196,15 @@ function syncUi() {
   document.getElementById("bassBoostVal").textContent = `${Math.round(config.bassBoostPercent)}%`;
   document.getElementById("virtualizerSlider").value = String(config.virtualizerPercent);
   document.getElementById("virtualizerVal").textContent = `${Math.round(config.virtualizerPercent)}%`;
+  document.getElementById("orbit3dToggle").checked = Boolean(config.orbit3dEnabled);
+  document.getElementById("orbitControlsWrap").style.display = config.orbit3dEnabled ? "flex" : "none";
+  document.getElementById("orbitSpeedSlider").value = String(config.orbit3dSpeedHz ?? 0.14);
+  document.getElementById("orbitSpeedVal").textContent = `${Number(config.orbit3dSpeedHz ?? 0.14).toFixed(2)} Hz`;
+  document.getElementById("orbitDepthSlider").value = String(config.orbit3dDepthPercent ?? 80);
+  document.getElementById("orbitDepthVal").textContent = `${Math.round(config.orbit3dDepthPercent ?? 80)}%`;
+  const bal = Number(config.stereoBalance || 0);
+  document.getElementById("balanceSlider").value = String(bal);
+  document.getElementById("balanceVal").textContent = Math.abs(bal) < 2 ? "Center" : (bal < 0 ? `L ${Math.round(-bal)}%` : `R ${Math.round(bal)}%`);
   document.getElementById("limiterToggle").checked = Boolean(config.limiterEnabled);
 
   document.getElementById("themeSelect").value = config.backgroundTheme;
@@ -300,6 +309,10 @@ async function init() {
   bindUpdate("autoPreampToggle", "change", (e) => ({ autoPreamp: e.target.checked }));
   bindUpdate("bassBoostSlider", "input", (e) => ({ bassBoostPercent: Number(e.target.value) }));
   bindUpdate("virtualizerSlider", "input", (e) => ({ virtualizerPercent: Number(e.target.value) }));
+  bindUpdate("orbit3dToggle", "change", (e) => ({ orbit3dEnabled: e.target.checked }));
+  bindUpdate("orbitSpeedSlider", "input", (e) => ({ orbit3dSpeedHz: Number(e.target.value) }));
+  bindUpdate("orbitDepthSlider", "input", (e) => ({ orbit3dDepthPercent: Number(e.target.value) }));
+  bindUpdate("balanceSlider", "input", (e) => ({ stereoBalance: Number(e.target.value) }));
   bindUpdate("limiterToggle", "change", (e) => ({ limiterEnabled: e.target.checked }));
 
   bindUpdate("themeSelect", "change", (e) => ({ backgroundTheme: e.target.value }));

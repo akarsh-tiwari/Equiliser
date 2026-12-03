@@ -150,10 +150,16 @@ class EquiliserRepository(private val appContext: Context) {
         val cleanBgPrimary = if (cfg.customBackgroundPrimaryArgb == 0L) 0xFF0A101DL else cfg.customBackgroundPrimaryArgb
         val cleanBgSecondary = if (cfg.customBackgroundSecondaryArgb == 0L) 0xFF1A0B2EL else cfg.customBackgroundSecondaryArgb
         val cleanThemeAccent = if (cfg.customThemeAccentArgb == 0L) 0xFF00E5FFL else cfg.customThemeAccentArgb
+        val cleanOrbitSpeed = if (cfg.orbit3dSpeedHz <= 0.01f) 0.14f else cfg.orbit3dSpeedHz.coerceIn(0.05f, 0.50f)
+        val cleanOrbitDepth = if (cfg.orbit3dDepthPercent <= 1f) 80f else cfg.orbit3dDepthPercent.coerceIn(15f, 100f)
+        val cleanBalance = cfg.stereoBalance.coerceIn(-100f, 100f)
 
         return cfg.copy(
             activePresetId = canonicalActiveId,
             bands = cleanBands,
+            orbit3dSpeedHz = cleanOrbitSpeed,
+            orbit3dDepthPercent = cleanOrbitDepth,
+            stereoBalance = cleanBalance,
             customPresets = cfg.customPresets ?: emptyList(),
             devicePresetMap = mergedDeviceMap,
             stageMode = cfg.stageMode ?: EqStageMode.DUAL_PRE_POST,

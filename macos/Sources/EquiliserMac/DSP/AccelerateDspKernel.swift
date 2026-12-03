@@ -32,6 +32,7 @@ public final class AccelerateDspKernel {
 
     private var linearPreamp: Double = 1.0
     private var stereoWidthFactor: Double = 1.0
+    private var orbitPhaseRad: Double = 0.0
     private var limiterEnvelope: Double = 1.0
     private var compressorEnvelope: Double = 0.0
 
@@ -194,7 +195,12 @@ public final class AccelerateDspKernel {
         let useMbc = cfg.mbcEnabled
         let useLimiter = cfg.limiterEnabled
         let width = stereoWidthFactor
-        let useWidth = width > 1.005
+        let useWidth = width > 1.005 || cfg.orbit3dEnabled
+        let orbitEnabled = cfg.orbit3dEnabled
+        let orbitStep = orbitEnabled ? (2.0 * Double.pi * min(max(cfg.orbit3dSpeedHz, 0.05), 0.50) / sampleRate) : 0.0
+        let orbitDepth = min(max(cfg.orbit3dDepthPercent, 15.0), 100.0) / 100.0
+        let staticBalance = min(max(cfg.stereoBalance, -100.0), 100.0) / 100.0
+        let useSpatialPan = orbitEnabled || abs(staticBalance) > 0.01
 
         // -0.1 dBFS ceiling = 10^(-0.1 / 20) = 0.9885530946569389
         let ceiling = 0.9885530946569389
@@ -225,10 +231,25 @@ public final class AccelerateDspKernel {
 
             // Phase-coherent Mid/Side stereo soundstage widener
             if useWidth {
+                let effectiveWidth = orbitEnabled ? max(width, 1.32) : width
                 let mid = 0.5 * (l + r)
-                let side = 0.5 * (l - r) * width
+                let side = 0.5 * (l - r) * effectiveWidth
                 l = mid + side
                 r = mid - side
+            }
+
+            // 8D / 3D Ear-to-Ear Orbit Panner + L/R Balance (works on speakers, headphones & DACs)
+            if useSpatialPan {
+                if orbitEnabled {
+                    orbitPhaseRad += orbitStep
+                    if orbitPhaseRad >= 2.0 * Double.pi { orbitPhaseRad -= 2.0 * Double.pi }
+                }
+                let pan = min(max((orbitEnabled ? sin(orbitPhaseRad) * orbitDepth : 0.0) + staticBalance, -1.0), 1.0)
+                let angle = (pan + 1.0) * (Double.pi * 0.25)
+                let gL = cos(angle) * 1.18
+                let gR = sin(angle) * 1.18
+                l *= gL
+                r *= gR
             }
 
             // Stereo-linked -0.1 dBFS Brickwall Peak Limiter

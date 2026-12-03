@@ -89,38 +89,60 @@ public final class MenuBarViewModel: ObservableObject {
 
     private func evaluateAutoPreset(levels: [Float]) {
         guard config.dspEnabled, config.autoGenrePresetMode, config.callClarityMode != .alwaysOn, levels.count >= 16 else { return }
-        let sub = (levels[0] + levels[1] + levels[2]) / 3.0
-        let midBass = (levels[3] + levels[4] + levels[5]) / 3.0
-        let vocal = (levels[6] + levels[7] + levels[8] + levels[9] + levels[10]) / 5.0
-        let pres = (levels[11] + levels[12] + levels[13]) / 3.0
-        let air = (levels[14] + levels[15]) / 2.0
+        var lin = [Float](repeating: 0, count: 16)
+        var peak: Float = 0
+        for i in 0..<16 {
+            let v = min(max(levels[i], 0), 1)
+            if v > peak { peak = v }
+            lin[i] = max(0, powf(10.0, (v * 34.0) / 20.0) - 1.0) / 420.0
+        }
+        guard peak >= 0.06 else { return }
+
+        let sub = sqrtf((lin[0] + lin[1] + lin[2]) / 3.0)
+        let midBass = sqrtf((lin[3] + lin[4] + lin[5]) / 3.0)
+        let vocal = sqrtf((lin[6] + lin[7] + lin[8] + lin[9] + lin[10]) / 5.0)
+        let pres = sqrtf((lin[11] + lin[12] + lin[13]) / 3.0)
+        let air = sqrtf((lin[14] + lin[15]) / 2.0)
         let total = sub + midBass + vocal + pres + air
-        guard total > 0.12 else { return }
+        guard total > 0.005 else { return }
 
         let rSub = sub / total
         let rMid = midBass / total
         let rVoc = vocal / total
         let rPres = pres / total
         let rAir = air / total
-        let rms = total / 5.0
+        let rms = peak * 0.55
 
-        let detected: String
-        if rVoc >= 0.44 && rSub < 0.14 && rAir < 0.13 {
-            detected = "podcast_clear_speech"
-        } else if rSub >= 0.34 && rSub > rAir * 1.75 {
-            detected = "sub_bass_cannon_808"
-        } else if (rSub + rMid) >= 0.45 && rAir >= 0.16 && rms >= 0.18 {
-            detected = "punchy_club_edm"
-        } else if rPres >= 0.24 && rMid >= 0.18 && rAir >= 0.14 {
-            detected = "rock_metal_clarity"
-        } else if rVoc >= 0.29 && rAir >= 0.19 && rSub < 0.18 {
-            detected = "acoustic_ghazal_unplugged"
-        } else if rms < 0.16 && (rSub + rMid) >= 0.42 && rAir < 0.13 {
-            detected = "lofi_chill_fletcher"
-        } else if rVoc >= 0.31 && (rSub + rMid) >= 0.30 {
-            detected = "bollywood_hindi_vocals"
-        } else {
-            detected = "harman_over_ear_2018"
+        let prototypes: [(String, Float, Float, Float, Float, Float, Float)] = [
+            ("podcast_clear_speech",      0.10, 0.16, 0.42, 0.21, 0.11, 0.22),
+            ("sub_bass_cannon_808",       0.36, 0.24, 0.17, 0.12, 0.11, 0.34),
+            ("punchy_club_edm",           0.29, 0.23, 0.16, 0.14, 0.18, 0.36),
+            ("rock_metal_clarity",        0.17, 0.23, 0.21, 0.23, 0.16, 0.33),
+            ("acoustic_ghazal_unplugged", 0.12, 0.18, 0.30, 0.19, 0.21, 0.24),
+            ("lofi_chill_fletcher",       0.26, 0.28, 0.23, 0.13, 0.10, 0.16),
+            ("sony_xm5_warm",             0.25, 0.27, 0.24, 0.13, 0.11, 0.28),
+            ("bollywood_hindi_vocals",    0.21, 0.22, 0.30, 0.15, 0.12, 0.29),
+            ("dolby_cinema_pro",          0.26, 0.19, 0.24, 0.17, 0.14, 0.30),
+            ("competitive_gaming_fps",    0.11, 0.15, 0.23, 0.28, 0.23, 0.26),
+            ("sennheiser_hd600_800s",     0.15, 0.17, 0.24, 0.21, 0.23, 0.25),
+            ("harman_over_ear_2018",      0.21, 0.21, 0.24, 0.18, 0.16, 0.26)
+        ]
+
+        var detected = "harman_over_ear_2018"
+        var bestDist = Float.greatestFiniteMagnitude
+        for (pid, pS, pM, pV, pP, pA, pL) in prototypes {
+            let dS = (rSub - pS) * 2.4
+            let dM = (rMid - pM) * 1.9
+            let dV = (rVoc - pV) * 2.3
+            let dP = (rPres - pP) * 2.1
+            let dA = (rAir - pA) * 2.1
+            let dL = (rms - pL) * 0.7
+            let pen: Float = (pid == "harman_over_ear_2018") ? 0.0045 : 0.0
+            let dist = dS * dS + dM * dM + dV * dV + dP * dP + dA * dA + dL * dL + pen
+            if dist < bestDist {
+                bestDist = dist
+                detected = pid
+            }
         }
 
         guard detected != config.activePresetId else {

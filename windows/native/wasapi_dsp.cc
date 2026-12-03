@@ -93,6 +93,10 @@ struct DspState {
   double preampDb = 0.0;
   double bassBoostPercent = 0.0;
   double virtualizerPercent = 0.0;
+  bool orbit3dEnabled = false;
+  double orbit3dSpeedHz = 0.14;
+  double orbit3dDepthPercent = 80.0;
+  double stereoBalance = 0.0;
   bool limiterEnabled = true;
   double bandGains[kNumBands] = {0};
   double bandQs[kNumBands] = {1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41};
@@ -281,6 +285,7 @@ void captureLoop(std::string deviceId) {
 
     Biquad eqFilters[kNumBands];
     Biquad bassShelf;
+    double orbitPhaseRad = 0.0;
 
     while (g_running.load()) {
       UINT32 packetLength = 0;
@@ -340,6 +345,18 @@ void captureLoop(std::string deviceId) {
               for (int i = 0; i < kNumBands; ++i) {
                 left = eqFilters[i].processL(left);
                 right = eqFilters[i].processR(right);
+              }
+              if (cfgCopy.orbit3dEnabled || std::abs(cfgCopy.stereoBalance) > 0.5) {
+                if (cfgCopy.orbit3dEnabled) {
+                  orbitPhaseRad += (2.0 * kPi * std::clamp(cfgCopy.orbit3dSpeedHz, 0.05, 0.50)) / static_cast<double>(sampleRate);
+                  if (orbitPhaseRad >= 2.0 * kPi) orbitPhaseRad -= 2.0 * kPi;
+                }
+                const double depth = std::clamp(cfgCopy.orbit3dDepthPercent, 15.0, 100.0) / 100.0;
+                const double bal = std::clamp(cfgCopy.stereoBalance, -100.0, 100.0) / 100.0;
+                const double pan = std::clamp((cfgCopy.orbit3dEnabled ? std::sin(orbitPhaseRad) * depth : 0.0) + bal, -1.0, 1.0);
+                const double angle = (pan + 1.0) * (kPi * 0.25);
+                left *= std::cos(angle) * 1.18;
+                right *= std::sin(angle) * 1.18;
               }
               if (cfgCopy.limiterEnabled) {
                 left = std::clamp(left, -0.988, 0.988);
@@ -496,6 +513,10 @@ Napi::Value UpdateDspConfig(const Napi::CallbackInfo& info) {
   if (obj.Has("preampDb")) next.preampDb = obj.Get("preampDb").ToNumber().DoubleValue();
   if (obj.Has("bassBoostPercent")) next.bassBoostPercent = obj.Get("bassBoostPercent").ToNumber().DoubleValue();
   if (obj.Has("virtualizerPercent")) next.virtualizerPercent = obj.Get("virtualizerPercent").ToNumber().DoubleValue();
+  if (obj.Has("orbit3dEnabled")) next.orbit3dEnabled = obj.Get("orbit3dEnabled").ToBoolean().Value();
+  if (obj.Has("orbit3dSpeedHz")) next.orbit3dSpeedHz = obj.Get("orbit3dSpeedHz").ToNumber().DoubleValue();
+  if (obj.Has("orbit3dDepthPercent")) next.orbit3dDepthPercent = obj.Get("orbit3dDepthPercent").ToNumber().DoubleValue();
+  if (obj.Has("stereoBalance")) next.stereoBalance = obj.Get("stereoBalance").ToNumber().DoubleValue();
   if (obj.Has("limiterEnabled")) next.limiterEnabled = obj.Get("limiterEnabled").ToBoolean().Value();
   if (obj.Has("apoIntegration")) next.apoIntegration = obj.Get("apoIntegration").ToBoolean().Value();
 

@@ -365,7 +365,7 @@ function startSpectrumLoop() {
     const active = Boolean(frame && frame.isPlaying);
 
     if (config.dspEnabled && config.autoGenrePresetMode && active) {
-      const nextPresetId = autoPresetTracker.evaluate(frame, config.activePresetId, now);
+      const nextPresetId = autoPresetTracker.evaluate(frame, config.activePresetId, now, config);
       if (nextPresetId) {
         applyPresetToConfig(nextPresetId, { keepAutoMode: true });
         broadcastConfig();

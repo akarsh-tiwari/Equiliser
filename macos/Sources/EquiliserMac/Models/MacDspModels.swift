@@ -357,6 +357,10 @@ public struct PersistedDspConfig: Codable, Equatable {
     public var autoPreamp: Bool
     public var bassBoostPercent: Double
     public var virtualizerPercent: Double
+    public var orbit3dEnabled: Bool
+    public var orbit3dSpeedHz: Double
+    public var orbit3dDepthPercent: Double
+    public var stereoBalance: Double
     public var limiterEnabled: Bool
     public var mbcEnabled: Bool
     public var stageMode: EqStageMode
@@ -403,6 +407,10 @@ public struct PersistedDspConfig: Codable, Equatable {
         autoPreamp: Bool = true,
         bassBoostPercent: Double = 10.0,
         virtualizerPercent: Double = 22.0,
+        orbit3dEnabled: Bool = false,
+        orbit3dSpeedHz: Double = 0.14,
+        orbit3dDepthPercent: Double = 80.0,
+        stereoBalance: Double = 0.0,
         limiterEnabled: Bool = true,
         mbcEnabled: Bool = true,
         stageMode: EqStageMode = .DUAL_PRE_POST,
@@ -447,6 +455,10 @@ public struct PersistedDspConfig: Codable, Equatable {
         self.autoPreamp = autoPreamp
         self.bassBoostPercent = bassBoostPercent
         self.virtualizerPercent = virtualizerPercent
+        self.orbit3dEnabled = orbit3dEnabled
+        self.orbit3dSpeedHz = orbit3dSpeedHz
+        self.orbit3dDepthPercent = orbit3dDepthPercent
+        self.stereoBalance = stereoBalance
         self.limiterEnabled = limiterEnabled
         self.mbcEnabled = mbcEnabled
         self.stageMode = stageMode
@@ -490,6 +502,10 @@ public struct PersistedDspConfig: Codable, Equatable {
         autoPreamp = try c.decodeIfPresent(Bool.self, forKey: .autoPreamp) ?? def.autoPreamp
         bassBoostPercent = try c.decodeIfPresent(Double.self, forKey: .bassBoostPercent) ?? def.bassBoostPercent
         virtualizerPercent = try c.decodeIfPresent(Double.self, forKey: .virtualizerPercent) ?? def.virtualizerPercent
+        orbit3dEnabled = try c.decodeIfPresent(Bool.self, forKey: .orbit3dEnabled) ?? false
+        orbit3dSpeedHz = try c.decodeIfPresent(Double.self, forKey: .orbit3dSpeedHz) ?? 0.14
+        orbit3dDepthPercent = try c.decodeIfPresent(Double.self, forKey: .orbit3dDepthPercent) ?? 80.0
+        stereoBalance = try c.decodeIfPresent(Double.self, forKey: .stereoBalance) ?? 0.0
         limiterEnabled = try c.decodeIfPresent(Bool.self, forKey: .limiterEnabled) ?? def.limiterEnabled
         mbcEnabled = try c.decodeIfPresent(Bool.self, forKey: .mbcEnabled) ?? def.mbcEnabled
         stageMode = try c.decodeIfPresent(EqStageMode.self, forKey: .stageMode) ?? def.stageMode

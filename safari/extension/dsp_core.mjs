@@ -847,20 +847,68 @@ function avgSlice(bins, start, endInclusive) {
   return count > 0 ? sum / count : 0;
 }
 
-export function classifyAudioRatiosToPresetId({ sub, midBass, vocal, presence, air, rms }) {
-  if (vocal >= 0.44 && sub < 0.14 && air < 0.13) return "podcast_clear_speech";
-  if (sub >= 0.34 && sub > air * 1.75) return "sub_bass_cannon_808";
-  if ((sub + midBass) >= 0.45 && air >= 0.16 && rms >= 0.18) return "punchy_club_edm";
-  if (presence >= 0.24 && midBass >= 0.18 && air >= 0.14) return "rock_metal_clarity";
-  if (vocal >= 0.29 && air >= 0.19 && sub < 0.18) return "acoustic_ghazal_unplugged";
-  if (rms < 0.16 && (sub + midBass) >= 0.42 && air < 0.13) return "lofi_chill_fletcher";
-  if (vocal >= 0.31 && (sub + midBass) >= 0.30) return "bollywood_hindi_vocals";
-  if (sub >= 0.24 && vocal >= 0.25 && presence >= 0.17) return "dolby_cinema_pro";
-  return "harman_over_ear_2018";
+const AUTO_GENRE_PROTOTYPES = [
+  { id: "podcast_clear_speech",      sub: 0.10, midBass: 0.16, vocal: 0.42, presence: 0.21, air: 0.11, punch: 0.02, level: 0.22 },
+  { id: "sub_bass_cannon_808",       sub: 0.36, midBass: 0.24, vocal: 0.17, presence: 0.12, air: 0.11, punch: 0.07, level: 0.34 },
+  { id: "punchy_club_edm",           sub: 0.29, midBass: 0.23, vocal: 0.16, presence: 0.14, air: 0.18, punch: 0.07, level: 0.36 },
+  { id: "rock_metal_clarity",        sub: 0.17, midBass: 0.23, vocal: 0.21, presence: 0.23, air: 0.16, punch: 0.05, level: 0.33 },
+  { id: "acoustic_ghazal_unplugged", sub: 0.12, midBass: 0.18, vocal: 0.30, presence: 0.19, air: 0.21, punch: 0.02, level: 0.24 },
+  { id: "lofi_chill_fletcher",       sub: 0.26, midBass: 0.28, vocal: 0.23, presence: 0.13, air: 0.10, punch: 0.03, level: 0.16 },
+  { id: "sony_xm5_warm",             sub: 0.25, midBass: 0.27, vocal: 0.24, presence: 0.13, air: 0.11, punch: 0.04, level: 0.28 },
+  { id: "bollywood_hindi_vocals",    sub: 0.21, midBass: 0.22, vocal: 0.30, presence: 0.15, air: 0.12, punch: 0.05, level: 0.29 },
+  { id: "dolby_cinema_pro",          sub: 0.26, midBass: 0.19, vocal: 0.24, presence: 0.17, air: 0.14, punch: 0.05, level: 0.30 },
+  { id: "competitive_gaming_fps",    sub: 0.11, midBass: 0.15, vocal: 0.23, presence: 0.28, air: 0.23, punch: 0.05, level: 0.26 },
+  { id: "sennheiser_hd600_800s",     sub: 0.15, midBass: 0.17, vocal: 0.24, presence: 0.21, air: 0.23, punch: 0.03, level: 0.25 },
+  { id: "harman_over_ear_2018",      sub: 0.21, midBass: 0.21, vocal: 0.24, presence: 0.18, air: 0.16, punch: 0.03, level: 0.26 }
+];
+
+export function classifyAudioRatiosToPresetId({
+  sub,
+  midBass,
+  vocal,
+  presence,
+  air,
+  punch = 0.04,
+  rms = 0.26
+}) {
+  let bestId = "harman_over_ear_2018";
+  let bestDist = Infinity;
+  for (const p of AUTO_GENRE_PROTOTYPES) {
+    const dSub = (sub - p.sub) * 2.4;
+    const dMid = (midBass - p.midBass) * 1.9;
+    const dVoc = (vocal - p.vocal) * 2.3;
+    const dPres = (presence - p.presence) * 2.1;
+    const dAir = (air - p.air) * 2.1;
+    const dPunch = (punch - p.punch) * 1.4;
+    const dLevel = (rms - p.level) * 0.7;
+    const penalty = p.id === "harman_over_ear_2018" ? 0.0045 : 0;
+    const dist = dSub * dSub + dMid * dMid + dVoc * dVoc + dPres * dPres + dAir * dAir + dPunch * dPunch + dLevel * dLevel + penalty;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestId = p.id;
+    }
+  }
+  return bestId;
+}
+
+function avgBandGain(bands, startIdx, endIdx) {
+  if (!Array.isArray(bands) || bands.length === 0) return 0;
+  let sum = 0;
+  let count = 0;
+  const maxIdx = Math.min(endIdx, bands.length - 1);
+  for (let i = startIdx; i <= maxIdx; i++) {
+    if (bands[i]?.enabled !== false) sum += Number(bands[i]?.gainDb || 0);
+    count++;
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+function dbToLinSafe(db) {
+  return Math.max(0.25, Math.pow(10, Math.max(-12, Math.min(15, db)) / 20));
 }
 
 export class SmartAutoPresetTracker {
-  constructor({ minSwitchIntervalMs = 4500, requiredConfirmations = 10, emaAlpha = 0.18 } = {}) {
+  constructor({ minSwitchIntervalMs = 3500, requiredConfirmations = 6, emaAlpha = 0.16 } = {}) {
     this.minSwitchIntervalMs = minSwitchIntervalMs;
     this.requiredConfirmations = requiredConfirmations;
     this.emaAlpha = emaAlpha;
@@ -869,38 +917,61 @@ export class SmartAutoPresetTracker {
 
   reset() {
     this.initialized = false;
-    this.ema = { sub: 0.2, midBass: 0.2, vocal: 0.28, presence: 0.18, air: 0.14, rms: 0.15 };
+    this.ema = { sub: 0.22, midBass: 0.22, vocal: 0.24, presence: 0.17, air: 0.15, punch: 0.04, rms: 0.26 };
+    this.fastSub = 0.22;
     this.candidateId = null;
     this.streak = 0;
     this.lastSwitchMs = 0;
   }
 
-  evaluate(frame, currentPresetId, nowMs = Date.now()) {
+  evaluate(frame, currentPresetId, nowMs = Date.now(), activeConfig = null) {
     if (!frame || !frame.isPlaying || !Array.isArray(frame.bins) || frame.bins.length < 32) {
       return null;
     }
     const bins = frame.bins;
-    const sub = avgSlice(bins, 0, 5);
-    const midBass = avgSlice(bins, 6, 10);
-    const vocal = avgSlice(bins, 11, 21);
-    const presence = avgSlice(bins, 22, 26);
-    const air = avgSlice(bins, 27, 31);
-    const total = sub + midBass + vocal + presence + air;
-    if (total < 0.08) return null;
+    const linearBins = new Array(32);
+    let rawPeak = 0;
+    for (let b = 0; b < 32; b++) {
+      const v = Math.max(0, Math.min(1, Number(bins[b]) || 0));
+      if (v > rawPeak) rawPeak = v;
+      linearBins[b] = Math.max(0, Math.pow(10, v * 2.1) - 1);
+    }
+    if (rawPeak < 0.06) return null;
+
+    const dspOn = activeConfig ? Boolean(activeConfig.dspEnabled) : false;
+    const bands = activeConfig?.bands || [];
+    const bassBoost = activeConfig?.bassBoostPercent || 0;
+    const appSub = dspOn ? avgBandGain(bands, 0, 1) + (bassBoost / 100) * 6 : 0;
+    const appMid = dspOn ? avgBandGain(bands, 2, 3) : 0;
+    const appVoc = dspOn ? avgBandGain(bands, 4, 6) : 0;
+    const appPre = dspOn ? avgBandGain(bands, 7, 7) : 0;
+    const appAir = dspOn ? avgBandGain(bands, 8, 9) : 0;
+
+    const pSub = Math.sqrt(Math.max(0, avgSlice(linearBins, 0, 5) / dbToLinSafe(appSub * 0.75)));
+    const pMid = Math.sqrt(Math.max(0, avgSlice(linearBins, 6, 10) / dbToLinSafe(appMid * 0.75)));
+    const pVoc = Math.sqrt(Math.max(0, avgSlice(linearBins, 11, 21) / dbToLinSafe(appVoc * 0.75)));
+    const pPre = Math.sqrt(Math.max(0, avgSlice(linearBins, 22, 26) / dbToLinSafe(appPre * 0.75)));
+    const pAir = Math.sqrt(Math.max(0, avgSlice(linearBins, 27, 31) / dbToLinSafe(appAir * 0.75)));
+    const total = pSub + pMid + pVoc + pPre + pAir;
+    if (total < 0.05) return null;
 
     const sample = {
-      sub: sub / total,
-      midBass: midBass / total,
-      vocal: vocal / total,
-      presence: presence / total,
-      air: air / total,
-      rms: total / 5
+      sub: pSub / total,
+      midBass: pMid / total,
+      vocal: pVoc / total,
+      presence: pPre / total,
+      air: pAir / total,
+      rms: Math.min(1, rawPeak * 0.55)
     };
 
     if (!this.initialized) {
-      this.ema = { ...sample };
+      this.ema = { ...sample, punch: 0.04 };
+      this.fastSub = sample.sub;
       this.initialized = true;
     } else {
+      this.fastSub += 0.45 * (sample.sub - this.fastSub);
+      const instPunch = Math.abs(this.fastSub - this.ema.sub);
+      this.ema.punch += 0.22 * (instPunch - this.ema.punch);
       const a = this.emaAlpha;
       for (const k of Object.keys(sample)) {
         this.ema[k] += a * (sample[k] - this.ema[k]);

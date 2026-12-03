@@ -598,6 +598,36 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setOrbit3dEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            repo.updateConfig { it.copy(orbit3dEnabled = enabled) }
+            _bannerMessage.value = if (enabled) {
+                "8D / 3D Ear-to-Ear Orbit Audio ON"
+            } else {
+                "8D / 3D Orbit Audio OFF"
+            }
+        }
+    }
+
+    fun setOrbit3dSpeedHz(speedHz: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(orbit3dSpeedHz = speedHz.coerceIn(0.05f, 0.50f)) }
+        }
+    }
+
+    fun setOrbit3dDepthPercent(depthPercent: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(orbit3dDepthPercent = depthPercent.coerceIn(15f, 100f)) }
+        }
+    }
+
+    fun setStereoBalance(balance: Float) {
+        viewModelScope.launch {
+            repo.updateConfig { it.copy(stereoBalance = balance.coerceIn(-100f, 100f)) }
+        }
+    }
+
     fun setStageMode(mode: EqStageMode) {
         viewModelScope.launch {
             repo.updateConfig { it.copy(stageMode = mode, autoGenrePresetMode = false, isModifiedFromPreset = true) }

@@ -26,6 +26,8 @@ public final class M4AudioDspEngine: ObservableObject {
 
     private var tapInstalled = false
     private var popoverVisible = false
+    private var orbitTimer: Timer?
+    private var orbitPhase: Double = 0.0
 
     public init() {
         setupAudioGraph()
@@ -80,6 +82,25 @@ public final class M4AudioDspEngine: ObservableObject {
             startEngineIfNeeded()
         } else {
             stopEngineIdle()
+        }
+
+        reconcileOrbitTimer(enabled: config.dspEnabled && config.orbit3dEnabled && !isCallMode, speedHz: config.orbit3dSpeedHz, depthPercent: config.orbit3dDepthPercent)
+    }
+
+    private func reconcileOrbitTimer(enabled: Bool, speedHz: Double, depthPercent: Double) {
+        orbitTimer?.invalidate()
+        orbitTimer = nil
+        if !enabled {
+            engine.mainMixerNode.pan = 0.0
+            return
+        }
+        let step = 2.0 * Double.pi * min(max(speedHz, 0.05), 0.50) * 0.04
+        let depth = Float(min(max(depthPercent, 15.0), 100.0) / 100.0)
+        orbitTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.orbitPhase += step
+            if self.orbitPhase >= 2.0 * Double.pi { self.orbitPhase -= 2.0 * Double.pi }
+            self.engine.mainMixerNode.pan = Float(sin(self.orbitPhase)) * depth
         }
     }
 

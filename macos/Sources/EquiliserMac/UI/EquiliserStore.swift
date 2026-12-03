@@ -441,32 +441,60 @@ public final class EquiliserStore: ObservableObject {
     private func evaluateAutoPreset(from frame: VisualizerFrame) {
         let bins = frame.spectrum
         guard bins.count >= 32 else { return }
-        func avg(_ lo: Int, _ hi: Int) -> Float {
-            let slice = bins[lo...min(hi, bins.count - 1)]
-            let sum = slice.reduce(0, +)
-            return sum / Float(max(1, slice.count))
-        }
-        let sub = avg(0, 5)
-        let midBass = avg(6, 10)
-        let vocal = avg(11, 21)
-        let pres = avg(22, 26)
-        let air = avg(27, 31)
-        let total = sub + midBass + vocal + pres + air
-        guard total >= 0.08 else { return }
 
-        let rSub = sub / total
-        let rMid = midBass / total
-        let rVoc = vocal / total
-        let rPres = pres / total
-        let rAir = air / total
-        let rms = max(frame.overallRms, total / 5.0)
+        // 1. Unpack log10 + pinkTilt from AccelerateDspKernel back to linear energy & de-bias active EQ
+        var linearBins = [Float](repeating: 0, count: 32)
+        var rawPeak: Float = 0
+        for b in 0..<32 {
+            let v = min(max(bins[b], 0), 1)
+            if v > rawPeak { rawPeak = v }
+            let pinkTilt: Float = 1.0 + (Float(b) / 32.0) * 1.35
+            let lin = max(0, powf(10.0, (v * 34.0) / 20.0) - 1.0) / (pinkTilt * 420.0)
+            linearBins[b] = lin
+        }
+        guard rawPeak >= 0.05 else { return }
+
+        func avg(_ lo: Int, _ hi: Int) -> Float {
+            let slice = linearBins[lo...min(hi, linearBins.count - 1)]
+            return slice.reduce(0, +) / Float(max(1, slice.count))
+        }
+        func bandGain(_ lo: Int, _ hi: Int) -> Float {
+            guard !config.bands.isEmpty else { return 0 }
+            let slice = config.bands[lo...min(hi, config.bands.count - 1)]
+            let sum = slice.filter(\.enabled).reduce(0.0) { $0 + $1.gainDb }
+            return Float(sum / Double(max(1, slice.count)))
+        }
+        func dbToLin(_ db: Float) -> Float {
+            return max(0.25, powf(10.0, min(max(db, -12.0), 15.0) / 20.0))
+        }
+
+        let appSub = config.dspEnabled ? (bandGain(0, 1) + Float(config.bassBoostPercent / 100.0) * 6.0) : 0
+        let appMid = config.dspEnabled ? bandGain(2, 3) : 0
+        let appVoc = config.dspEnabled ? bandGain(4, 6) : 0
+        let appPre = config.dspEnabled ? bandGain(7, 7) : 0
+        let appAir = config.dspEnabled ? bandGain(8, 9) : 0
+
+        let pSub = sqrtf(max(0, avg(0, 5) / dbToLin(appSub * 0.75)))
+        let pMid = sqrtf(max(0, avg(6, 10) / dbToLin(appMid * 0.75)))
+        let pVoc = sqrtf(max(0, avg(11, 21) / dbToLin(appVoc * 0.75)))
+        let pPre = sqrtf(max(0, avg(22, 26) / dbToLin(appPre * 0.75)))
+        let pAir = sqrtf(max(0, avg(27, 31) / dbToLin(appAir * 0.75)))
+        let total = pSub + pMid + pVoc + pPre + pAir
+        guard total >= 0.005 else { return }
+
+        let rSub = pSub / total
+        let rMid = pMid / total
+        let rVoc = pVoc / total
+        let rPres = pPre / total
+        let rAir = pAir / total
+        let rms = min(max(max(frame.overallRms, rawPeak * 0.55), 0), 1)
 
         if !autoInitialized {
             autoEmaSub = rSub; autoEmaMidBass = rMid; autoEmaVocal = rVoc
             autoEmaPresence = rPres; autoEmaAir = rAir; autoEmaRms = rms
             autoInitialized = true
         } else {
-            let a: Float = 0.08
+            let a: Float = 0.14
             autoEmaSub += a * (rSub - autoEmaSub)
             autoEmaMidBass += a * (rMid - autoEmaMidBass)
             autoEmaVocal += a * (rVoc - autoEmaVocal)
@@ -475,25 +503,36 @@ public final class EquiliserStore: ObservableObject {
             autoEmaRms += a * (rms - autoEmaRms)
         }
 
-        let detected: String
-        if autoEmaVocal >= 0.44 && autoEmaSub < 0.14 && autoEmaAir < 0.13 {
-            detected = "podcast_clear_speech"
-        } else if autoEmaSub >= 0.34 && autoEmaSub > autoEmaAir * 1.75 {
-            detected = "sub_bass_cannon_808"
-        } else if (autoEmaSub + autoEmaMidBass) >= 0.45 && autoEmaAir >= 0.16 && autoEmaRms >= 0.18 {
-            detected = "punchy_club_edm"
-        } else if autoEmaPresence >= 0.24 && autoEmaMidBass >= 0.18 && autoEmaAir >= 0.14 {
-            detected = "rock_metal_clarity"
-        } else if autoEmaVocal >= 0.29 && autoEmaAir >= 0.19 && autoEmaSub < 0.18 {
-            detected = "acoustic_ghazal_unplugged"
-        } else if autoEmaRms < 0.16 && (autoEmaSub + autoEmaMidBass) >= 0.42 && autoEmaAir < 0.13 {
-            detected = "lofi_chill_fletcher"
-        } else if autoEmaVocal >= 0.31 && (autoEmaSub + autoEmaMidBass) >= 0.30 {
-            detected = "bollywood_hindi_vocals"
-        } else if autoEmaSub >= 0.24 && autoEmaVocal >= 0.25 && autoEmaPresence >= 0.17 {
-            detected = "dolby_cinema_pro"
-        } else {
-            detected = "harman_over_ear_2018"
+        let prototypes: [(String, Float, Float, Float, Float, Float, Float)] = [
+            ("podcast_clear_speech",      0.10, 0.16, 0.42, 0.21, 0.11, 0.22),
+            ("sub_bass_cannon_808",       0.36, 0.24, 0.17, 0.12, 0.11, 0.34),
+            ("punchy_club_edm",           0.29, 0.23, 0.16, 0.14, 0.18, 0.36),
+            ("rock_metal_clarity",        0.17, 0.23, 0.21, 0.23, 0.16, 0.33),
+            ("acoustic_ghazal_unplugged", 0.12, 0.18, 0.30, 0.19, 0.21, 0.24),
+            ("lofi_chill_fletcher",       0.26, 0.28, 0.23, 0.13, 0.10, 0.16),
+            ("sony_xm5_warm",             0.25, 0.27, 0.24, 0.13, 0.11, 0.28),
+            ("bollywood_hindi_vocals",    0.21, 0.22, 0.30, 0.15, 0.12, 0.29),
+            ("dolby_cinema_pro",          0.26, 0.19, 0.24, 0.17, 0.14, 0.30),
+            ("competitive_gaming_fps",    0.11, 0.15, 0.23, 0.28, 0.23, 0.26),
+            ("sennheiser_hd600_800s",     0.15, 0.17, 0.24, 0.21, 0.23, 0.25),
+            ("harman_over_ear_2018",      0.21, 0.21, 0.24, 0.18, 0.16, 0.26)
+        ]
+
+        var detected = "harman_over_ear_2018"
+        var bestDist = Float.greatestFiniteMagnitude
+        for (pid, pS, pM, pV, pP, pA, pL) in prototypes {
+            let dS = (autoEmaSub - pS) * 2.4
+            let dM = (autoEmaMidBass - pM) * 1.9
+            let dV = (autoEmaVocal - pV) * 2.3
+            let dP = (autoEmaPresence - pP) * 2.1
+            let dA = (autoEmaAir - pA) * 2.1
+            let dL = (autoEmaRms - pL) * 0.7
+            let pen: Float = (pid == "harman_over_ear_2018") ? 0.0045 : 0.0
+            let dist = dS * dS + dM * dM + dV * dV + dP * dP + dA * dA + dL * dL + pen
+            if dist < bestDist {
+                bestDist = dist
+                detected = pid
+            }
         }
 
         if detected == config.activePresetId {
@@ -507,9 +546,9 @@ public final class EquiliserStore: ObservableObject {
             autoCandidateId = detected
             autoCandidateStreak = 1
         }
-        guard autoCandidateStreak >= 45 else { return }
+        guard autoCandidateStreak >= 30 else { return }
         let now = Date().timeIntervalSince1970
-        guard now - autoLastSwitchTime >= 4.5 else { return }
+        guard now - autoLastSwitchTime >= 3.5 else { return }
         guard let preset = MacBuiltInPresets.findById(detected) else { return }
         autoLastSwitchTime = now
         autoCandidateId = nil
@@ -586,6 +625,23 @@ public final class EquiliserStore: ObservableObject {
             $0.virtualizerPercent = min(max(percent, 0.0), 100.0)
             $0.isModifiedFromPreset = true
         }
+    }
+
+    public func setOrbit3dEnabled(_ enabled: Bool) {
+        persistAndSync { $0.orbit3dEnabled = enabled }
+        bannerMessage = enabled ? "8D / 3D Ear-to-Ear Orbit Audio ON" : "8D / 3D Orbit Audio OFF"
+    }
+
+    public func setOrbit3dSpeedHz(_ speedHz: Double) {
+        persistAndSync { $0.orbit3dSpeedHz = min(max(speedHz, 0.05), 0.50) }
+    }
+
+    public func setOrbit3dDepthPercent(_ depth: Double) {
+        persistAndSync { $0.orbit3dDepthPercent = min(max(depth, 15.0), 100.0) }
+    }
+
+    public func setStereoBalance(_ balance: Double) {
+        persistAndSync { $0.stereoBalance = min(max(balance, -100.0), 100.0) }
     }
 
     public func setAutoDeviceSwitch(_ enabled: Bool) {
