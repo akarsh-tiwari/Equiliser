@@ -28,12 +28,16 @@ public struct SafariVibrancyBackground: NSViewRepresentable {
     }
 }
 
+private final class SafariMainUiState: ObservableObject {
+    @Published var presetSearch: String = ""
+    @Published var selectedCategory: String = "All"
+    @Published var newPresetName: String = ""
+    @Published var showSavePopover: Bool = false
+}
+
 public struct SafariTranslucentMainView: View {
     @ObservedObject public var store: EquiliserStore
-    @State private var presetSearch: String = ""
-    @State private var selectedCategory: String = "All"
-    @State private var newPresetName: String = ""
-    @State private var showSavePopover: Bool = false
+    @StateObject private var uiState = SafariMainUiState()
 
     private let categories = [
         "All", "Apple Silicon", "Audiophile", "Signature", "Bass & Club", "Genre & Vocal", "Cinema & Spatial", "Custom"
@@ -46,13 +50,13 @@ public struct SafariTranslucentMainView: View {
     private var filteredPresets: [EqPreset] {
         store.allPresets.filter { preset in
             let matchesCategory: Bool = {
-                if selectedCategory == "All" { return true }
-                if selectedCategory == "Custom" { return !preset.isBuiltIn }
-                return preset.category == selectedCategory
+                if uiState.selectedCategory == "All" { return true }
+                if uiState.selectedCategory == "Custom" { return !preset.isBuiltIn }
+                return preset.category == uiState.selectedCategory
             }()
-            let matchesQuery = presetSearch.trimmingCharacters(in: .whitespaces).isEmpty ||
-                preset.name.localizedCaseInsensitiveContains(presetSearch) ||
-                preset.subtitle.localizedCaseInsensitiveContains(presetSearch)
+            let matchesQuery = uiState.presetSearch.trimmingCharacters(in: .whitespaces).isEmpty ||
+                preset.name.localizedCaseInsensitiveContains(uiState.presetSearch) ||
+                preset.subtitle.localizedCaseInsensitiveContains(uiState.presetSearch)
             return matchesCategory && matchesQuery
         }
     }
@@ -127,26 +131,26 @@ public struct SafariTranslucentMainView: View {
                     .foregroundStyle(tokens.textPrimary)
                 Spacer()
                 Button {
-                    newPresetName = (store.activePreset?.name ?? "M4 Curve") + " Custom"
-                    showSavePopover = true
+                    uiState.newPresetName = (store.activePreset?.name ?? "M4 Curve") + " Custom"
+                    uiState.showSavePopover = true
                 } label: {
                     Image(systemName: "plus.circle.fill")
                         .foregroundStyle(tokens.accentSecondary)
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: $showSavePopover) {
+                .popover(isPresented: $uiState.showSavePopover) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Save Custom Preset")
                             .font(.headline)
-                        TextField("Preset Name", text: $newPresetName)
+                        TextField("Preset Name", text: $uiState.newPresetName)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 220)
                         HStack {
                             Spacer()
-                            Button("Cancel") { showSavePopover = false }
+                            Button("Cancel") { uiState.showSavePopover = false }
                             Button("Save") {
-                                store.saveCustomPreset(name: newPresetName)
-                                showSavePopover = false
+                                store.saveCustomPreset(name: uiState.newPresetName)
+                                uiState.showSavePopover = false
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -157,7 +161,7 @@ public struct SafariTranslucentMainView: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
 
-            TextField("Search Harman, M4, 808, Vocals…", text: $presetSearch)
+            TextField("Search Harman, M4, 808, Vocals…", text: $uiState.presetSearch)
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 12)
 
@@ -182,16 +186,16 @@ public struct SafariTranslucentMainView: View {
                 HStack(spacing: 6) {
                     ForEach(categories, id: \.self) { cat in
                         Button {
-                            selectedCategory = cat
+                            uiState.selectedCategory = cat
                         } label: {
                             Text(cat)
-                                .font(.system(size: 11, weight: selectedCategory == cat ? .bold : .medium))
+                                .font(.system(size: 11, weight: uiState.selectedCategory == cat ? .bold : .medium))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule().fill(selectedCategory == cat ? tokens.accentPrimary.opacity(0.24) : tokens.elevatedSurface)
+                                    Capsule().fill(uiState.selectedCategory == cat ? tokens.accentPrimary.opacity(0.24) : tokens.elevatedSurface)
                                 )
-                                .foregroundStyle(selectedCategory == cat ? tokens.accentPrimary : tokens.textSecondary)
+                                .foregroundStyle(uiState.selectedCategory == cat ? tokens.accentPrimary : tokens.textSecondary)
                         }
                         .buttonStyle(.plain)
                     }
