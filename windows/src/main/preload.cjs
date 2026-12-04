@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld("equiliserApi", {
   exportBackupJson: () => ipcRenderer.invoke("equiliser:export-backup"),
   importBackupJson: (rawJson) => ipcRenderer.invoke("equiliser:import-backup", rawJson),
   listAudioDevices: () => ipcRenderer.invoke("equiliser:list-devices"),
+  listAppSessions: () => ipcRenderer.invoke("equiliser:list-app-sessions"),
+  setAppSessionVolume: (pid, volume, muted) => ipcRenderer.invoke("equiliser:set-app-session-volume", { pid, volume, muted }),
   setWindowAction: (action) => ipcRenderer.invoke("equiliser:window-action", action),
   reportPreviewAudio: (frame) => ipcRenderer.send("equiliser:preview-spectrum", frame),
   onConfigChanged: (cb) => {

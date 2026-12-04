@@ -30,8 +30,6 @@
     <true/>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Equiliser DSP uses CoreAudio loopback input only when you enable virtual audio bridge routing (such as BlackHole) for system-wide Mac equalization.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Equiliser DSP captures system audio streams locally on Apple Silicon to apply 64-bit vDSP equalization and real-time spectrum visualization.</string>
 </dict>

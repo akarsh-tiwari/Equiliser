@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray } from "electron";
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   APP_BACKGROUND_THEMES,
+  AUTOEQ_HEADPHONE_PROFILES,
   BUILT_IN_PRESETS,
   EDGE_COLOR_THEMES,
   EDGE_TRIGGER_MODES,
@@ -13,6 +14,7 @@ import {
   createBackupPayload,
   createDefaultWindowsConfig,
   exportGraphicEqText,
+  getAutoEqProfile,
   mergeBackupPayload,
   parseAutoEqProfile,
   resolvePresetId,
@@ -450,6 +452,15 @@ function registerIpcHandlers() {
 
   ipcMain.handle("equiliser:list-devices", () => wasapi.listDevices());
 
+  ipcMain.handle("equiliser:list-app-sessions", () => wasapi.listAppSessions());
+
+  ipcMain.handle("equiliser:set-app-session-volume", (_e, payload) => {
+    const pid = Number(payload?.pid) || 0;
+    const volume = Number(payload?.volume ?? 1.0);
+    const muted = Boolean(payload?.muted);
+    return wasapi.setAppSessionVolume(pid, volume, muted);
+  });
+
   ipcMain.handle("equiliser:window-action", (_e, action) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     if (action === "minimize") mainWindow.minimize();
@@ -478,6 +489,57 @@ app.on("second-instance", () => {
   showMainWindow();
 });
 
+function pushConfigToNative() {
+  const autoProfile = getAutoEqProfile(config.autoEqProfileId);
+  wasapi.updateDspConfig({
+    ...config,
+    autoEqGains: autoProfile ? autoProfile.bandGainsDb : new Array(10).fill(0)
+  });
+}
+
+function registerGlobalHotkeys() {
+  try {
+    globalShortcut.unregisterAll();
+    if (!config.globalHotkeys?.enabled) return;
+    const hk = config.globalHotkeys;
+    if (hk.toggleBypass) {
+      globalShortcut.register(hk.toggleBypass, () => {
+        config = sanitizeWindowsConfig({ ...config, dspEnabled: !config.dspEnabled });
+        saveConfigToDisk();
+        pushConfigToNative();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("equiliser:config-changed", config);
+      });
+    }
+    if (hk.toggleSurround) {
+      globalShortcut.register(hk.toggleSurround, () => {
+        config = sanitizeWindowsConfig({ ...config, binaural3dEnabled: !config.binaural3dEnabled });
+        saveConfigToDisk();
+        pushConfigToNative();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("equiliser:config-changed", config);
+      });
+    }
+    if (hk.toggleNightMode) {
+      globalShortcut.register(hk.toggleNightMode, () => {
+        config = sanitizeWindowsConfig({ ...config, nightModeEnabled: !config.nightModeEnabled });
+        saveConfigToDisk();
+        pushConfigToNative();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("equiliser:config-changed", config);
+      });
+    }
+    if (hk.cyclePreset) {
+      globalShortcut.register(hk.cyclePreset, () => {
+        const list = allPresets();
+        if (list.length === 0) return;
+        const idx = list.findIndex((p) => p.id === config.activePresetId);
+        const next = list[(idx + 1) % list.length];
+        applyPresetToConfig(next.id);
+      });
+    }
+  } catch {
+    // ignore unsupported shortcut strings in headless/test environments
+  }
+}
+
 app.whenReady().then(() => {
   loadConfigFromDisk();
   registerIpcHandlers();
@@ -485,8 +547,9 @@ app.whenReady().then(() => {
   createTray();
   createMainWindow();
 
-  wasapi.updateDspConfig(config);
+  pushConfigToNative();
   wasapi.startCapture(config.selectedDeviceId);
+  registerGlobalHotkeys();
   syncEdgeOverlays();
   startSpectrumLoop();
 
@@ -506,6 +569,11 @@ app.whenReady().then(() => {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignore
+  }
   if (spectrumTimer) {
     clearInterval(spectrumTimer);
     spectrumTimer = null;

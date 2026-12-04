@@ -470,8 +470,56 @@ export function sanitizeConfig(raw) {
     preampDb: Math.max(-15, Math.min(15, Number(raw.preampDb) || 0)),
     bassBoostPercent: Math.max(0, Math.min(100, Number(raw.bassBoostPercent) || 0)),
     virtualizerPercent: Math.max(0, Math.min(100, Number(raw.virtualizerPercent) || 0)),
+    binaural3dEnabled: Boolean(raw.binaural3dEnabled),
+    binauralRoomSizePercent: Math.max(0, Math.min(100, raw.binauralRoomSizePercent !== undefined ? Number(raw.binauralRoomSizePercent) : 40)),
+    binauralSurroundIntensityPercent: Math.max(0, Math.min(100, raw.binauralSurroundIntensityPercent !== undefined ? Number(raw.binauralSurroundIntensityPercent) : 60)),
+    subBassPunchPercent: Math.max(0, Math.min(100, Number(raw.subBassPunchPercent) || 0)),
+    fidelityEnhancerPercent: Math.max(0, Math.min(100, Number(raw.fidelityEnhancerPercent) || 0)),
+    nightModeEnabled: Boolean(raw.nightModeEnabled),
+    autoEqProfileId: typeof raw.autoEqProfileId === "string" && raw.autoEqProfileId ? raw.autoEqProfileId : null,
     customPresets: Array.isArray(raw.customPresets) ? raw.customPresets : []
   };
+}
+
+function aq(id, brand, model, category, preampDb, bandGainsDb) {
+  return { id, brand, model, category, preampDb, bandGainsDb };
+}
+
+export const AUTOEQ_HEADPHONE_PROFILES = [
+  aq("apple_airpods_pro_2", "Apple", "AirPods Pro 2 (USB-C / Lightning)", "TWS", -2.5, [1.8, 0.6, -1.4, -1.8, 0.2, 1.4, 2.2, 2.0, -1.2, 1.4]),
+  aq("apple_airpods_pro_1", "Apple", "AirPods Pro (1st Gen)", "TWS", -3.2, [3.2, 1.4, -1.2, -1.6, 0.5, 1.8, 2.6, 2.2, -1.6, 1.8]),
+  aq("apple_airpods_max", "Apple", "AirPods Max", "Over-Ear", -3.6, [2.2, 0.8, -1.6, -1.4, 0.6, 1.6, 3.2, 3.4, -0.8, 2.0]),
+  aq("sony_wh1000xm5", "Sony", "WH-1000XM5", "Over-Ear", -4.5, [1.2, -1.8, -4.2, -3.4, 0.6, 2.2, 3.8, 3.4, -0.6, 2.6]),
+  aq("sony_wh1000xm4", "Sony", "WH-1000XM4", "Over-Ear", -5.2, [0.6, -2.6, -5.0, -3.8, 0.8, 2.4, 4.2, 3.6, -1.0, 2.8]),
+  aq("sony_wf1000xm5", "Sony", "WF-1000XM5", "TWS", -3.8, [1.8, -0.6, -2.8, -2.4, 0.5, 1.8, 3.2, 3.0, -1.2, 2.2]),
+  aq("bose_qc_ultra", "Bose", "QuietComfort Ultra Headphones", "Over-Ear", -3.4, [1.0, -1.2, -2.8, -2.2, 0.4, 1.8, 2.8, 2.6, -1.2, 1.8]),
+  aq("bose_qc45", "Bose", "QuietComfort 45", "Over-Ear", -3.8, [2.4, 0.8, -1.8, -1.6, 0.2, 1.4, 2.4, -1.6, -2.4, 1.6]),
+  aq("sennheiser_hd600", "Sennheiser", "HD 600", "Over-Ear", -4.8, [5.2, 3.6, 0.4, -1.2, -0.6, 0.4, 0.2, -1.4, 0.8, 2.4]),
+  aq("sennheiser_hd650", "Sennheiser", "HD 650 / HD 6XX", "Over-Ear", -4.6, [5.0, 3.2, -0.4, -1.6, -0.4, 0.6, 1.2, 1.4, 1.6, 2.8]),
+  aq("sennheiser_momentum_4", "Sennheiser", "Momentum 4 Wireless", "Over-Ear", -4.2, [0.4, -2.0, -3.8, -2.6, 0.6, 2.0, 3.2, 2.8, -0.8, 2.0]),
+  aq("oneplus_buds_pro_2", "OnePlus", "Buds Pro 2", "TWS", -4.0, [0.6, -1.6, -3.6, -2.8, 0.6, 2.0, 3.4, 2.8, -1.8, 1.6]),
+  aq("samsung_buds2_pro", "Samsung", "Galaxy Buds2 Pro", "TWS", -2.6, [1.6, 0.4, -1.4, -1.6, 0.4, 1.4, 2.0, 1.2, -2.2, 1.2]),
+  aq("nothing_ear_2", "Nothing", "Ear (2) / Ear (a)", "TWS", -3.4, [1.0, -1.0, -2.8, -2.4, 0.6, 2.0, 2.8, 2.2, -1.8, 1.6]),
+  aq("boat_nirvana_ion", "boAt", "Nirvana Ion / Airdopes", "TWS", -5.0, [-0.8, -2.8, -4.6, -3.6, 0.8, 2.6, 4.0, 3.4, -1.6, 2.2]),
+  aq("beyerdynamic_dt770_80", "Beyerdynamic", "DT 770 Pro (80 Ohm)", "Over-Ear", -3.6, [2.8, 0.6, -1.4, 0.8, 1.4, 1.2, 1.8, -1.2, -3.6, -1.2]),
+  aq("ath_m50x", "Audio-Technica", "ATH-M50x", "Over-Ear", -3.4, [1.4, -0.8, -2.6, -1.8, 0.8, 1.4, 2.2, 1.6, -2.0, 1.2]),
+  aq("moondrop_chu_2", "Moondrop", "Chu II", "IEM", -2.2, [1.4, 0.4, -1.2, -1.0, 0.4, 1.2, 1.8, 1.2, -1.4, 1.0])
+];
+
+const AUTOEQ_BY_ID = new Map(AUTOEQ_HEADPHONE_PROFILES.map((p) => [p.id, p]));
+
+export function getAutoEqProfile(id) {
+  return id ? AUTOEQ_BY_ID.get(id) || null : null;
+}
+
+export function searchAutoEqProfiles(query = "") {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return AUTOEQ_HEADPHONE_PROFILES;
+  const tokens = q.split(/\s+/);
+  return AUTOEQ_HEADPHONE_PROFILES.filter((p) => {
+    const hay = `${p.brand} ${p.model} ${p.category}`.toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
 }
 
 // RBJ Biquad Magnitude Evaluation (48 kHz Reference)

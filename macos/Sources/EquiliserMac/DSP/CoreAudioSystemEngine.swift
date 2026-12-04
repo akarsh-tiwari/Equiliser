@@ -1,301 +1,22 @@
+import AppKit
 import AVFoundation
 import AudioToolbox
 import CoreAudio
 import Foundation
 import os
 
-/// Ultra-low-CPU dual-AUHAL CoreAudio loopback bridge (BlackHole 2ch -> 64-bit vDSP -> Physical Output).
-/// Avoids AVAudioEngine dual-device clock conflicts, never opens the built-in microphone, and runs
-/// `AccelerateDspKernel.processStereoInPlace` directly on CoreAudio's realtime output render thread.
-private final class CoreAudioLoopbackBridge {
-    private static let ringCapacity = 16384
-    private static let ringMask = ringCapacity - 1
-    private static let maxCallbackFrames = 4096
-
-    private let kernel: AccelerateDspKernel
-    private var inputUnit: AudioUnit?
-    private var outputUnit: AudioUnit?
-
-    private let ringLock: UnsafeMutablePointer<os_unfair_lock>
-    private let ringLeft: UnsafeMutablePointer<Float>
-    private let ringRight: UnsafeMutablePointer<Float>
-    private var writeIndex: Int = 0
-    private var readIndex: Int = 0
-
-    private let scratchLeft: UnsafeMutablePointer<Float>
-    private let scratchRight: UnsafeMutablePointer<Float>
-    private let scratchBufferList: UnsafeMutableAudioBufferListPointer
-
-    let sampleRate: Double
-
-    init(
-        inputDeviceId: AudioDeviceID,
-        outputDeviceId: AudioDeviceID,
-        sampleRate: Double,
-        kernel: AccelerateDspKernel
-    ) throws {
-        self.kernel = kernel
-        self.sampleRate = sampleRate
-
-        self.ringLock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
-        self.ringLock.initialize(to: os_unfair_lock())
-        self.ringLeft = UnsafeMutablePointer<Float>.allocate(capacity: Self.ringCapacity)
-        self.ringRight = UnsafeMutablePointer<Float>.allocate(capacity: Self.ringCapacity)
-        self.ringLeft.initialize(repeating: 0.0, count: Self.ringCapacity)
-        self.ringRight.initialize(repeating: 0.0, count: Self.ringCapacity)
-
-        self.scratchLeft = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxCallbackFrames)
-        self.scratchRight = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxCallbackFrames)
-        self.scratchLeft.initialize(repeating: 0.0, count: Self.maxCallbackFrames)
-        self.scratchRight.initialize(repeating: 0.0, count: Self.maxCallbackFrames)
-        self.scratchBufferList = AudioBufferList.allocate(maximumBuffers: 2)
-
-        do {
-            try setupUnits(inputDeviceId: inputDeviceId, outputDeviceId: outputDeviceId)
-        } catch {
-            stopAndDispose()
-            throw error
-        }
-    }
-
-    deinit {
-        stopAndDispose()
-        free(scratchBufferList.unsafeMutablePointer)
-        scratchLeft.deallocate()
-        scratchRight.deallocate()
-        ringLeft.deallocate()
-        ringRight.deallocate()
-        ringLock.deallocate()
-    }
-
-    private func setupUnits(inputDeviceId: AudioDeviceID, outputDeviceId: AudioDeviceID) throws {
-        var desc = AudioComponentDescription(
-            componentType: kAudioUnitType_Output,
-            componentSubType: kAudioUnitSubType_HALOutput,
-            componentManufacturer: kAudioUnitManufacturer_Apple,
-            componentFlags: 0,
-            componentFlagsMask: 0
-        )
-        guard let component = AudioComponentFindNext(nil, &desc) else {
-            throw Self.makeError(20, "CoreAudio HALOutput component unavailable.")
-        }
-
-        var inUnit: AudioUnit?
-        var outUnit: AudioUnit?
-        var status = AudioComponentInstanceNew(component, &inUnit)
-        guard status == noErr, let inAU = inUnit else {
-            throw Self.makeError(21, "Failed to create input AUHAL (\(status)).")
-        }
-        status = AudioComponentInstanceNew(component, &outUnit)
-        guard status == noErr, let outAU = outUnit else {
-            AudioComponentInstanceDispose(inAU)
-            throw Self.makeError(22, "Failed to create output AUHAL (\(status)).")
-        }
-        self.inputUnit = inAU
-        self.outputUnit = outAU
-
-        var enableIO: UInt32 = 1
-        var disableIO: UInt32 = 0
-        let u32Size = UInt32(MemoryLayout<UInt32>.size)
-        let devSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-
-        // Configure Input AUHAL (BlackHole 2ch only: bus 1 input ON, bus 0 output OFF)
-        try check(AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enableIO, u32Size), "in EnableIO(1)")
-        try check(AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disableIO, u32Size), "in EnableIO(0)")
-        var inDev = inputDeviceId
-        try check(AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &inDev, devSize), "in CurrentDevice")
-
-        // Configure Output AUHAL (Physical speakers/headphones only: bus 0 output ON, bus 1 input OFF)
-        try check(AudioUnitSetProperty(outAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enableIO, u32Size), "out EnableIO(0)")
-        try check(AudioUnitSetProperty(outAU, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &disableIO, u32Size), "out EnableIO(1)")
-        var outDev = outputDeviceId
-        try check(AudioUnitSetProperty(outAU, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &outDev, devSize), "out CurrentDevice")
-
-        // Query each device's actual hardware sample rate so AUHAL never throws -10868 on Bluetooth (44.1 kHz)
-        var inHwAsbd = AudioStreamBasicDescription()
-        var outHwAsbd = AudioStreamBasicDescription()
-        var asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        _ = AudioUnitGetProperty(inAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &inHwAsbd, &asbdSize)
-        asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        _ = AudioUnitGetProperty(outAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &outHwAsbd, &asbdSize)
-
-        let inRate = inHwAsbd.mSampleRate > 0 ? inHwAsbd.mSampleRate : sampleRate
-        let outRate = outHwAsbd.mSampleRate > 0 ? outHwAsbd.mSampleRate : sampleRate
-
-        // Non-interleaved Float32 stereo stream format matching each unit's actual hardware sample rate
-        var inAsbd = AudioStreamBasicDescription(
-            mSampleRate: inRate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
-            mBytesPerPacket: UInt32(MemoryLayout<Float>.size),
-            mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(MemoryLayout<Float>.size),
-            mChannelsPerFrame: 2,
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-        var outAsbd = inAsbd
-        outAsbd.mSampleRate = outRate
-
-        asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        try check(AudioUnitSetProperty(inAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &inAsbd, asbdSize), "in StreamFormat")
-        try check(AudioUnitSetProperty(outAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &outAsbd, asbdSize), "out StreamFormat")
-
-        let refCon = Unmanaged.passUnretained(self).toOpaque()
-        var inCb = AURenderCallbackStruct(inputProc: Self.inputCallback, inputProcRefCon: refCon)
-        try check(
-            AudioUnitSetProperty(inAU, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &inCb, UInt32(MemoryLayout<AURenderCallbackStruct>.size)),
-            "in SetInputCallback"
-        )
-
-        var outCb = AURenderCallbackStruct(inputProc: Self.outputCallback, inputProcRefCon: refCon)
-        try check(
-            AudioUnitSetProperty(outAU, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &outCb, UInt32(MemoryLayout<AURenderCallbackStruct>.size)),
-            "out SetRenderCallback"
-        )
-
-        try check(AudioUnitInitialize(inAU), "in Initialize")
-        try check(AudioUnitInitialize(outAU), "out Initialize")
-        try check(AudioOutputUnitStart(inAU), "in Start")
-        try check(AudioOutputUnitStart(outAU), "out Start")
-    }
-
-    func stopAndDispose() {
-        if let inAU = inputUnit {
-            AudioOutputUnitStop(inAU)
-            AudioUnitUninitialize(inAU)
-            AudioComponentInstanceDispose(inAU)
-            inputUnit = nil
-        }
-        if let outAU = outputUnit {
-            AudioOutputUnitStop(outAU)
-            AudioUnitUninitialize(outAU)
-            AudioComponentInstanceDispose(outAU)
-            outputUnit = nil
-        }
-    }
-
-    private static let inputCallback: AURenderCallback = { inRefCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, _ in
-        let bridge = Unmanaged<CoreAudioLoopbackBridge>.fromOpaque(inRefCon).takeUnretainedValue()
-        return bridge.handleInput(
-            ioActionFlags: ioActionFlags,
-            inTimeStamp: inTimeStamp,
-            inBusNumber: inBusNumber,
-            inNumberFrames: inNumberFrames
-        )
-    }
-
-    private static let outputCallback: AURenderCallback = { inRefCon, _, _, _, inNumberFrames, ioData in
-        let bridge = Unmanaged<CoreAudioLoopbackBridge>.fromOpaque(inRefCon).takeUnretainedValue()
-        return bridge.handleOutput(inNumberFrames: inNumberFrames, ioData: ioData)
-    }
-
-    private func handleInput(
-        ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-        inTimeStamp: UnsafePointer<AudioTimeStamp>,
-        inBusNumber: UInt32,
-        inNumberFrames: UInt32
-    ) -> OSStatus {
-        guard let inAU = inputUnit else { return noErr }
-        let frames = Int(inNumberFrames)
-        guard frames > 0 && frames <= Self.maxCallbackFrames else { return noErr }
-
-        let byteSize = UInt32(frames * MemoryLayout<Float>.size)
-        scratchBufferList[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: byteSize, mData: scratchLeft)
-        scratchBufferList[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: byteSize, mData: scratchRight)
-
-        let status = AudioUnitRender(
-            inAU,
-            ioActionFlags,
-            inTimeStamp,
-            inBusNumber,
-            inNumberFrames,
-            scratchBufferList.unsafeMutablePointer
-        )
-        guard status == noErr else { return status }
-
-        os_unfair_lock_lock(ringLock)
-        var w = writeIndex
-        for i in 0..<frames {
-            let idx = w & Self.ringMask
-            ringLeft[idx] = scratchLeft[i]
-            ringRight[idx] = scratchRight[i]
-            w += 1
-        }
-        writeIndex = w
-        // Prevent clock-drift latency buildup (cap buffered frames to ~21 ms)
-        if writeIndex - readIndex > 4096 {
-            readIndex = writeIndex - 1024
-        }
-        os_unfair_lock_unlock(ringLock)
-        return noErr
-    }
-
-    private func handleOutput(
-        inNumberFrames: UInt32,
-        ioData: UnsafeMutablePointer<AudioBufferList>?
-    ) -> OSStatus {
-        guard let ioData = ioData else { return noErr }
-        let frames = Int(inNumberFrames)
-        guard frames > 0 else { return noErr }
-
-        let abl = UnsafeMutableAudioBufferListPointer(ioData)
-        guard abl.count >= 1,
-              let leftPtr = abl[0].mData?.assumingMemoryBound(to: Float.self) else {
-            return noErr
-        }
-        let rightPtr: UnsafeMutablePointer<Float>? = abl.count >= 2
-            ? abl[1].mData?.assumingMemoryBound(to: Float.self)
-            : nil
-
-        os_unfair_lock_lock(ringLock)
-        let available = writeIndex - readIndex
-        if available >= frames {
-            var r = readIndex
-            for i in 0..<frames {
-                let idx = r & Self.ringMask
-                leftPtr[i] = ringLeft[idx]
-                rightPtr?[i] = ringRight[idx]
-                r += 1
-            }
-            readIndex = r
-        } else {
-            for i in 0..<frames {
-                leftPtr[i] = 0.0
-                rightPtr?[i] = 0.0
-            }
-        }
-        os_unfair_lock_unlock(ringLock)
-
-        // Real 64-bit Apple Silicon vDSP EQ + Sub-Bass + MBC + Width + 8D Orbit + Limiter!
-        kernel.processStereoInPlace(
-            left: leftPtr,
-            right: rightPtr ?? leftPtr,
-            frameCount: frames
-        )
-        return noErr
-    }
-
-    private func check(_ status: OSStatus, _ step: String) throws {
-        if status != noErr {
-            throw Self.makeError(Int(status), "CoreAudio \(step) failed (OSStatus \(status)).")
-        }
-    }
-
-    private static func makeError(_ code: Int, _ msg: String) -> NSError {
-        NSError(domain: "EquiliserCoreAudio", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
-    }
-}
-
 /// Native macOS 14.2+ CoreAudio Process Tap bridge (`AudioHardwareCreateProcessTap`).
-/// Captures all system audio (excluding Equiliser itself, with `.mutedWhenTapped`) into a private
-/// Aggregate Device combined with the physical speakers/headphones — ZERO Microphone permission,
-/// ZERO orange/yellow mic indicator dot, ZERO BlackHole virtual driver required, and ZERO clock drift!
+/// Supports both:
+/// - Global system-wide tap (`stereoGlobalTapButExcludeProcesses`)
+/// - Per-app SoundSource-style tap (`stereoMixdownOfProcesses`) for independent volume (0-200%),
+///   mute, custom output device routing, and per-app EQ override.
+/// Combined with a private hidden Aggregate Device (`kAudioAggregateDeviceIsPrivateKey: true`) —
+/// ZERO Microphone permission, ZERO orange/yellow mic indicator dot, ZERO third-party drivers.
 @available(macOS 14.2, *)
 private final class CoreAudioProcessTapBridge {
     private static let maxFrames = 4096
 
-    private let kernel: AccelerateDspKernel
+    let kernel: AccelerateDspKernel
     private var tapID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateDeviceID: AudioDeviceID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
@@ -305,17 +26,20 @@ private final class CoreAudioProcessTapBridge {
 
     let sampleRate: Double
     let outputDeviceId: AudioDeviceID
+    let outputDeviceUID: String
 
     init(
         outputDeviceId: AudioDeviceID,
         outputDeviceUID: String,
-        excludeProcessObjectId: AudioObjectID,
+        excludeProcessObjectIds: [AudioObjectID],
+        includeProcessObjectIds: [AudioObjectID]? = nil,
         sampleRate: Double,
         kernel: AccelerateDspKernel
     ) throws {
         self.kernel = kernel
         self.sampleRate = sampleRate
         self.outputDeviceId = outputDeviceId
+        self.outputDeviceUID = outputDeviceUID
 
         self.scratchLeft = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxFrames)
         self.scratchRight = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxFrames)
@@ -325,7 +49,8 @@ private final class CoreAudioProcessTapBridge {
         do {
             try setupTapAndAggregate(
                 outputDeviceUID: outputDeviceUID,
-                excludeProcessObjectId: excludeProcessObjectId
+                excludeProcessObjectIds: excludeProcessObjectIds,
+                includeProcessObjectIds: includeProcessObjectIds
             )
         } catch {
             stopAndDispose()
@@ -341,10 +66,17 @@ private final class CoreAudioProcessTapBridge {
 
     private func setupTapAndAggregate(
         outputDeviceUID: String,
-        excludeProcessObjectId: AudioObjectID
+        excludeProcessObjectIds: [AudioObjectID],
+        includeProcessObjectIds: [AudioObjectID]?
     ) throws {
-        let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: [excludeProcessObjectId])
-        tapDesc.name = "Equiliser System Audio Tap"
+        let tapDesc: CATapDescription
+        if let includeIds = includeProcessObjectIds, !includeIds.isEmpty {
+            tapDesc = CATapDescription(stereoMixdownOfProcesses: includeIds)
+            tapDesc.name = "Equiliser Per-App Audio Tap"
+        } else {
+            tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: excludeProcessObjectIds)
+            tapDesc.name = "Equiliser System Audio Tap"
+        }
         tapDesc.isPrivate = true
         tapDesc.muteBehavior = .mutedWhenTapped
 
@@ -514,8 +246,7 @@ public struct AudioDeviceDescriptor: Identifiable, Equatable {
 ///    `3.5mm High-Impedance Headphone Jack`, `AirPods / Bluetooth`, `USB-C / Thunderbolt DAC`).
 /// 2. Built-in Hi-Res Reference Audio Player (`FLAC`, `ALAC`, `WAV`, `AIFF`, `MP3`, `M4A`)
 ///    routed through `AccelerateDspKernel` (`vDSP_biquadD` 64-bit SIMD).
-/// 3. Live System Loopback Pass-Through when a virtual audio bridge (e.g. BlackHole 2ch / Loopback)
-///    is selected as the capture source.
+/// 3. 100% Driverless System-Wide & Per-App Audio Processing via native macOS 14.2+ CoreAudio Process Tap.
 /// 4. Zero-idle-CPU App Nap cooperation when paused (`0.0%` CPU wakeups on fanless M4 MacBook Air).
 public final class CoreAudioSystemEngine {
 
@@ -534,9 +265,10 @@ public final class CoreAudioSystemEngine {
 
     private var onOutputChanged: ((ConnectedMacOutput) -> Void)?
     private var propertyListenerBlock: AudioObjectPropertyListenerBlock?
-    private var previousDefaultOutputDeviceId: AudioDeviceID?
-    private var loopbackBridge: CoreAudioLoopbackBridge?
+    private var sampleRateListenerBlock: AudioObjectPropertyListenerBlock?
+    private var listenedSampleRateDeviceId: AudioDeviceID = AudioObjectID(kAudioObjectUnknown)
     private var processTapBridge: AnyObject?
+    private var perAppTapBridges: [String: AnyObject] = [:]
     private var lastAppliedConfig: PersistedDspConfig = PersistedDspConfig()
     private var isMixerTapInstalled: Bool = false
     private var adaptiveOffsetsDb: [Double] = Array(repeating: 0.0, count: 10)
@@ -629,13 +361,14 @@ public final class CoreAudioSystemEngine {
         let sr: Double
         if #available(macOS 14.2, *), let tap = processTapBridge as? CoreAudioProcessTapBridge {
             sr = tap.sampleRate
-        } else if let bridge = loopbackBridge {
-            sr = bridge.sampleRate
         } else {
             let outFormat = engine.outputNode.outputFormat(forBus: 0)
             sr = outFormat.sampleRate > 0 ? outFormat.sampleRate : 48000.0
         }
         kernel.updateConfig(config, sampleRate: sr)
+        if isLoopbackRunning {
+            syncPerAppTaps(config: rawConfig)
+        }
 
         guard let eqNode = dspUnitNode else { return }
         eqNode.bypass = !config.dspEnabled
@@ -719,14 +452,23 @@ public final class CoreAudioSystemEngine {
         endActivityIfIdle()
     }
 
-    // MARK: - Virtual Driver / System Input Loopback Routing (BlackHole / Loopback)
+    // MARK: - 100% Driverless CoreAudio Process Tap Routing (macOS 14.2+)
 
     public func setSystemLoopbackEnabled(_ enabled: Bool, config: PersistedDspConfig) throws {
         if enabled == isLoopbackRunning { return }
         lastAppliedConfig = config
 
         if enabled {
-            guard let physicalOutputId = findPhysicalOutputDevice() else {
+            guard #available(macOS 14.2, *) else {
+                throw NSError(
+                    domain: "EquiliserCoreAudio",
+                    code: 14,
+                    userInfo: [NSLocalizedDescriptionKey: "Requires macOS 14.2 Sonoma or newer for driverless audio processing"]
+                )
+            }
+
+            guard let physicalOutputId = findPhysicalOutputDevice(),
+                  let outputUID = deviceUID(for: physicalOutputId) else {
                 throw NSError(
                     domain: "EquiliserCoreAudio",
                     code: 13,
@@ -745,109 +487,67 @@ public final class CoreAudioSystemEngine {
             let targetRate = nominalSampleRate(for: physicalOutputId)
             kernel.updateConfig(effectiveDspConfig(for: config), sampleRate: targetRate)
 
-            // 1. Prefer macOS 14.2+ Native CoreAudio Process Tap (ZERO orange/yellow mic dot, ZERO BlackHole needed!)
-            if #available(macOS 14.2, *),
-               let outputUID = deviceUID(for: physicalOutputId) {
-                var myProcId = translateOwnPidToProcessObject()
-                if myProcId == nil {
-                    // Register HAL client with coreaudiod (output-only, never touches mic) so PID translation succeeds
-                    engine.prepare()
-                    myProcId = translateOwnPidToProcessObject()
-                }
-                if let resolvedProcId = myProcId {
-                    // If macOS default output is currently stuck on BlackHole 2ch, switch back to physical output first
-                    if let curDefault = defaultOutputDeviceId(), isVirtualDevice(curDefault) {
-                        _ = setDefaultOutputDevice(physicalOutputId)
-                    }
-                    if let tap = try? CoreAudioProcessTapBridge(
-                        outputDeviceId: physicalOutputId,
-                        outputDeviceUID: outputUID,
-                        excludeProcessObjectId: resolvedProcId,
-                        sampleRate: targetRate,
-                        kernel: kernel
-                    ) {
-                        self.processTapBridge = tap
-                        self.isUsingNativeProcessTap = true
-                        self.isLoopbackRunning = true
-                        beginLowLatencyActivityIfNeeded()
-                        return
-                    }
-                }
+            var myProcId = translateOwnPidToProcessObject()
+            if myProcId == nil {
+                // Register HAL client with coreaudiod (output-only, never touches mic) so PID translation succeeds
+                engine.prepare()
+                myProcId = translateOwnPidToProcessObject()
             }
-
-            // 2. Fallback for macOS < 14.2 or if Process Tap unavailable: BlackHole 2ch dual-AUHAL bridge
-            let authStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-            if authStatus == .denied || authStatus == .restricted {
+            guard let resolvedProcId = myProcId else {
                 throw NSError(
                     domain: "EquiliserCoreAudio",
-                    code: 11,
-                    userInfo: [NSLocalizedDescriptionKey: "System Audio permission required. Enable Equiliser in System Settings → Privacy & Security → Screen & System Audio Recording."]
+                    code: 15,
+                    userInfo: [NSLocalizedDescriptionKey: "Unable to register CoreAudio Process Tap client."]
                 )
             }
 
-            guard let blackHoleDevice = findBlackHoleInputDevice() else {
-                throw NSError(
-                    domain: "EquiliserCoreAudio",
-                    code: 12,
-                    userInfo: [NSLocalizedDescriptionKey: "Native Process Tap unavailable and BlackHole 2ch driver not found."]
-                )
-            }
-
-            if abs(nominalSampleRate(for: blackHoleDevice.id) - targetRate) > 1.0 {
-                setNominalSampleRate(targetRate, for: blackHoleDevice.id)
-                Thread.sleep(forTimeInterval: 0.08)
-            }
-
-            let currentDefaultOut = defaultOutputDeviceId()
-            if currentDefaultOut != blackHoleDevice.id {
-                previousDefaultOutputDeviceId = currentDefaultOut
-                _ = setDefaultOutputDevice(blackHoleDevice.id)
-            }
-
-            do {
-                let bridge = try CoreAudioLoopbackBridge(
-                    inputDeviceId: blackHoleDevice.id,
-                    outputDeviceId: physicalOutputId,
-                    sampleRate: targetRate,
-                    kernel: kernel
-                )
-                self.loopbackBridge = bridge
-                self.isUsingNativeProcessTap = false
-                self.isLoopbackRunning = true
-                beginLowLatencyActivityIfNeeded()
-            } catch {
-                restorePreviousDefaultOutputIfNeeded()
-                throw error
-            }
+            let overriddenProcIds = resolveOverriddenProcessObjectIds(config: config)
+            let tap = try CoreAudioProcessTapBridge(
+                outputDeviceId: physicalOutputId,
+                outputDeviceUID: outputUID,
+                excludeProcessObjectIds: [resolvedProcId] + overriddenProcIds,
+                sampleRate: targetRate,
+                kernel: kernel
+            )
+            self.processTapBridge = tap
+            self.isUsingNativeProcessTap = true
+            self.isLoopbackRunning = true
+            registerSampleRateListener(for: physicalOutputId)
+            syncPerAppTaps(config: config)
+            beginLowLatencyActivityIfNeeded()
         } else {
             stopActiveLoopbackBridges()
+            unregisterSampleRateListener()
             isLoopbackRunning = false
             isUsingNativeProcessTap = false
-            restorePreviousDefaultOutputIfNeeded()
             endActivityIfIdle()
         }
     }
 
     private func stopActiveLoopbackBridges() {
-        if #available(macOS 14.2, *), let tap = processTapBridge as? CoreAudioProcessTapBridge {
-            tap.stopAndDispose()
+        if #available(macOS 14.2, *) {
+            if let tap = processTapBridge as? CoreAudioProcessTapBridge {
+                tap.stopAndDispose()
+            }
+            for (_, obj) in perAppTapBridges {
+                (obj as? CoreAudioProcessTapBridge)?.stopAndDispose()
+            }
         }
         processTapBridge = nil
-        loopbackBridge?.stopAndDispose()
-        loopbackBridge = nil
+        perAppTapBridges.removeAll()
     }
 
     public func shutdownAll() {
         playerNode.stop()
         isPlayingFile = false
         stopActiveLoopbackBridges()
+        unregisterSampleRateListener()
         isLoopbackRunning = false
         isUsingNativeProcessTap = false
         removeMixerTapIfInstalled()
         if engine.isRunning {
             engine.stop()
         }
-        restorePreviousDefaultOutputIfNeeded()
         endActivityIfIdle()
         unregisterDefaultOutputDeviceListener()
     }
@@ -1015,38 +715,200 @@ public final class CoreAudioSystemEngine {
         )
     }
 
-    private func restorePreviousDefaultOutputIfNeeded() {
-        guard let prevOut = previousDefaultOutputDeviceId else { return }
-        _ = setDefaultOutputDevice(prevOut)
-        _ = setAudioUnitDevice(engine.outputNode.audioUnit, deviceId: prevOut)
-        previousDefaultOutputDeviceId = nil
+    public func listPhysicalOutputDevices() -> [(uid: String, name: String)] {
+        listAudioDevices()
+            .filter { !$0.isVirtualLoopback && channelCount(for: $0.id, scope: kAudioDevicePropertyScopeOutput) > 0 }
+            .compactMap { dev in
+                guard let uid = deviceUID(for: dev.id) else { return nil }
+                return (uid: uid, name: dev.name)
+            }
     }
 
-    private func setAudioUnitDevice(_ audioUnit: AudioUnit?, deviceId: AudioDeviceID) -> OSStatus {
-        guard let unit = audioUnit else { return kAudioUnitErr_Uninitialized }
-        var id = deviceId
-        return AudioUnitSetProperty(
-            unit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &id,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
+    public func currentPhysicalOutputUID() -> String? {
+        guard let id = findPhysicalOutputDevice() else { return nil }
+        return deviceUID(for: id)
+    }
+
+    // MARK: - Per-App CoreAudio Process Enumeration & Tap Routing (SoundSource Pro)
+
+    public func listActiveAudioProcesses() -> [AudioAppProcessInfo] {
+        guard #available(macOS 14.2, *) else { return [] }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
         )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size
+        ) == noErr, size > 0 else {
+            return []
+        }
+
+        let count = Int(size) / MemoryLayout<AudioObjectID>.size
+        var procIds = [AudioObjectID](repeating: AudioObjectID(kAudioObjectUnknown), count: count)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &procIds
+        ) == noErr else {
+            return []
+        }
+
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        var results: [AudioAppProcessInfo] = []
+        for objId in procIds where objId != AudioObjectID(kAudioObjectUnknown) {
+            guard let pid = processPID(for: objId), pid != ownPid else { continue }
+            let bundleId = processBundleID(for: objId) ?? ""
+            let running = processIsRunningOutput(for: objId)
+            let app = NSRunningApplication(processIdentifier: pid)
+            let resolvedBundle = !bundleId.isEmpty ? bundleId : (app?.bundleIdentifier ?? "pid.\(pid)")
+            let appName = app?.localizedName ?? resolvedBundle
+            // Include actively playing apps or user-facing GUI apps with audio sessions
+            if running || app != nil {
+                results.append(AudioAppProcessInfo(
+                    id: objId,
+                    pid: pid,
+                    bundleId: resolvedBundle,
+                    name: appName,
+                    isRunningOutput: running
+                ))
+            }
+        }
+        return results.sorted { lhs, rhs in
+            if lhs.isRunningOutput != rhs.isRunningOutput { return lhs.isRunningOutput }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private func processPID(for processObjectId: AudioObjectID) -> pid_t? {
+        var pid: pid_t = 0
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyPID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(processObjectId, &address, 0, nil, &size, &pid)
+        return (status == noErr && pid > 0) ? pid : nil
+    }
+
+    private func processBundleID(for processObjectId: AudioObjectID) -> String? {
+        var cfBundle: CFString = "" as CFString
+        var size = UInt32(MemoryLayout<CFString>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyBundleID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = withUnsafeMutablePointer(to: &cfBundle) { ptr in
+            AudioObjectGetPropertyData(processObjectId, &address, 0, nil, &size, ptr)
+        }
+        return status == noErr ? (cfBundle as String) : nil
+    }
+
+    private func processIsRunningOutput(for processObjectId: AudioObjectID) -> Bool {
+        var isRunning: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunningOutput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(processObjectId, &address, 0, nil, &size, &isRunning)
+        return status == noErr && isRunning != 0
+    }
+
+    private func resolveOverriddenProcessObjectIds(config: PersistedDspConfig) -> [AudioObjectID] {
+        guard #available(macOS 14.2, *) else { return [] }
+        let active = listActiveAudioProcesses()
+        var ids: [AudioObjectID] = []
+        for proc in active {
+            if let rule = config.perAppRules[proc.bundleId],
+               rule.isMuted || abs(rule.volumeMultiplier - 1.0) > 0.02 || rule.outputDeviceUID != nil || rule.eqPresetId != nil || rule.bypassEq {
+                ids.append(proc.id)
+            }
+        }
+        return ids
+    }
+
+    private func syncPerAppTaps(config: PersistedDspConfig) {
+        guard #available(macOS 14.2, *), isLoopbackRunning else { return }
+        let activeProcesses = listActiveAudioProcesses()
+        var activeOverriddenKeys = Set<String>()
+
+        for proc in activeProcesses {
+            guard let rule = config.perAppRules[proc.bundleId] else { continue }
+            let needsDedicatedTap = rule.isMuted ||
+                abs(rule.volumeMultiplier - 1.0) > 0.02 ||
+                rule.outputDeviceUID != nil ||
+                rule.eqPresetId != nil ||
+                rule.bypassEq
+            guard needsDedicatedTap else { continue }
+
+            activeOverriddenKeys.insert(proc.bundleId)
+            let targetUID = rule.outputDeviceUID ?? currentPhysicalOutputUID()
+            guard let uid = targetUID,
+                  let outDevId = findDeviceId(forUID: uid) ?? findPhysicalOutputDevice() else { continue }
+
+            var appConfig = effectiveDspConfig(for: config)
+            if rule.bypassEq {
+                appConfig.dspEnabled = false
+            } else if let overridePresetId = rule.eqPresetId,
+                      let preset = MacBuiltInPresets.preset(byId: overridePresetId) ?? config.customPresets.first(where: { $0.id == overridePresetId }) {
+                appConfig.bands = preset.bands
+                appConfig.bassBoostPercent = preset.bassBoostPercent
+                appConfig.virtualizerPercent = preset.virtualizerPercent
+                appConfig.preampDb = preset.preampDb
+            }
+            let gain = rule.isMuted ? 0.0 : rule.volumeMultiplier
+            let rate = nominalSampleRate(for: outDevId)
+
+            if let existing = perAppTapBridges[proc.bundleId] as? CoreAudioProcessTapBridge,
+               existing.outputDeviceUID == uid,
+               abs(existing.sampleRate - rate) < 1.0 {
+                existing.kernel.updateConfig(appConfig, sampleRate: rate)
+                existing.kernel.setOutputGainMultiplier(gain)
+            } else {
+                (perAppTapBridges[proc.bundleId] as? CoreAudioProcessTapBridge)?.stopAndDispose()
+                let appKernel = AccelerateDspKernel(sampleRate: rate)
+                appKernel.updateConfig(appConfig, sampleRate: rate)
+                appKernel.setOutputGainMultiplier(gain)
+                if let bridge = try? CoreAudioProcessTapBridge(
+                    outputDeviceId: outDevId,
+                    outputDeviceUID: uid,
+                    excludeProcessObjectIds: [],
+                    includeProcessObjectIds: [proc.id],
+                    sampleRate: rate,
+                    kernel: appKernel
+                ) {
+                    perAppTapBridges[proc.bundleId] = bridge
+                }
+            }
+        }
+
+        for (key, obj) in perAppTapBridges where !activeOverriddenKeys.contains(key) {
+            (obj as? CoreAudioProcessTapBridge)?.stopAndDispose()
+            perAppTapBridges.removeValue(forKey: key)
+        }
+    }
+
+    private func findDeviceId(forUID uid: String) -> AudioDeviceID? {
+        listAudioDevices().first(where: { deviceUID(for: $0.id) == uid })?.id
     }
 
     private func isVirtualDevice(_ id: AudioDeviceID) -> Bool {
         let name = (deviceName(for: id) ?? "").lowercased()
         let transport = transportType(for: id)
         return transport == kAudioDeviceTransportTypeVirtual ||
-            name.contains("blackhole") ||
-            name.contains("soundflower") ||
             name.contains("loopback")
-    }
-
-    private func findBlackHoleInputDevice() -> AudioDeviceDescriptor? {
-        let devices = listAudioDevices().filter { $0.isInput && $0.isVirtualLoopback }
-        return devices.first(where: { $0.name.lowercased().contains("blackhole") }) ?? devices.first
     }
 
     private func findPhysicalOutputDevice() -> AudioDeviceID? {
@@ -1184,35 +1046,7 @@ public final class CoreAudioSystemEngine {
         )
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self = self else { return }
-            let output = self.inspectCurrentOutput()
-            // If native Process Tap is running and the user switched physical output (e.g. Bluetooth <-> Speakers),
-            // seamlessly rebind the tap to the new physical output device!
-            if #available(macOS 14.2, *),
-               self.isLoopbackRunning,
-               self.isUsingNativeProcessTap,
-               !output.isVirtualLoopback,
-               let newOutId = self.defaultOutputDeviceId(),
-               let currentTap = self.processTapBridge as? CoreAudioProcessTapBridge,
-               currentTap.outputDeviceId != newOutId,
-               let newUID = self.deviceUID(for: newOutId),
-               let myProcId = self.translateOwnPidToProcessObject() {
-                currentTap.stopAndDispose()
-                self.processTapBridge = nil
-                let newRate = self.nominalSampleRate(for: newOutId)
-                self.kernel.updateConfig(self.lastAppliedConfig, sampleRate: newRate)
-                if let rebound = try? CoreAudioProcessTapBridge(
-                    outputDeviceId: newOutId,
-                    outputDeviceUID: newUID,
-                    excludeProcessObjectId: myProcId,
-                    sampleRate: newRate,
-                    kernel: self.kernel
-                ) {
-                    self.processTapBridge = rebound
-                }
-            }
-            DispatchQueue.main.async {
-                self.onOutputChanged?(output)
-            }
+            self.rebindProcessTapIfNeeded(force: false)
         }
         propertyListenerBlock = block
         AudioObjectAddPropertyListenerBlock(
@@ -1221,6 +1055,81 @@ public final class CoreAudioSystemEngine {
             DispatchQueue.main,
             block
         )
+    }
+
+    private func registerSampleRateListener(for deviceId: AudioDeviceID) {
+        unregisterSampleRateListener()
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self = self else { return }
+            self.rebindProcessTapIfNeeded(force: true)
+        }
+        sampleRateListenerBlock = block
+        listenedSampleRateDeviceId = deviceId
+        AudioObjectAddPropertyListenerBlock(
+            deviceId,
+            &address,
+            DispatchQueue.main,
+            block
+        )
+    }
+
+    private func unregisterSampleRateListener() {
+        guard let block = sampleRateListenerBlock,
+              listenedSampleRateDeviceId != AudioObjectID(kAudioObjectUnknown) else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectRemovePropertyListenerBlock(
+            listenedSampleRateDeviceId,
+            &address,
+            DispatchQueue.main,
+            block
+        )
+        sampleRateListenerBlock = nil
+        listenedSampleRateDeviceId = AudioObjectID(kAudioObjectUnknown)
+    }
+
+    private func rebindProcessTapIfNeeded(force: Bool) {
+        let output = inspectCurrentOutput()
+        if #available(macOS 14.2, *),
+           isLoopbackRunning,
+           isUsingNativeProcessTap,
+           !output.isVirtualLoopback,
+           let newOutId = defaultOutputDeviceId(),
+           let currentTap = processTapBridge as? CoreAudioProcessTapBridge,
+           let newUID = deviceUID(for: newOutId),
+           let myProcId = translateOwnPidToProcessObject() {
+            let newRate = nominalSampleRate(for: newOutId)
+            let deviceChanged = currentTap.outputDeviceId != newOutId
+            let rateChanged = abs(currentTap.sampleRate - newRate) > 1.0
+            if force || deviceChanged || rateChanged {
+                currentTap.stopAndDispose()
+                processTapBridge = nil
+                kernel.updateConfig(effectiveDspConfig(for: lastAppliedConfig), sampleRate: newRate)
+                let overridden = resolveOverriddenProcessObjectIds(config: lastAppliedConfig)
+                if let rebound = try? CoreAudioProcessTapBridge(
+                    outputDeviceId: newOutId,
+                    outputDeviceUID: newUID,
+                    excludeProcessObjectIds: [myProcId] + overridden,
+                    sampleRate: newRate,
+                    kernel: kernel
+                ) {
+                    processTapBridge = rebound
+                    registerSampleRateListener(for: newOutId)
+                    syncPerAppTaps(config: lastAppliedConfig)
+                }
+            }
+        }
+        DispatchQueue.main.async {
+            self.onOutputChanged?(output)
+        }
     }
 
     private func unregisterDefaultOutputDeviceListener() {

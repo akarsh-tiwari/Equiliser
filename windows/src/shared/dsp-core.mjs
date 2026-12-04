@@ -1,4 +1,5 @@
 import {
+  AUTOEQ_HEADPHONE_PROFILES,
   BUILT_IN_PRESETS,
   DEFAULT_Q,
   ISO_FREQUENCIES,
@@ -11,10 +12,12 @@ import {
   createBackupPayload,
   effectivePreampDb,
   exportGraphicEqText,
+  getAutoEqProfile,
   mergeBackupPayload,
   parseAutoEqText,
   resolveCanonicalPresetId,
-  sanitizeConfig
+  sanitizeConfig,
+  searchAutoEqProfiles
 } from "./safari-dsp-core.mjs";
 
 export function resolvePresetId(id) {
@@ -37,6 +40,7 @@ export function parseAutoEqProfile(rawText, suggestedName) {
 }
 
 export {
+  AUTOEQ_HEADPHONE_PROFILES,
   BUILT_IN_PRESETS,
   DEFAULT_Q,
   ISO_FREQUENCIES,
@@ -47,8 +51,10 @@ export {
   classifyAudioRatiosToPresetId,
   createBackupPayload,
   exportGraphicEqText,
+  getAutoEqProfile,
   mergeBackupPayload,
-  sanitizeConfig
+  sanitizeConfig,
+  searchAutoEqProfiles
 };
 
 export const APP_BACKGROUND_THEMES = [
@@ -169,9 +175,18 @@ export function createDefaultWindowsConfig() {
     launchAtStartup: false,
     minimizeToTray: true,
     pauseWhenIdle: true,
-    apoIntegration: true,
+    apoIntegration: false,
     uiSoundsEnabled: true,
-    selectedDeviceId: ""
+    selectedDeviceId: "",
+    perAppRules: {},
+    deviceProfileMemory: {},
+    globalHotkeys: {
+      enabled: true,
+      toggleBypass: "CommandOrControl+Alt+E",
+      toggleSurround: "CommandOrControl+Alt+3",
+      toggleNightMode: "CommandOrControl+Alt+N",
+      cyclePreset: "CommandOrControl+Alt+P"
+    }
   };
 }
 
@@ -220,7 +235,16 @@ export function sanitizeWindowsConfig(raw) {
     pauseWhenIdle: src.pauseWhenIdle !== undefined ? Boolean(src.pauseWhenIdle) : def.pauseWhenIdle,
     apoIntegration: src.apoIntegration !== undefined ? Boolean(src.apoIntegration) : def.apoIntegration,
     uiSoundsEnabled: src.uiSoundsEnabled !== undefined ? Boolean(src.uiSoundsEnabled) : def.uiSoundsEnabled,
-    selectedDeviceId: typeof src.selectedDeviceId === "string" ? src.selectedDeviceId : ""
+    selectedDeviceId: typeof src.selectedDeviceId === "string" ? src.selectedDeviceId : "",
+    perAppRules: src.perAppRules && typeof src.perAppRules === "object" ? src.perAppRules : {},
+    deviceProfileMemory: src.deviceProfileMemory && typeof src.deviceProfileMemory === "object" ? src.deviceProfileMemory : {},
+    globalHotkeys: {
+      enabled: src.globalHotkeys?.enabled !== undefined ? Boolean(src.globalHotkeys.enabled) : true,
+      toggleBypass: typeof src.globalHotkeys?.toggleBypass === "string" ? src.globalHotkeys.toggleBypass : def.globalHotkeys.toggleBypass,
+      toggleSurround: typeof src.globalHotkeys?.toggleSurround === "string" ? src.globalHotkeys.toggleSurround : def.globalHotkeys.toggleSurround,
+      toggleNightMode: typeof src.globalHotkeys?.toggleNightMode === "string" ? src.globalHotkeys.toggleNightMode : def.globalHotkeys.toggleNightMode,
+      cyclePreset: typeof src.globalHotkeys?.cyclePreset === "string" ? src.globalHotkeys.cyclePreset : def.globalHotkeys.cyclePreset
+    }
   };
 }
 

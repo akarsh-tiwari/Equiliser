@@ -163,10 +163,13 @@ public final class EquiliserStore: ObservableObject {
     @Published public private(set) var isAppNapActive: Bool = true
     @Published public private(set) var loadedTrackTitle: String?
     @Published public private(set) var availableDevices: [AudioDeviceDescriptor] = []
+    @Published public private(set) var activeAudioProcesses: [AudioAppProcessInfo] = []
+    @Published public private(set) var physicalOutputOptions: [(uid: String, name: String)] = []
     @Published public private(set) var adaptiveModeLabel: String = "Studio Reference Baseline"
     @Published public private(set) var adaptiveBandOffsetsDb: [Double] = Array(repeating: 0.0, count: 10)
 
     private var audioEngine: CoreAudioSystemEngine!
+    private let hotkeyManager = GlobalHotkeyManager()
     private var displayTimer: Timer?
     private var currentTimerMode: Int = 0 // 0=off, 1=15Hz visual, 2=4Hz auto-only, 3=1Hz silent sleep probe
     private var isDisplayAwake: Bool = true
@@ -273,7 +276,10 @@ public final class EquiliserStore: ObservableObject {
         let currentOut = audioEngine.inspectCurrentOutput()
         self.connectedOutput = currentOut
         self.availableDevices = audioEngine.listAudioDevices()
+        self.physicalOutputOptions = audioEngine.listPhysicalOutputDevices()
+        self.activeAudioProcesses = audioEngine.listActiveAudioProcesses()
         audioEngine.syncParameters(config)
+        registerHotkeys()
         reconcileDisplayTimer()
     }
 
@@ -295,6 +301,10 @@ public final class EquiliserStore: ObservableObject {
         copy.edgeGlowBlurDp = min(max(copy.edgeGlowBlurDp, 0.0), 24.0)
         copy.edgeOpacity = min(max(copy.edgeOpacity, 0.15), 1.0)
         copy.edgeSpeed = min(max(copy.edgeSpeed, 0.3), 2.5)
+        copy.binauralRoomSizePercent = min(max(copy.binauralRoomSizePercent, 0.0), 100.0)
+        copy.binauralSurroundIntensityPercent = min(max(copy.binauralSurroundIntensityPercent, 0.0), 100.0)
+        copy.subBassPunchPercent = min(max(copy.subBassPunchPercent, 0.0), 100.0)
+        copy.fidelityEnhancerPercent = min(max(copy.fidelityEnhancerPercent, 0.0), 100.0)
         return copy
     }
 
@@ -302,6 +312,21 @@ public final class EquiliserStore: ObservableObject {
         var next = config
         mutate(&next)
         next = Self.sanitized(next)
+        // Auto-Device Profile Memory: snapshot current output device's EQ, Preamp, AutoEQ & Boom 3D state
+        let devKey = connectedOutput.deviceName
+        if !devKey.isEmpty && !connectedOutput.isVirtualLoopback {
+            next.deviceProfileMemory[devKey] = DeviceAudioMemory(
+                deviceKey: devKey,
+                activePresetId: next.activePresetId,
+                bands: next.bands,
+                preampDb: next.preampDb,
+                autoPreamp: next.autoPreamp,
+                bassBoostPercent: next.bassBoostPercent,
+                autoEqProfileId: next.autoEqProfileId,
+                binaural3dEnabled: next.binaural3dEnabled,
+                nightModeEnabled: next.nightModeEnabled
+            )
+        }
         guard next != config else { return }
         config = next
         audioEngine.syncParameters(next)
@@ -466,9 +491,11 @@ public final class EquiliserStore: ObservableObject {
     }
 
     private func handleOutputRouteChange(_ output: ConnectedMacOutput) {
+        let previousDeviceName = connectedOutput.deviceName
         let previousProfile = connectedOutput.profile
         connectedOutput = output
         availableDevices = audioEngine.listAudioDevices()
+        physicalOutputOptions = audioEngine.listPhysicalOutputDevices()
         guard !output.isVirtualLoopback else { return }
 
         if config.autoGenrePresetMode {
@@ -476,13 +503,129 @@ public final class EquiliserStore: ObservableObject {
             resetAdaptiveToStudioBaseline(applyToEngine: true)
             return
         }
-        guard config.autoDeviceSwitch, previousProfile != output.profile else { return }
+        guard config.autoDeviceSwitch,
+              previousDeviceName != output.deviceName || previousProfile != output.profile else { return }
+
+        // Auto-Device Profile Memory: restore exact saved EQ, AutoEQ, and Boom 3D profile for this device
+        if let memory = config.deviceProfileMemory[output.deviceName] {
+            persistAndSync { cfg in
+                cfg.activePresetId = memory.activePresetId
+                cfg.bands = memory.bands
+                cfg.preampDb = memory.preampDb
+                cfg.autoPreamp = memory.autoPreamp
+                cfg.bassBoostPercent = memory.bassBoostPercent
+                cfg.autoEqProfileId = memory.autoEqProfileId
+                cfg.binaural3dEnabled = memory.binaural3dEnabled
+                cfg.nightModeEnabled = memory.nightModeEnabled
+            }
+            bannerMessage = "Restored saved profile for \(output.deviceName)"
+            return
+        }
+
         let targetId = config.devicePresetMap[output.profile.rawValue] ?? output.profile.defaultPresetId
         selectPreset(targetId)
         bannerMessage = "Switched to '\(activePreset?.name ?? targetId)' for \(output.deviceName)"
     }
 
-    // MARK: - User Actions
+    // MARK: - User Actions & Global Hotkeys
+
+    private func registerHotkeys() {
+        hotkeyManager.register(bindings: config.globalHotkeys) { [weak self] action in
+            Task { @MainActor in
+                guard let self = self else { return }
+                switch action {
+                case .toggleBypass:
+                    self.setDspEnabled(!self.config.dspEnabled)
+                    self.bannerMessage = self.config.dspEnabled ? "Equiliser DSP Enabled" : "Equiliser Bypassed"
+                case .toggleSurround:
+                    self.setBinaural3dEnabled(!self.config.binaural3dEnabled)
+                    self.bannerMessage = self.config.binaural3dEnabled ? "3D Binaural Surround ON" : "3D Binaural Surround OFF"
+                case .toggleNightMode:
+                    self.setNightModeEnabled(!self.config.nightModeEnabled)
+                    self.bannerMessage = self.config.nightModeEnabled ? "Night Mode ON (Dialogue Boost)" : "Night Mode OFF"
+                case .cyclePreset:
+                    self.cycleNextPreset()
+                }
+            }
+        }
+    }
+
+    public func setGlobalHotkeysEnabled(_ enabled: Bool) {
+        persistAndSync { $0.globalHotkeys.enabled = enabled }
+        registerHotkeys()
+    }
+
+    public func cycleNextPreset() {
+        let presets = allPresets
+        guard !presets.isEmpty else { return }
+        let idx = presets.firstIndex(where: { $0.id == config.activePresetId }) ?? -1
+        let next = presets[(idx + 1) % presets.count]
+        selectPreset(next.id)
+        bannerMessage = "Preset: \(next.name)"
+    }
+
+    // MARK: - Boom 3D Pro DSP Controls
+
+    public func setBinaural3dEnabled(_ enabled: Bool) {
+        persistAndSync { $0.binaural3dEnabled = enabled }
+    }
+
+    public func setBinauralRoomSize(_ percent: Double) {
+        persistAndSync { $0.binauralRoomSizePercent = percent }
+    }
+
+    public func setBinauralSurroundIntensity(_ percent: Double) {
+        persistAndSync { $0.binauralSurroundIntensityPercent = percent }
+    }
+
+    public func setSubBassPunch(_ percent: Double) {
+        persistAndSync { $0.subBassPunchPercent = percent }
+    }
+
+    public func setFidelityEnhancer(_ percent: Double) {
+        persistAndSync { $0.fidelityEnhancerPercent = percent }
+    }
+
+    public func setNightModeEnabled(_ enabled: Bool) {
+        persistAndSync { $0.nightModeEnabled = enabled }
+    }
+
+    // MARK: - SoundSource Pro Controls (AutoEQ + Per-App Mixer)
+
+    public func selectAutoEqProfile(_ id: String?) {
+        persistAndSync { $0.autoEqProfileId = id }
+        if let profile = AutoEqDatabase.profile(forId: id) {
+            bannerMessage = "AutoEQ Calibration: \(profile.displayName)"
+        } else {
+            bannerMessage = "AutoEQ Headphone Calibration Off"
+        }
+    }
+
+    public func refreshAudioProcesses() {
+        activeAudioProcesses = audioEngine.listActiveAudioProcesses()
+        physicalOutputOptions = audioEngine.listPhysicalOutputDevices()
+    }
+
+    public func updatePerAppRule(
+        bundleId: String,
+        displayName: String,
+        volumeMultiplier: Double? = nil,
+        isMuted: Bool? = nil,
+        outputDeviceUID: String?? = nil,
+        eqPresetId: String?? = nil,
+        bypassEq: Bool? = nil
+    ) {
+        persistAndSync { cfg in
+            var rule = cfg.perAppRules[bundleId] ?? PerAppAudioRule(key: bundleId, displayName: displayName)
+            rule.displayName = displayName
+            if let v = volumeMultiplier { rule.volumeMultiplier = min(max(v, 0.0), 2.0) }
+            if let m = isMuted { rule.isMuted = m }
+            if let out = outputDeviceUID { rule.outputDeviceUID = out }
+            if let eq = eqPresetId { rule.eqPresetId = eq }
+            if let by = bypassEq { rule.bypassEq = by }
+            cfg.perAppRules[bundleId] = rule
+        }
+    }
 
     public func setDspEnabled(_ enabled: Bool) {
         persistAndSync { $0.dspEnabled = enabled }
@@ -954,22 +1097,9 @@ public final class EquiliserStore: ObservableObject {
 
     public func toggleSystemLoopback() {
         let next = !isSystemLoopbackActive
-        // On macOS 14.2+, CoreAudio Process Tap captures system audio natively with ZERO Microphone access
-        // (and ZERO orange/yellow mic dot). Only request Microphone permission on macOS < 14.2 BlackHole fallback.
         if next {
-            if #available(macOS 14.2, *) {
-                // No Microphone prompt needed for Native System Audio Tap
-            } else if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                    Task { @MainActor in
-                        guard let self = self else { return }
-                        if granted {
-                            self.toggleSystemLoopback()
-                        } else {
-                            self.bannerMessage = "Microphone permission required for BlackHole loopback."
-                        }
-                    }
-                }
+            guard #available(macOS 14.2, *) else {
+                bannerMessage = "Requires macOS 14.2 Sonoma or newer for driverless audio processing"
                 return
             }
         }
@@ -978,9 +1108,8 @@ public final class EquiliserStore: ObservableObject {
             isSystemLoopbackActive = audioEngine.isLoopbackRunning
             reconcileDisplayTimer()
             if next {
-                bannerMessage = audioEngine.isUsingNativeProcessTap
-                    ? "Native System Audio Tap Active (No Mic • 64-bit vDSP)"
-                    : "CoreAudio Loopback Active (BlackHole → Physical Output)"
+                bannerMessage = "Driverless CoreAudio Process Tap Active (Zero Mic • 64-bit vDSP)"
+                refreshAudioProcesses()
             } else {
                 bannerMessage = "System Audio DSP Stopped"
             }

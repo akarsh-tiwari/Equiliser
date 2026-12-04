@@ -60,6 +60,18 @@ def main() -> int:
     app_swift = (macos_dir / "Sources/EquiliserMac/EquiliserMacApp.swift").read_text(encoding="utf-8")
     assert "SMAppService.mainApp" in store_swift
     assert "NSApp.setActivationPolicy(.accessory)" in app_swift
+    assert "NSMicrophoneUsageDescription" not in plist, "NSMicrophoneUsageDescription must be removed for zero-mic privacy"
+
+    engine_swift = (macos_dir / "Sources/EquiliserMac/DSP/CoreAudioSystemEngine.swift").read_text(encoding="utf-8")
+    kernel_swift = (macos_dir / "Sources/EquiliserMac/DSP/AccelerateDspKernel.swift").read_text(encoding="utf-8")
+    assert "AudioHardwareCreateProcessTap" in engine_swift
+    assert "CATapDescription" in engine_swift
+    assert "kAudioHardwarePropertyProcessObjectList" in engine_swift
+    assert "CoreAudioLoopbackBridge" not in engine_swift, "Legacy BlackHole bridge must be removed"
+    assert "findBlackHoleInputDevice" not in engine_swift, "BlackHole detection must be removed"
+    assert "AVCaptureDevice" not in engine_swift and "AVCaptureDevice" not in store_swift, "Microphone AVCaptureDevice must be removed"
+    assert "binaural3dEnabled" in kernel_swift and "nightModeEnabled" in kernel_swift
+    assert "AutoEqDatabase" in kernel_swift
 
     # Check Android silent channel & ultra-low battery mode markers
     svc_kt = (REPO_ROOT / "app/src/main/java/com/equiliser/dsp/service/EquiliserDspService.kt").read_text(encoding="utf-8")

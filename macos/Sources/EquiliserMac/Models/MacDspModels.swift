@@ -349,6 +349,140 @@ public struct VisualizerFrame: Equatable {
     }
 }
 
+public struct AutoEqHeadphoneProfile: Identifiable, Codable, Equatable {
+    public let id: String
+    public let brand: String
+    public let model: String
+    public let category: String
+    public let preampDb: Double
+    public let bandGainsDb: [Double]
+
+    public var displayName: String { "\(brand) \(model)" }
+
+    public init(
+        id: String,
+        brand: String,
+        model: String,
+        category: String,
+        preampDb: Double = 0.0,
+        bandGainsDb: [Double]
+    ) {
+        self.id = id
+        self.brand = brand
+        self.model = model
+        self.category = category
+        self.preampDb = preampDb
+        self.bandGainsDb = bandGainsDb
+    }
+}
+
+public struct AudioAppProcessInfo: Identifiable, Equatable {
+    public let id: UInt32 // CoreAudio AudioObjectID
+    public let pid: pid_t
+    public let bundleId: String
+    public let name: String
+    public let isRunningOutput: Bool
+
+    public init(
+        id: UInt32,
+        pid: pid_t,
+        bundleId: String,
+        name: String,
+        isRunningOutput: Bool
+    ) {
+        self.id = id
+        self.pid = pid
+        self.bundleId = bundleId
+        self.name = name
+        self.isRunningOutput = isRunningOutput
+    }
+}
+
+public struct PerAppAudioRule: Codable, Equatable, Identifiable {
+    public var id: String { key }
+    public var key: String // bundleId or process name
+    public var displayName: String
+    public var volumeMultiplier: Double // 0.0 ... 2.0 (0% - 200% boost)
+    public var isMuted: Bool
+    public var outputDeviceUID: String? // nil = follow system default output
+    public var eqPresetId: String? // nil = follow global EQ
+    public var bypassEq: Bool
+
+    public init(
+        key: String,
+        displayName: String,
+        volumeMultiplier: Double = 1.0,
+        isMuted: Bool = false,
+        outputDeviceUID: String? = nil,
+        eqPresetId: String? = nil,
+        bypassEq: Bool = false
+    ) {
+        self.key = key
+        self.displayName = displayName
+        self.volumeMultiplier = min(max(volumeMultiplier, 0.0), 2.0)
+        self.isMuted = isMuted
+        self.outputDeviceUID = outputDeviceUID
+        self.eqPresetId = eqPresetId
+        self.bypassEq = bypassEq
+    }
+}
+
+public struct DeviceAudioMemory: Codable, Equatable {
+    public var deviceKey: String
+    public var activePresetId: String
+    public var bands: [EqBandConfig]
+    public var preampDb: Double
+    public var autoPreamp: Bool
+    public var bassBoostPercent: Double
+    public var autoEqProfileId: String?
+    public var binaural3dEnabled: Bool
+    public var nightModeEnabled: Bool
+
+    public init(
+        deviceKey: String,
+        activePresetId: String,
+        bands: [EqBandConfig],
+        preampDb: Double,
+        autoPreamp: Bool,
+        bassBoostPercent: Double,
+        autoEqProfileId: String? = nil,
+        binaural3dEnabled: Bool = false,
+        nightModeEnabled: Bool = false
+    ) {
+        self.deviceKey = deviceKey
+        self.activePresetId = activePresetId
+        self.bands = bands
+        self.preampDb = preampDb
+        self.autoPreamp = autoPreamp
+        self.bassBoostPercent = bassBoostPercent
+        self.autoEqProfileId = autoEqProfileId
+        self.binaural3dEnabled = binaural3dEnabled
+        self.nightModeEnabled = nightModeEnabled
+    }
+}
+
+public struct GlobalHotkeyBindings: Codable, Equatable {
+    public var enabled: Bool
+    public var toggleBypass: String
+    public var toggleSurround: String
+    public var toggleNightMode: String
+    public var cyclePreset: String
+
+    public init(
+        enabled: Bool = true,
+        toggleBypass: String = "Cmd+Opt+E",
+        toggleSurround: String = "Cmd+Opt+3",
+        toggleNightMode: String = "Cmd+Opt+N",
+        cyclePreset: String = "Cmd+Opt+P"
+    ) {
+        self.enabled = enabled
+        self.toggleBypass = toggleBypass
+        self.toggleSurround = toggleSurround
+        self.toggleNightMode = toggleNightMode
+        self.cyclePreset = cyclePreset
+    }
+}
+
 public struct PersistedDspConfig: Codable, Equatable {
     public var dspEnabled: Bool
     public var attachGlobalMix: Bool
@@ -392,6 +526,18 @@ public struct PersistedDspConfig: Codable, Equatable {
     public var autoGenrePresetMode: Bool
     public var devicePresetMap: [String: String]
     public var customPresets: [EqPreset]
+    // Boom 3D Pro DSP
+    public var binaural3dEnabled: Bool
+    public var binauralRoomSizePercent: Double
+    public var binauralSurroundIntensityPercent: Double
+    public var subBassPunchPercent: Double
+    public var fidelityEnhancerPercent: Double
+    public var nightModeEnabled: Bool
+    // SoundSource Pro (AutoEQ Calibration + Per-App Control + Device Memory + Hotkeys)
+    public var autoEqProfileId: String?
+    public var perAppRules: [String: PerAppAudioRule]
+    public var deviceProfileMemory: [String: DeviceAudioMemory]
+    public var globalHotkeys: GlobalHotkeyBindings
 
     public static func defaultFlatBands() -> [EqBandConfig] {
         DspConstants.isoFrequencies.enumerated().map { idx, freq in
@@ -446,7 +592,17 @@ public struct PersistedDspConfig: Codable, Equatable {
             MacOutputProfile.BLUETOOTH.rawValue: MacOutputProfile.BLUETOOTH.defaultPresetId,
             MacOutputProfile.USB_DAC.rawValue: MacOutputProfile.USB_DAC.defaultPresetId
         ],
-        customPresets: [EqPreset] = []
+        customPresets: [EqPreset] = [],
+        binaural3dEnabled: Bool = false,
+        binauralRoomSizePercent: Double = 40.0,
+        binauralSurroundIntensityPercent: Double = 60.0,
+        subBassPunchPercent: Double = 0.0,
+        fidelityEnhancerPercent: Double = 0.0,
+        nightModeEnabled: Bool = false,
+        autoEqProfileId: String? = nil,
+        perAppRules: [String: PerAppAudioRule] = [:],
+        deviceProfileMemory: [String: DeviceAudioMemory] = [:],
+        globalHotkeys: GlobalHotkeyBindings = GlobalHotkeyBindings()
     ) {
         self.dspEnabled = dspEnabled
         self.attachGlobalMix = attachGlobalMix
@@ -490,6 +646,16 @@ public struct PersistedDspConfig: Codable, Equatable {
         self.autoGenrePresetMode = autoGenrePresetMode
         self.devicePresetMap = devicePresetMap
         self.customPresets = customPresets
+        self.binaural3dEnabled = binaural3dEnabled
+        self.binauralRoomSizePercent = binauralRoomSizePercent
+        self.binauralSurroundIntensityPercent = binauralSurroundIntensityPercent
+        self.subBassPunchPercent = subBassPunchPercent
+        self.fidelityEnhancerPercent = fidelityEnhancerPercent
+        self.nightModeEnabled = nightModeEnabled
+        self.autoEqProfileId = autoEqProfileId
+        self.perAppRules = perAppRules
+        self.deviceProfileMemory = deviceProfileMemory
+        self.globalHotkeys = globalHotkeys
     }
 
     public init(from decoder: Decoder) throws {
@@ -537,6 +703,16 @@ public struct PersistedDspConfig: Codable, Equatable {
         autoGenrePresetMode = try c.decodeIfPresent(Bool.self, forKey: .autoGenrePresetMode) ?? false
         devicePresetMap = try c.decodeIfPresent([String: String].self, forKey: .devicePresetMap) ?? def.devicePresetMap
         customPresets = try c.decodeIfPresent([EqPreset].self, forKey: .customPresets) ?? []
+        binaural3dEnabled = try c.decodeIfPresent(Bool.self, forKey: .binaural3dEnabled) ?? false
+        binauralRoomSizePercent = try c.decodeIfPresent(Double.self, forKey: .binauralRoomSizePercent) ?? 40.0
+        binauralSurroundIntensityPercent = try c.decodeIfPresent(Double.self, forKey: .binauralSurroundIntensityPercent) ?? 60.0
+        subBassPunchPercent = try c.decodeIfPresent(Double.self, forKey: .subBassPunchPercent) ?? 0.0
+        fidelityEnhancerPercent = try c.decodeIfPresent(Double.self, forKey: .fidelityEnhancerPercent) ?? 0.0
+        nightModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .nightModeEnabled) ?? false
+        autoEqProfileId = try c.decodeIfPresent(String.self, forKey: .autoEqProfileId)
+        perAppRules = try c.decodeIfPresent([String: PerAppAudioRule].self, forKey: .perAppRules) ?? [:]
+        deviceProfileMemory = try c.decodeIfPresent([String: DeviceAudioMemory].self, forKey: .deviceProfileMemory) ?? [:]
+        globalHotkeys = try c.decodeIfPresent(GlobalHotkeyBindings.self, forKey: .globalHotkeys) ?? GlobalHotkeyBindings()
     }
 }
 

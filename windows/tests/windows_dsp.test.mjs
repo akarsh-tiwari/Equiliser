@@ -4,6 +4,7 @@ import * as safariCore from "../../safari/shared/dsp_core.mjs";
 import { WasapiBridge } from "../src/main/wasapi-bridge.mjs";
 import {
   APP_BACKGROUND_THEMES,
+  AUTOEQ_HEADPHONE_PROFILES,
   BUILT_IN_PRESETS,
   EDGE_COLOR_THEMES,
   EDGE_TRIGGER_MODES,
@@ -15,9 +16,11 @@ import {
   createBackupPayload,
   createDefaultWindowsConfig,
   exportGraphicEqText,
+  getAutoEqProfile,
   mergeBackupPayload,
   parseAutoEqProfile,
-  sanitizeWindowsConfig
+  sanitizeWindowsConfig,
+  searchAutoEqProfiles
 } from "../src/shared/dsp-core.mjs";
 
 test("Windows DSP presets maintain 100% parity with Safari/macOS/Android", () => {
@@ -98,6 +101,40 @@ test("WasapiBridge degrades gracefully when native addon is not built", () => {
   const frame = bridge.getSpectrumFrame();
   assert.equal(frame.bins.length, 32);
   assert.equal(frame.isPlaying, false);
+  const sessions = bridge.listAppSessions();
+  assert.ok(Array.isArray(sessions));
+  assert.equal(bridge.setAppSessionVolume(1234, 0.8, false), false);
+});
+
+test("Windows Out-of-the-Box Mode, Boom 3D Pro DSP & AutoEQ Headphone Profiles", () => {
+  const def = createDefaultWindowsConfig();
+  assert.equal(def.apoIntegration, false);
+  assert.equal(def.binaural3dEnabled, false);
+  assert.equal(def.nightModeEnabled, false);
+  assert.equal(def.globalHotkeys.enabled, true);
+
+  const clamped = sanitizeWindowsConfig({
+    binaural3dEnabled: true,
+    binauralRoomSizePercent: 180,
+    binauralSurroundIntensityPercent: -15,
+    subBassPunchPercent: 250,
+    fidelityEnhancerPercent: 75,
+    nightModeEnabled: true,
+    autoEqProfileId: "apple_airpods_pro_2"
+  });
+  assert.equal(clamped.binaural3dEnabled, true);
+  assert.equal(clamped.binauralRoomSizePercent, 100);
+  assert.equal(clamped.binauralSurroundIntensityPercent, 0);
+  assert.equal(clamped.subBassPunchPercent, 100);
+  assert.equal(clamped.fidelityEnhancerPercent, 75);
+  assert.equal(clamped.nightModeEnabled, true);
+  assert.equal(clamped.autoEqProfileId, "apple_airpods_pro_2");
+
+  assert.ok(AUTOEQ_HEADPHONE_PROFILES.length >= 15);
+  const xm5 = getAutoEqProfile("sony_wh1000xm5");
+  assert.ok(xm5 && xm5.bandGainsDb.length === 10);
+  const airpodsMatches = searchAutoEqProfiles("airpods");
+  assert.ok(airpodsMatches.length >= 2);
 });
 
 test("Smart Auto Preset Mode classifies audio genres & enforces streak/cooldown hysteresis", () => {

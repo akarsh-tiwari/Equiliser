@@ -106,4 +106,33 @@ export class WasapiBridge {
       apoActive: false
     };
   }
+
+  listAppSessions() {
+    if (this.addon && typeof this.addon.listAppSessions === "function") {
+      try {
+        const sessions = this.addon.listAppSessions();
+        if (Array.isArray(sessions)) return sessions;
+      } catch {
+        // fall through
+      }
+    }
+    return [];
+  }
+
+  setAppSessionVolume(pid, volume = 1.0, muted = false) {
+    if (this.addon && typeof this.addon.setAppSessionVolume === "function") {
+      try {
+        return Boolean(
+          this.addon.setAppSessionVolume(
+            Number(pid) || 0,
+            Math.max(0, Math.min(2, Number(volume) || 0)),
+            Boolean(muted)
+          )
+        );
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
 }

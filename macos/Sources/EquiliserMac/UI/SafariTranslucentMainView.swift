@@ -32,6 +32,7 @@ private final class SafariMainUiState: ObservableObject {
     @Published var presetSearch: String = ""
     @Published var selectedCategory: String = "All"
     @Published var newPresetName: String = ""
+    @Published var autoEqSearch: String = ""
     @Published var showSavePopover: Bool = false
 }
 
@@ -101,6 +102,7 @@ public struct SafariTranslucentMainView: View {
                         parametricChannelStripSection(tokens: tokens)
                         visualizerAndAuditionDeck(tokens: tokens)
                         dynamicsSpatialAndLifecycleGrid(tokens: tokens)
+                        soundSourcePerAppAndAutoEqSection(tokens: tokens)
                     }
                     .padding(18)
                 }
@@ -646,13 +648,19 @@ public struct SafariTranslucentMainView: View {
                     }
                 }
 
-                Button {
-                    store.toggleSystemLoopback()
-                } label: {
-                    Label(
-                        store.isSystemLoopbackActive ? "Stop Loopback Bridge" : "Start System Loopback (BlackHole)",
-                        systemImage: "cable.connector.horizontal"
-                    )
+                if #available(macOS 14.2, *) {
+                    Button {
+                        store.toggleSystemLoopback()
+                    } label: {
+                        Label(
+                            store.isSystemLoopbackActive ? "Stop System DSP" : "Start Driverless System DSP",
+                            systemImage: "waveform.path.ecg"
+                        )
+                    }
+                } else {
+                    Text("Requires macOS 14.2 Sonoma or newer for driverless audio processing")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.orange)
                 }
 
                 Spacer()
@@ -792,6 +800,78 @@ public struct SafariTranslucentMainView: View {
                     set: { store.setLimiterEnabled($0) }
                 ))
                 .font(.system(size: 12))
+
+                Divider()
+
+                Label("BOOM 3D PRO ENGINE (64-BIT vDSP)", systemImage: "hifispeaker.2.fill")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(tokens.accentSecondary)
+
+                Toggle("3D Binaural Virtual Surround (HRTF + Room)", isOn: Binding(
+                    get: { store.config.binaural3dEnabled },
+                    set: { store.setBinaural3dEnabled($0) }
+                ))
+                .font(.system(size: 12, weight: .medium))
+
+                if store.config.binaural3dEnabled {
+                    HStack {
+                        Text("Surround Intensity")
+                            .font(.system(size: 11))
+                        Spacer()
+                        Text("\(Int(store.config.binauralSurroundIntensityPercent))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(tokens.accentPrimary)
+                    }
+                    Slider(
+                        value: Binding(get: { store.config.binauralSurroundIntensityPercent }, set: { store.setBinauralSurroundIntensity($0) }),
+                        in: 0...100
+                    )
+
+                    HStack {
+                        Text("Room Size")
+                            .font(.system(size: 11))
+                        Spacer()
+                        Text("\(Int(store.config.binauralRoomSizePercent))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(tokens.accentPrimary)
+                    }
+                    Slider(
+                        value: Binding(get: { store.config.binauralRoomSizePercent }, set: { store.setBinauralRoomSize($0) }),
+                        in: 0...100
+                    )
+                }
+
+                HStack {
+                    Text("Psychoacoustic Sub-Bass Punch")
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    Text("\(Int(store.config.subBassPunchPercent))%")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(tokens.accentPrimary)
+                }
+                Slider(
+                    value: Binding(get: { store.config.subBassPunchPercent }, set: { store.setSubBassPunch($0) }),
+                    in: 0...100
+                )
+
+                HStack {
+                    Text("Fidelity Exciter (>4 kHz Air)")
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    Text("\(Int(store.config.fidelityEnhancerPercent))%")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(tokens.accentSecondary)
+                }
+                Slider(
+                    value: Binding(get: { store.config.fidelityEnhancerPercent }, set: { store.setFidelityEnhancer($0) }),
+                    in: 0...100
+                )
+
+                Toggle("Night Mode (Smart Dialogue & Soft-Knee Compressor)", isOn: Binding(
+                    get: { store.config.nightModeEnabled },
+                    set: { store.setNightModeEnabled($0) }
+                ))
+                .font(.system(size: 12, weight: .medium))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
@@ -958,8 +1038,209 @@ public struct SafariTranslucentMainView: View {
                 )
                 .font(.system(size: 11))
                 .foregroundStyle(tokens.textSecondary)
+
+                Divider()
+
+                Toggle("Global Hotkeys (Bypass • 3D • Night Mode • Presets)", isOn: Binding(
+                    get: { store.config.globalHotkeys.enabled },
+                    set: { store.setGlobalHotkeysEnabled($0) }
+                ))
+                .font(.system(size: 12, weight: .medium))
+
+                if store.config.globalHotkeys.enabled {
+                    Text("Bypass: \(store.config.globalHotkeys.toggleBypass)  •  3D: \(store.config.globalHotkeys.toggleSurround)  •  Night: \(store.config.globalHotkeys.toggleNightMode)  •  Preset: \(store.config.globalHotkeys.cyclePreset)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(tokens.textSecondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(tokens.cardSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(tokens.borderSubtle, lineWidth: 1)
+                    )
+            )
+        }
+    }
+
+    // MARK: - SoundSource Pro: Per-App Volume/Routing/EQ & AutoEQ Headphone Calibration
+
+    private func soundSourcePerAppAndAutoEqSection(tokens: MacThemeTokens) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            // Left: Per-App Audio Mixer (0-200% boost, Mute, Device Routing, EQ Override)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("PER-APP MIXER, ROUTING & EQ OVERRIDE", systemImage: "slider.horizontal.below.square.filled.and.square")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(tokens.textSecondary)
+                    Spacer()
+                    Button {
+                        store.refreshAudioProcesses()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                if store.activeAudioProcesses.isEmpty {
+                    Text("Play audio in Spotify, Safari, Chrome, or VLC to control per-app volume (0%–200%), output device routing, and EQ overrides.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(tokens.textSecondary)
+                } else {
+                    ForEach(store.activeAudioProcesses.prefix(8)) { proc in
+                        let rule = store.config.perAppRules[proc.bundleId] ?? PerAppAudioRule(key: proc.bundleId, displayName: proc.name)
+                        HStack(spacing: 8) {
+                            if let icon = NSRunningApplication(processIdentifier: proc.pid)?.icon {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .frame(width: 20, height: 20)
+                                    .cornerRadius(4)
+                            } else {
+                                Image(systemName: "app.fill")
+                                    .frame(width: 20, height: 20)
+                            }
+
+                            Text(proc.name)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                                .frame(width: 95, alignment: .leading)
+
+                            Button {
+                                store.updatePerAppRule(
+                                    bundleId: proc.bundleId,
+                                    displayName: proc.name,
+                                    isMuted: !rule.isMuted
+                                )
+                            } label: {
+                                Image(systemName: rule.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .foregroundStyle(rule.isMuted ? .red : tokens.accentPrimary)
+                            }
+                            .buttonStyle(.borderless)
+
+                            Slider(
+                                value: Binding(
+                                    get: { rule.volumeMultiplier * 100.0 },
+                                    set: { val in
+                                        store.updatePerAppRule(
+                                            bundleId: proc.bundleId,
+                                            displayName: proc.name,
+                                            volumeMultiplier: val / 100.0
+                                        )
+                                    }
+                                ),
+                                in: 0...200
+                            )
+                            Text("\(Int(rule.volumeMultiplier * 100))%")
+                                .font(.system(size: 10, design: .monospaced))
+                                .frame(width: 36, alignment: .trailing)
+
+                            Picker("", selection: Binding(
+                                get: { rule.outputDeviceUID ?? "__default__" },
+                                set: { val in
+                                    store.updatePerAppRule(
+                                        bundleId: proc.bundleId,
+                                        displayName: proc.name,
+                                        outputDeviceUID: .some(val == "__default__" ? nil : val)
+                                    )
+                                }
+                            )) {
+                                Text("Default Out").tag("__default__")
+                                ForEach(store.physicalOutputOptions, id: \.uid) { opt in
+                                    Text(opt.name).tag(opt.uid)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 115)
+
+                            Toggle("Bypass EQ", isOn: Binding(
+                                get: { rule.bypassEq },
+                                set: { val in
+                                    store.updatePerAppRule(
+                                        bundleId: proc.bundleId,
+                                        displayName: proc.name,
+                                        bypassEq: val
+                                    )
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 10))
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(tokens.cardSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(tokens.borderSubtle, lineWidth: 1)
+                    )
+            )
+
+            // Right: Built-in AutoEQ Headphone Calibration (Harman Target in series before creative EQ)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("AUTOEQ HEADPHONE CALIBRATION", systemImage: "headphones")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(tokens.textSecondary)
+                    Spacer()
+                    if store.config.autoEqProfileId != nil {
+                        Button("Clear") {
+                            store.selectAutoEqProfile(nil)
+                        }
+                        .font(.system(size: 11))
+                        .buttonStyle(.borderless)
+                    }
+                }
+
+                TextField("Search AirPods, Sony XM5, Sennheiser, boAt, IEMs...", text: $uiState.autoEqSearch)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+
+                let matches = AutoEqDatabase.search(uiState.autoEqSearch)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(matches.prefix(12)) { profile in
+                            let selected = store.config.autoEqProfileId == profile.id
+                            Button {
+                                store.selectAutoEqProfile(selected ? nil : profile.id)
+                            } label: {
+                                HStack {
+                                    Text(profile.displayName)
+                                        .font(.system(size: 11, weight: selected ? .bold : .regular))
+                                    Spacer()
+                                    Text(profile.category)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(tokens.textSecondary)
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(tokens.accentPrimary)
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                                .padding(.horizontal, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(selected ? tokens.accentPrimary.opacity(0.15) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(height: 120)
+
+                Text("Applied in series before creative EQ with automatic headroom compensation. Device profiles are remembered per output device.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(tokens.textSecondary)
+            }
+            .frame(width: 310, alignment: .leading)
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)

@@ -275,7 +275,14 @@ data class PersistedDspConfig(
         OutputDeviceProfile.BLUETOOTH.key to OutputDeviceProfile.BLUETOOTH.defaultPresetId
     ),
     val customPresets: List<EqPreset> = emptyList(),
-    val dolbyAlertDismissed: Boolean = false
+    val dolbyAlertDismissed: Boolean = false,
+    val binaural3dEnabled: Boolean = false,
+    val binauralRoomSizePercent: Float = 40.0f,
+    val binauralSurroundIntensityPercent: Float = 60.0f,
+    val subBassPunchPercent: Float = 0.0f,
+    val fidelityEnhancerPercent: Float = 0.0f,
+    val nightModeEnabled: Boolean = false,
+    val autoEqProfileId: String? = null
 ) {
     companion object {
         fun defaultFlatBands(): List<EqBandConfig> =

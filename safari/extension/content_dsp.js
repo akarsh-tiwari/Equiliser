@@ -79,6 +79,36 @@
         return node;
       });
 
+      // Fidelity Exciter high-shelf (>4.2 kHz)
+      const fidelityShelf = ctx.createBiquadFilter();
+      fidelityShelf.type = "highshelf";
+      fidelityShelf.frequency.value = 4200;
+      fidelityShelf.gain.value = 0;
+
+      // Night Mode smart dialogue downward compressor + makeup gain
+      const nightCompressor = ctx.createDynamicsCompressor();
+      nightCompressor.threshold.value = 0.0;
+      nightCompressor.knee.value = 12.0;
+      nightCompressor.ratio.value = 1.0;
+      nightCompressor.attack.value = 0.006;
+      nightCompressor.release.value = 0.14;
+      const nightMakeup = ctx.createGain();
+      nightMakeup.gain.value = 1.0;
+
+      // Psychoacoustic Sub-Bass Punch (<65 Hz -> soft 2nd/3rd harmonic shaper)
+      const subLp = ctx.createBiquadFilter();
+      subLp.type = "lowpass";
+      subLp.frequency.value = 65;
+      const subShaper = ctx.createWaveShaper();
+      const curve = new Float32Array(257);
+      for (let i = 0; i < 257; i++) {
+        const x = (i * 2) / 256 - 1;
+        curve[i] = x / (1 + Math.abs(x)) + 0.25 * x * x;
+      }
+      subShaper.curve = curve;
+      const subPunchGain = ctx.createGain();
+      subPunchGain.gain.value = 0.0;
+
       // Mid/Side Stereo Widener Matrix:
       // mid = 0.5*(L+R), side = 0.5*(L-R)*width -> outL = mid+side, outR = mid-side
       const splitter = ctx.createChannelSplitter(2);
@@ -109,7 +139,16 @@
         prev = b;
       }
 
-      prev.connect(splitter);
+      prev.connect(fidelityShelf);
+      fidelityShelf.connect(nightCompressor);
+      nightCompressor.connect(nightMakeup);
+      nightMakeup.connect(splitter);
+
+      // Parallel Sub-Bass Punch branch into Night Makeup
+      prev.connect(subLp);
+      subLp.connect(subShaper);
+      subShaper.connect(subPunchGain);
+      subPunchGain.connect(nightMakeup);
       splitter.connect(lToL, 0);
       splitter.connect(rToL, 1);
       splitter.connect(lToR, 0);
@@ -131,6 +170,10 @@
         preamp,
         lowShelf,
         bands,
+        fidelityShelf,
+        nightCompressor,
+        nightMakeup,
+        subPunchGain,
         lToL,
         rToL,
         lToR,
@@ -168,6 +211,11 @@
       for (const node of chain.bands) {
         node.gain.setTargetAtTime(0.0, now, 0.015);
       }
+      chain.fidelityShelf.gain.setTargetAtTime(0.0, now, 0.015);
+      chain.nightCompressor.threshold.setTargetAtTime(0.0, now, 0.015);
+      chain.nightCompressor.ratio.setTargetAtTime(1.0, now, 0.015);
+      chain.nightMakeup.gain.setTargetAtTime(1.0, now, 0.015);
+      chain.subPunchGain.gain.setTargetAtTime(0.0, now, 0.015);
       chain.lToL.gain.setTargetAtTime(1.0, now, 0.015);
       chain.rToL.gain.setTargetAtTime(0.0, now, 0.015);
       chain.lToR.gain.setTargetAtTime(0.0, now, 0.015);
@@ -189,8 +237,29 @@
       node.gain.setTargetAtTime(bCfg.enabled !== false ? (Number(bCfg.gainDb) || 0) : 0, now, 0.015);
     }
 
-    // M/S Stereo Width: L' = 0.5*(1+w)*L + 0.5*(1-w)*R, R' = 0.5*(1-w)*L + 0.5*(1+w)*R
-    const w = 1.0 + (Math.max(0, Math.min(100, Number(cfg.virtualizerPercent) || 0)) / 100) * 0.85;
+    // Fidelity Enhancer & Sub-Bass Punch & Night Mode (Boom 3D Pro)
+    const fidelityDb = (Math.max(0, Math.min(100, Number(cfg.fidelityEnhancerPercent) || 0)) / 100) * 5.5;
+    chain.fidelityShelf.gain.setTargetAtTime(fidelityDb, now, 0.015);
+
+    const subPunch = (Math.max(0, Math.min(100, Number(cfg.subBassPunchPercent) || 0)) / 100) * 0.35;
+    chain.subPunchGain.gain.setTargetAtTime(subPunch, now, 0.015);
+
+    if (cfg.nightModeEnabled) {
+      chain.nightCompressor.threshold.setTargetAtTime(-24.0, now, 0.015);
+      chain.nightCompressor.ratio.setTargetAtTime(4.0, now, 0.015);
+      chain.nightMakeup.gain.setTargetAtTime(1.9, now, 0.015);
+    } else {
+      chain.nightCompressor.threshold.setTargetAtTime(0.0, now, 0.015);
+      chain.nightCompressor.ratio.setTargetAtTime(1.0, now, 0.015);
+      chain.nightMakeup.gain.setTargetAtTime(1.0, now, 0.015);
+    }
+
+    // M/S Stereo Width + 3D Binaural Virtual Surround:
+    const baseW = 1.0 + (Math.max(0, Math.min(100, Number(cfg.virtualizerPercent) || 0)) / 100) * 0.85;
+    const binW = cfg.binaural3dEnabled
+      ? 1.18 + (Math.max(0, Math.min(100, Number(cfg.binauralSurroundIntensityPercent ?? 60))) / 100) * 0.48
+      : 1.0;
+    const w = Math.max(baseW, binW);
     const same = 0.5 * (1 + w);
     const cross = 0.5 * (1 - w);
     chain.lToL.gain.setTargetAtTime(same, now, 0.015);

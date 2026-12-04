@@ -22,6 +22,7 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <audiopolicy.h>
 #include <avrt.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <ksmedia.h>
@@ -101,7 +102,14 @@ struct DspState {
   double bandGains[kNumBands] = {0};
   double bandQs[kNumBands] = {1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41};
   bool bandEnabled[kNumBands] = {true, true, true, true, true, true, true, true, true, true};
-  bool apoIntegration = true;
+  double autoEqGains[kNumBands] = {0};
+  bool binaural3dEnabled = false;
+  double binauralRoomSizePercent = 40.0;
+  double binauralSurroundIntensityPercent = 60.0;
+  double subBassPunchPercent = 0.0;
+  double fidelityEnhancerPercent = 0.0;
+  bool nightModeEnabled = false;
+  bool apoIntegration = false;
 };
 
 struct SpectrumSnapshot {
@@ -519,6 +527,20 @@ Napi::Value UpdateDspConfig(const Napi::CallbackInfo& info) {
   if (obj.Has("stereoBalance")) next.stereoBalance = obj.Get("stereoBalance").ToNumber().DoubleValue();
   if (obj.Has("limiterEnabled")) next.limiterEnabled = obj.Get("limiterEnabled").ToBoolean().Value();
   if (obj.Has("apoIntegration")) next.apoIntegration = obj.Get("apoIntegration").ToBoolean().Value();
+  if (obj.Has("binaural3dEnabled")) next.binaural3dEnabled = obj.Get("binaural3dEnabled").ToBoolean().Value();
+  if (obj.Has("binauralRoomSizePercent")) next.binauralRoomSizePercent = obj.Get("binauralRoomSizePercent").ToNumber().DoubleValue();
+  if (obj.Has("binauralSurroundIntensityPercent")) next.binauralSurroundIntensityPercent = obj.Get("binauralSurroundIntensityPercent").ToNumber().DoubleValue();
+  if (obj.Has("subBassPunchPercent")) next.subBassPunchPercent = obj.Get("subBassPunchPercent").ToNumber().DoubleValue();
+  if (obj.Has("fidelityEnhancerPercent")) next.fidelityEnhancerPercent = obj.Get("fidelityEnhancerPercent").ToNumber().DoubleValue();
+  if (obj.Has("nightModeEnabled")) next.nightModeEnabled = obj.Get("nightModeEnabled").ToBoolean().Value();
+
+  if (obj.Has("autoEqGains") && obj.Get("autoEqGains").IsArray()) {
+    Napi::Array aq = obj.Get("autoEqGains").As<Napi::Array>();
+    const uint32_t len = std::min<uint32_t>(aq.Length(), kNumBands);
+    for (uint32_t i = 0; i < len; ++i) {
+      next.autoEqGains[i] = aq.Get(i).ToNumber().DoubleValue();
+    }
+  }
 
   if (obj.Has("bands") && obj.Get("bands").IsArray()) {
     Napi::Array bands = obj.Get("bands").As<Napi::Array>();
@@ -573,12 +595,144 @@ Napi::Value GetSpectrumFrame(const Napi::CallbackInfo& info) {
   return out;
 }
 
+Napi::Value ListAppSessions(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  Napi::Array result = Napi::Array::New(env);
+#ifdef _WIN32
+  HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  bool didInit = SUCCEEDED(hrInit);
+  IMMDeviceEnumerator* enumerator = nullptr;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                 __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator))) && enumerator) {
+    IMMDevice* device = nullptr;
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) && device) {
+      IAudioSessionManager2* mgr = nullptr;
+      if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&mgr))) && mgr) {
+        IAudioSessionEnumerator* sessionEnum = nullptr;
+        if (SUCCEEDED(mgr->GetSessionEnumerator(&sessionEnum)) && sessionEnum) {
+          int count = 0;
+          sessionEnum->GetCount(&count);
+          uint32_t outIdx = 0;
+          for (int i = 0; i < count; ++i) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(sessionEnum->GetSession(i, &ctrl)) || !ctrl) continue;
+            IAudioSessionControl2* ctrl2 = nullptr;
+            ISimpleAudioVolume* vol = nullptr;
+            if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+              DWORD pid = 0;
+              ctrl2->GetProcessId(&pid);
+              AudioSessionState state = AudioSessionStateInactive;
+              ctrl->GetState(&state);
+              float masterVol = 1.0f;
+              BOOL muted = FALSE;
+              if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol))) && vol) {
+                vol->GetMasterVolume(&masterVol);
+                vol->GetMute(&muted);
+                vol->Release();
+              }
+              std::string procName = pid == 0 ? "System Sounds" : ("PID " + std::to_string(pid));
+              if (pid != 0) {
+                HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (hProc) {
+                  wchar_t exePath[MAX_PATH] = {0};
+                  DWORD pathLen = MAX_PATH;
+                  if (QueryFullProcessImageNameW(hProc, 0, exePath, &pathLen)) {
+                    std::wstring wp(exePath);
+                    size_t slash = wp.find_last_of(L"\\/");
+                    std::wstring base = (slash != std::wstring::npos) ? wp.substr(slash + 1) : wp;
+                    size_t dot = base.find_last_of(L'.');
+                    if (dot != std::wstring::npos) base = base.substr(0, dot);
+                    procName = wideToUtf8(base.c_str());
+                  }
+                  CloseHandle(hProc);
+                }
+              }
+              Napi::Object item = Napi::Object::New(env);
+              item.Set("pid", static_cast<uint32_t>(pid));
+              item.Set("name", procName);
+              item.Set("volume", masterVol);
+              item.Set("muted", static_cast<bool>(muted));
+              item.Set("active", state == AudioSessionStateActive);
+              result.Set(outIdx++, item);
+              ctrl2->Release();
+            }
+            ctrl->Release();
+          }
+          sessionEnum->Release();
+        }
+        mgr->Release();
+      }
+      device->Release();
+    }
+    enumerator->Release();
+  }
+  if (didInit) CoUninitialize();
+#endif
+  return result;
+}
+
+Napi::Value SetAppSessionVolume(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 3) return Napi::Boolean::New(env, false);
+  uint32_t targetPid = info[0].ToNumber().Uint32Value();
+  float volume = static_cast<float>(std::clamp(info[1].ToNumber().DoubleValue(), 0.0, 1.0));
+  bool muted = info[2].ToBoolean().Value();
+  bool updated = false;
+#ifdef _WIN32
+  HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  bool didInit = SUCCEEDED(hrInit);
+  IMMDeviceEnumerator* enumerator = nullptr;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                 __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator))) && enumerator) {
+    IMMDevice* device = nullptr;
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) && device) {
+      IAudioSessionManager2* mgr = nullptr;
+      if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&mgr))) && mgr) {
+        IAudioSessionEnumerator* sessionEnum = nullptr;
+        if (SUCCEEDED(mgr->GetSessionEnumerator(&sessionEnum)) && sessionEnum) {
+          int count = 0;
+          sessionEnum->GetCount(&count);
+          for (int i = 0; i < count; ++i) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(sessionEnum->GetSession(i, &ctrl)) || !ctrl) continue;
+            IAudioSessionControl2* ctrl2 = nullptr;
+            if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+              DWORD pid = 0;
+              ctrl2->GetProcessId(&pid);
+              if (pid == targetPid) {
+                ISimpleAudioVolume* vol = nullptr;
+                if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol))) && vol) {
+                  vol->SetMasterVolume(volume, nullptr);
+                  vol->SetMute(muted ? TRUE : FALSE, nullptr);
+                  vol->Release();
+                  updated = true;
+                }
+              }
+              ctrl2->Release();
+            }
+            ctrl->Release();
+          }
+          sessionEnum->Release();
+        }
+        mgr->Release();
+      }
+      device->Release();
+    }
+    enumerator->Release();
+  }
+  if (didInit) CoUninitialize();
+#endif
+  return Napi::Boolean::New(env, updated);
+}
+
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("listDevices", Napi::Function::New(env, ListDevices));
   exports.Set("startCapture", Napi::Function::New(env, StartCapture));
   exports.Set("stopCapture", Napi::Function::New(env, StopCapture));
   exports.Set("updateDspConfig", Napi::Function::New(env, UpdateDspConfig));
   exports.Set("getSpectrumFrame", Napi::Function::New(env, GetSpectrumFrame));
+  exports.Set("listAppSessions", Napi::Function::New(env, ListAppSessions));
+  exports.Set("setAppSessionVolume", Napi::Function::New(env, SetAppSessionVolume));
   return exports;
 }
 

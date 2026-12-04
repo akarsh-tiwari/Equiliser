@@ -27,15 +27,23 @@ public struct PreEqAudioFeatures: Equatable {
 public final class AccelerateDspKernel {
 
     private static let sectionCount = 11 // 1 Sub-Bass Low-Shelf + 10 ISO Peaking Bands
+    private static let autoEqSectionCount = 10 // 10-band AutoEQ Headphone Calibration in series before creative EQ
     private static let fftLength = 512   // 512-pt DFT halves Apple Silicon FFT energy while preserving smooth 32-bin visuals
     private static let maxFrames = 4096
     private static let lookaheadFrames = 64 // ~1.33 ms @ 48 kHz transparent lookahead limiter buffer
     private static let lookaheadMask = lookaheadFrames - 1
+    private static let binauralDelayCapacity = 2048 // ~42 ms @ 48 kHz for HRTF crossfeed & room reflections
+    private static let binauralDelayMask = binauralDelayCapacity - 1
 
     private let lock = NSLock()
 
     private var sampleRate: Double = 48000.0
     private var config: PersistedDspConfig = PersistedDspConfig()
+    private var outputGainMultiplier: Double = 1.0
+
+    private var autoEqSetup: vDSP_biquad_SetupD?
+    private var autoEqDelayLeft = [Double](repeating: 0.0, count: 2 * autoEqSectionCount + 2)
+    private var autoEqDelayRight = [Double](repeating: 0.0, count: 2 * autoEqSectionCount + 2)
 
     private var biquadSetup: vDSP_biquad_SetupD?
     private var delayLeft = [Double](repeating: 0.0, count: 2 * sectionCount + 2)
@@ -51,6 +59,7 @@ public final class AccelerateDspKernel {
     private var orbitPhaseRad: Double = 0.0
     private var limiterEnvelope: Double = 1.0
     private var compressorEnvelope: Double = 0.0
+    private var nightModeEnvelope: Double = 0.0
     private var lookaheadLeft = [Double](repeating: 0.0, count: lookaheadFrames)
     private var lookaheadRight = [Double](repeating: 0.0, count: lookaheadFrames)
     private var lookaheadWriteIdx: Int = 0
@@ -59,6 +68,25 @@ public final class AccelerateDspKernel {
     private var cachedReleaseCoeff: Double = 0.9996
     private var cachedCompAttack: Double = 0.997
     private var cachedCompRelease: Double = 0.99978
+    private var cachedNightAttack: Double = 0.996
+    private var cachedNightRelease: Double = 0.99985
+
+    // Boom 3D Binaural Virtual Surround & Psychoacoustic Exciter state (zero-allocation)
+    private var binauralDelayL = [Double](repeating: 0.0, count: binauralDelayCapacity)
+    private var binauralDelayR = [Double](repeating: 0.0, count: binauralDelayCapacity)
+    private var binauralWriteIdx: Int = 0
+    private var crossfeedLpL: Double = 0.0
+    private var crossfeedLpR: Double = 0.0
+    private var subLpL: Double = 0.0
+    private var subLpR: Double = 0.0
+    private var subHpPrevInL: Double = 0.0
+    private var subHpPrevOutL: Double = 0.0
+    private var subHpPrevInR: Double = 0.0
+    private var subHpPrevOutR: Double = 0.0
+    private var fidelityHpPrevInL: Double = 0.0
+    private var fidelityHpPrevOutL: Double = 0.0
+    private var fidelityHpPrevInR: Double = 0.0
+    private var fidelityHpPrevOutR: Double = 0.0
 
     // FFT & Visualizer Ring Buffer
     private let dftRealSetup: vDSP_DFT_Setup?
@@ -109,15 +137,26 @@ public final class AccelerateDspKernel {
         cachedReleaseCoeff = exp(-1.0 / (0.060 * sampleRate))
         cachedCompAttack = exp(-1.0 / (0.008 * sampleRate))
         cachedCompRelease = exp(-1.0 / (0.095 * sampleRate))
+        cachedNightAttack = exp(-1.0 / (0.006 * sampleRate))
+        cachedNightRelease = exp(-1.0 / (0.140 * sampleRate))
     }
 
     deinit {
+        if let autoSetup = autoEqSetup {
+            vDSP_biquad_DestroySetupD(autoSetup)
+        }
         if let setup = biquadSetup {
             vDSP_biquad_DestroySetupD(setup)
         }
         if let dft = dftRealSetup {
             vDSP_DFT_DestroySetup(dft)
         }
+    }
+
+    public func setOutputGainMultiplier(_ multiplier: Double) {
+        lock.lock()
+        outputGainMultiplier = min(max(multiplier, 0.0), 2.0)
+        lock.unlock()
     }
 
     public func updateConfig(_ newConfig: PersistedDspConfig, sampleRate newRate: Double? = nil) {
@@ -133,6 +172,7 @@ public final class AccelerateDspKernel {
         }
         updateDynamicsCoeffsLocked()
 
+        let autoEqChanged = rateChanged || config.autoEqProfileId != newConfig.autoEqProfileId
         let filtersChanged = rateChanged ||
             config.bands != newConfig.bands ||
             abs(config.bassBoostPercent - newConfig.bassBoostPercent) > 0.05 ||
@@ -140,18 +180,54 @@ public final class AccelerateDspKernel {
 
         config = newConfig
 
-        let effDb = BiquadTransferMath.effectivePreampDb(
+        var effDb = BiquadTransferMath.effectivePreampDb(
             manualPreampDb: newConfig.preampDb,
             autoPreamp: newConfig.autoPreamp,
             bands: newConfig.bands,
             bassBoostPercent: newConfig.bassBoostPercent
         )
+        if let autoProfile = AutoEqDatabase.profile(forId: newConfig.autoEqProfileId), newConfig.autoPreamp {
+            let maxAutoBoost = autoProfile.bandGainsDb.max() ?? 0.0
+            if maxAutoBoost > 0.2 {
+                effDb -= min(6.0, maxAutoBoost * 0.45)
+            }
+        }
         linearPreamp = pow(10.0, effDb / 20.0)
         // 0% -> 1.0x normal stereo; 100% -> 1.85x holographic M/S soundstage width
         stereoWidthFactor = 1.0 + (min(max(newConfig.virtualizerPercent, 0.0), 100.0) / 100.0) * 0.85
 
+        if autoEqChanged {
+            rebuildAutoEqSetupLocked()
+        }
         if filtersChanged {
             rebuildFilterSetupLocked()
+        }
+    }
+
+    private func rebuildAutoEqSetupLocked() {
+        if let old = autoEqSetup {
+            vDSP_biquad_DestroySetupD(old)
+            autoEqSetup = nil
+        }
+        guard let profile = AutoEqDatabase.profile(forId: config.autoEqProfileId) else {
+            return
+        }
+        var flatCoeffs = [Double]()
+        flatCoeffs.reserveCapacity(5 * Self.autoEqSectionCount)
+        for i in 0..<Self.autoEqSectionCount {
+            let gain = i < profile.bandGainsDb.count ? profile.bandGainsDb[i] : 0.0
+            let freq = DspConstants.isoFrequencies[i]
+            let section = BiquadTransferMath.peakingSection(
+                centerHz: freq,
+                gainDb: gain,
+                qFactor: DspConstants.defaultQFactor,
+                sampleRate: sampleRate
+            )
+            flatCoeffs.append(contentsOf: [section.b0, section.b1, section.b2, section.a1, section.a2])
+        }
+        autoEqSetup = flatCoeffs.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return nil }
+            return vDSP_biquad_CreateSetupD(base, vDSP_Length(Self.autoEqSectionCount))
         }
     }
 
@@ -232,6 +308,12 @@ public final class AccelerateDspKernel {
         vDSP_vsmulD(leftDoubleIn, 1, &gain, &leftDoubleIn, 1, vDSP_Length(count))
         vDSP_vsmulD(rightDoubleIn, 1, &gain, &rightDoubleIn, 1, vDSP_Length(count))
 
+        // Series AutoEQ Headphone Calibration BEFORE creative EQ
+        if let autoSetup = autoEqSetup {
+            vDSP_biquadD(autoSetup, &autoEqDelayLeft, leftDoubleIn, 1, &leftDoubleIn, 1, vDSP_Length(count))
+            vDSP_biquadD(autoSetup, &autoEqDelayRight, rightDoubleIn, 1, &rightDoubleIn, 1, vDSP_Length(count))
+        }
+
         // Execute 11-section 64-bit cascaded biquad EQ on Apple Silicon SIMD units
         if let setup = biquadSetup {
             vDSP_biquadD(setup, &delayLeft, leftDoubleIn, 1, &leftDoubleOut, 1, vDSP_Length(count))
@@ -244,14 +326,29 @@ public final class AccelerateDspKernel {
         }
 
         let useMbc = cfg.mbcEnabled
+        let useNightMode = cfg.nightModeEnabled
         let useLimiter = cfg.limiterEnabled
         let width = stereoWidthFactor
-        let useWidth = width > 1.005 || cfg.orbit3dEnabled
+        let useWidth = width > 1.005 || cfg.orbit3dEnabled || cfg.binaural3dEnabled
         let orbitEnabled = cfg.orbit3dEnabled
         let orbitStep = orbitEnabled ? (2.0 * Double.pi * min(max(cfg.orbit3dSpeedHz, 0.05), 0.50) / sampleRate) : 0.0
         let orbitDepth = min(max(cfg.orbit3dDepthPercent, 15.0), 100.0) / 100.0
         let staticBalance = min(max(cfg.stereoBalance, -100.0), 100.0) / 100.0
         let useSpatialPan = orbitEnabled || abs(staticBalance) > 0.01
+
+        // Boom 3D Pro DSP parameters
+        let binauralEnabled = cfg.binaural3dEnabled
+        let surroundMix = min(max(cfg.binauralSurroundIntensityPercent, 0.0), 100.0) / 100.0
+        let roomNorm = min(max(cfg.binauralRoomSizePercent, 0.0), 100.0) / 100.0
+        let crossfeedTapSamples = max(8, Int(0.00028 * sampleRate)) // ~0.28 ms HRTF ITD
+        let roomTapSamples = max(32, min(Self.binauralDelayCapacity - 2, Int((0.003 + roomNorm * 0.021) * sampleRate)))
+        let subPunchMix = min(max(cfg.subBassPunchPercent, 0.0), 100.0) / 100.0 * 0.38
+        let fidelityMix = min(max(cfg.fidelityEnhancerPercent, 0.0), 100.0) / 100.0 * 0.24
+        let subLpAlpha = 1.0 - exp(-2.0 * Double.pi * 65.0 / sampleRate)
+        let subHpAlpha = 0.990
+        let fidelityHpAlpha = 0.62
+        let crossfeedLpAlpha = 1.0 - exp(-2.0 * Double.pi * 950.0 / sampleRate)
+        let outGain = outputGainMultiplier
 
         // -0.1 dBFS ceiling = 10^(-0.1 / 20) = 0.9885530946569389
         let ceiling = 0.9885530946569389
@@ -259,12 +356,46 @@ public final class AccelerateDspKernel {
         let releaseCoeff = cachedReleaseCoeff
         let compAttack = cachedCompAttack
         let compRelease = cachedCompRelease
+        let nightAttack = cachedNightAttack
+        let nightRelease = cachedNightRelease
 
         for i in 0..<count {
             var l = leftDoubleOut[i]
             var r = rightDoubleOut[i]
 
-            // Gentle studio soft-knee dynamic glue (fast algebraic curve avoids 96k pow() calls/sec)
+            // 1. Psychoacoustic Sub-Bass Punch (2nd/3rd harmonics from <65 Hz)
+            if subPunchMix > 0.001 {
+                subLpL += subLpAlpha * (l - subLpL)
+                subLpR += subLpAlpha * (r - subLpR)
+                let drvL = subLpL * 2.4
+                let drvR = subLpR * 2.4
+                let harmL = drvL / (1.0 + abs(drvL)) + 0.25 * (drvL * drvL)
+                let harmR = drvR / (1.0 + abs(drvR)) + 0.25 * (drvR * drvR)
+                let hpL = subHpAlpha * (subHpPrevOutL + harmL - subHpPrevInL)
+                let hpR = subHpAlpha * (subHpPrevOutR + harmR - subHpPrevInR)
+                subHpPrevInL = harmL
+                subHpPrevOutL = hpL
+                subHpPrevInR = harmR
+                subHpPrevOutR = hpR
+                l += hpL * subPunchMix
+                r += hpR * subPunchMix
+            }
+
+            // 2. Fidelity Enhancer (dynamic high-shelf harmonic exciter >4.2 kHz)
+            if fidelityMix > 0.001 {
+                let hiL = fidelityHpAlpha * (fidelityHpPrevOutL + l - fidelityHpPrevInL)
+                let hiR = fidelityHpAlpha * (fidelityHpPrevOutR + r - fidelityHpPrevInR)
+                fidelityHpPrevInL = l
+                fidelityHpPrevOutL = hiL
+                fidelityHpPrevInR = r
+                fidelityHpPrevOutR = hiR
+                let excL = hiL + 0.35 * hiL * abs(hiL)
+                let excR = hiR + 0.35 * hiR * abs(hiR)
+                l += excL * fidelityMix
+                r += excR * fidelityMix
+            }
+
+            // 3. Gentle studio soft-knee dynamic glue
             if useMbc {
                 let det = max(abs(l), abs(r))
                 if det > compressorEnvelope {
@@ -280,16 +411,58 @@ public final class AccelerateDspKernel {
                 }
             }
 
-            // Phase-coherent Mid/Side stereo soundstage widener
+            // 4. Night Mode (Smart Dialogue & Dynamic Downward Compressor + Makeup Gain)
+            if useNightMode {
+                let det = max(abs(l), abs(r))
+                if det > nightModeEnvelope {
+                    nightModeEnvelope = nightAttack * nightModeEnvelope + (1.0 - nightAttack) * det
+                } else {
+                    nightModeEnvelope = nightRelease * nightModeEnvelope + (1.0 - nightRelease) * det
+                }
+                let threshold = 0.063 // ~ -24 dBFS
+                var nightGain = 1.95 // +5.8 dB quiet-dialogue makeup gain
+                if nightModeEnvelope > threshold {
+                    let over = nightModeEnvelope / threshold
+                    // 4:1 downward compression above -24 dBFS
+                    let compressed = pow(over, -0.75)
+                    nightGain *= compressed
+                }
+                l *= nightGain
+                r *= nightGain
+            }
+
+            // 5. Phase-coherent Mid/Side stereo soundstage widener
             if useWidth {
-                let effectiveWidth = orbitEnabled ? max(width, 1.32) : width
+                let binauralWidth = binauralEnabled ? (1.18 + surroundMix * 0.48) : 1.0
+                let effectiveWidth = max(orbitEnabled ? max(width, 1.32) : width, binauralWidth)
                 let mid = 0.5 * (l + r)
                 let side = 0.5 * (l - r) * effectiveWidth
                 l = mid + side
                 r = mid - side
             }
 
-            // 8D / 3D Ear-to-Ear Orbit Panner + L/R Balance (works on speakers, headphones & DACs)
+            // 6. 3D Binaural Virtual Surround (HRTF crossfeed + early-reflection room virtualizer)
+            if binauralEnabled && surroundMix > 0.001 {
+                binauralDelayL[binauralWriteIdx] = l
+                binauralDelayR[binauralWriteIdx] = r
+
+                let crossIdx = (binauralWriteIdx - crossfeedTapSamples + Self.binauralDelayCapacity) & Self.binauralDelayMask
+                let roomIdxL = (binauralWriteIdx - roomTapSamples + Self.binauralDelayCapacity) & Self.binauralDelayMask
+                let roomIdxR = (binauralWriteIdx - ((roomTapSamples * 5) / 4) + Self.binauralDelayCapacity) & Self.binauralDelayMask
+
+                crossfeedLpL += crossfeedLpAlpha * (binauralDelayR[crossIdx] - crossfeedLpL)
+                crossfeedLpR += crossfeedLpAlpha * (binauralDelayL[crossIdx] - crossfeedLpR)
+
+                let earlyL = binauralDelayR[roomIdxL] * 0.16 * (0.4 + 0.6 * roomNorm)
+                let earlyR = binauralDelayL[roomIdxR] * 0.16 * (0.4 + 0.6 * roomNorm)
+
+                l = l + (crossfeedLpL * 0.22 + earlyL) * surroundMix
+                r = r + (crossfeedLpR * 0.22 + earlyR) * surroundMix
+
+                binauralWriteIdx = (binauralWriteIdx + 1) & Self.binauralDelayMask
+            }
+
+            // 7. 8D / 3D Ear-to-Ear Orbit Panner + L/R Balance
             if useSpatialPan {
                 if orbitEnabled {
                     orbitPhaseRad += orbitStep
@@ -303,7 +476,13 @@ public final class AccelerateDspKernel {
                 r *= gR
             }
 
-            // Transparent 64-sample (~1.3 ms) stereo-linked -0.1 dBFS lookahead brickwall limiter
+            // Per-app / master output gain multiplier (0% - 200%)
+            if abs(outGain - 1.0) > 0.0001 {
+                l *= outGain
+                r *= outGain
+            }
+
+            // 8. Transparent 64-sample (~1.3 ms) stereo-linked -0.1 dBFS lookahead brickwall limiter
             if useLimiter {
                 let lookPeak = max(abs(l), abs(r))
                 let targetGain = lookPeak > ceiling ? (ceiling / lookPeak) : 1.0
