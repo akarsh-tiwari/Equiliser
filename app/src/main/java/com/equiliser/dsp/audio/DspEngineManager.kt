@@ -666,7 +666,7 @@ class DspEngineManager(context: Context) {
 
         val dpResult = runCatching {
             val dpConfig = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
                 2,
                 true,
                 DspConstants.PRE_EQ_BAND_COUNT,
@@ -675,7 +675,7 @@ class DspEngineManager(context: Context) {
                 true,
                 DspConstants.POST_EQ_BAND_COUNT,
                 true
-            ).setPreferredFrameDuration(LOOKAHEAD_FRAME_MS).build()
+            ).build()
 
             val preEq = DynamicsProcessing.Eq(true, true, DspConstants.PRE_EQ_BAND_COUNT)
             for (i in 0 until DspConstants.PRE_EQ_BAND_COUNT) {
@@ -694,9 +694,7 @@ class DspEngineManager(context: Context) {
             val dynamics = DynamicsProcessing(EFFECT_PRIORITY, sessionId, dpConfig)
             dynamics.enabled = true
 
-            val virtualizer = runCatching {
-                Virtualizer(EFFECT_PRIORITY - 1, sessionId)
-            }.getOrNull()
+            val virtualizer: Virtualizer? = null
 
             SessionDspBundle(
                 sessionId = sessionId,
@@ -793,10 +791,10 @@ class DspEngineManager(context: Context) {
             true,
             config.limiterEnabled,
             0,
-            DspConstants.LIMITER_ATTACK_MS,
-            DspConstants.LIMITER_RELEASE_MS,
-            DspConstants.LIMITER_RATIO,
-            if (isCallVoice) -0.5f else DspConstants.LIMITER_THRESHOLD_DBFS,
+            2.0f,
+            60.0f,
+            6.0f,
+            if (isCallVoice) -0.5f else -0.3f,
             0.0f
         )
         val baseVirt = ((config.virtualizerPercent.coerceIn(0f, 100f) / 100f) * 1000f)
