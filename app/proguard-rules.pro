@@ -1,29 +1,36 @@
-# R8 Full-Mode Play Store Production Obfuscation Rules
+# R8 Release Optimization & Randomized Dictionary Obfuscation Rules
 -optimizationpasses 5
 -repackageclasses 'o'
 -allowaccessmodification
 -overloadaggressively
+-obfuscationdictionary proguard-dictionary.txt
+-classobfuscationdictionary proguard-dictionary.txt
+-packageobfuscationdictionary proguard-dictionary.txt
 -renamesourcefileattribute SourceFile
--keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
 
-# Strip verbose/debug/info logs from production DEX
+# Strip verbose, debug, info, and warning log statements from release bytecode
 -assumenosideeffects class android.util.Log {
     public static int v(...);
     public static int d(...);
     public static int i(...);
+    public static int w(...);
 }
 
-# Preserve Gson serialized models and enum constants across R8 full mode
--keep class com.equiliser.dsp.model.** { *; }
--keepclassmembers class com.equiliser.dsp.model.** {
+# Allow class and method obfuscation on Gson models while preserving @SerializedName bindings
+-keepclassmembers,allowobfuscation class com.equiliser.dsp.model.** {
+    @com.google.gson.annotations.SerializedName <fields>;
     <init>(...);
-    <fields>;
 }
--keep enum com.equiliser.dsp.model.** { *; }
--keepnames class * implements java.io.Serializable
 
-# Preserve Android entry points referenced by AndroidManifest.xml
--keep class com.equiliser.dsp.EquiliserApp { *; }
--keep class com.equiliser.dsp.MainActivity { *; }
--keep class com.equiliser.dsp.service.EquiliserDspService { *; }
--keep class com.equiliser.dsp.receiver.AudioSessionReceiver { *; }
+-keepclassmembers,allowobfuscation enum com.equiliser.dsp.model.** {
+    @com.google.gson.annotations.SerializedName <fields>;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# Preserve Android manifest entry points
+-keep class com.equiliser.dsp.EquiliserApp { public <init>(); }
+-keep class com.equiliser.dsp.MainActivity { public <init>(); }
+-keep class com.equiliser.dsp.service.EquiliserDspService { public <init>(); }
+-keep class com.equiliser.dsp.receiver.AudioSessionReceiver { public <init>(); }

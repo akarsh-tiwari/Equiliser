@@ -25,13 +25,25 @@ export function resolvePresetId(id) {
 }
 
 export function computeEffectivePreampDb(cfg) {
-  return effectivePreampDb(cfg?.preampDb ?? 0, cfg?.autoPreamp ?? true, cfg?.bands || [], cfg?.bassBoostPercent ?? 0);
+  return effectivePreampDb(
+    cfg?.preampDb ?? 0,
+    cfg?.autoPreamp ?? true,
+    cfg?.bands || [],
+    cfg?.bassBoostPercent ?? 0,
+    cfg?.autoEqProfileId ?? null
+  );
 }
 
 export function computeFrequencyResponseCurve(cfg, sampleRate = 48000, pointCount = 72) {
-  return compositeResponseCurve(cfg?.bands || [], cfg?.bassBoostPercent ?? 0, pointCount, sampleRate).map((p) => ({
+  return compositeResponseCurve(
+    cfg?.bands || [],
+    cfg?.bassBoostPercent ?? 0,
+    pointCount,
+    sampleRate,
+    cfg?.autoEqProfileId ?? null
+  ).map((p) => ({
     freqHz: p.freqHz,
-    gainDb: p.db
+    gainDb: p.gainDb
   }));
 }
 
@@ -147,6 +159,7 @@ export function createDefaultWindowsConfig() {
   return {
     ...base,
     activePresetId: "harman_over_ear_2018",
+    hasCompletedOnboarding: false,
     autoGenrePresetMode: false,
     orbit3dEnabled: false,
     orbit3dSpeedHz: 0.14,
@@ -178,6 +191,7 @@ export function createDefaultWindowsConfig() {
     apoIntegration: false,
     uiSoundsEnabled: true,
     selectedDeviceId: "",
+    renderDeviceId: "",
     perAppRules: {},
     deviceProfileMemory: {},
     globalHotkeys: {
@@ -205,6 +219,7 @@ export function sanitizeWindowsConfig(raw) {
 
   return {
     ...base,
+    hasCompletedOnboarding: Boolean(src.hasCompletedOnboarding),
     autoGenrePresetMode: Boolean(src.autoGenrePresetMode),
     orbit3dEnabled: Boolean(src.orbit3dEnabled),
     orbit3dSpeedHz: clampNum(src.orbit3dSpeedHz, 0.05, 0.50, def.orbit3dSpeedHz),
@@ -236,6 +251,7 @@ export function sanitizeWindowsConfig(raw) {
     apoIntegration: src.apoIntegration !== undefined ? Boolean(src.apoIntegration) : def.apoIntegration,
     uiSoundsEnabled: src.uiSoundsEnabled !== undefined ? Boolean(src.uiSoundsEnabled) : def.uiSoundsEnabled,
     selectedDeviceId: typeof src.selectedDeviceId === "string" ? src.selectedDeviceId : "",
+    renderDeviceId: typeof src.renderDeviceId === "string" ? src.renderDeviceId : "",
     perAppRules: src.perAppRules && typeof src.perAppRules === "object" ? src.perAppRules : {},
     deviceProfileMemory: src.deviceProfileMemory && typeof src.deviceProfileMemory === "object" ? src.deviceProfileMemory : {},
     globalHotkeys: {

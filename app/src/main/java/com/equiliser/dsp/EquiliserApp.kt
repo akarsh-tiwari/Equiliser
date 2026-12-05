@@ -1,6 +1,7 @@
 package com.equiliser.dsp
 
 import android.app.Application
+import android.os.Process
 import android.os.SystemClock
 import com.equiliser.dsp.audio.AudioDeviceMonitor
 import com.equiliser.dsp.audio.AudioVisualizerEngine
@@ -15,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlin.system.exitProcess
 
 class EquiliserApp : Application() {
 
@@ -48,23 +50,22 @@ class EquiliserApp : Application() {
     override fun onCreate() {
         super.onCreate()
         integrityReport = RuntimeIntegrityGuard.verify(this)
+        if (!BuildConfig.DEBUG && integrityReport.isCompromised) {
+            Process.killProcess(Process.myPid())
+            exitProcess(0)
+        }
+
         repository = EquiliserRepository(this)
         dspEngine = DspEngineManager(this)
         visualizerEngine = AudioVisualizerEngine(this, dspEngine)
         uiSoundController = UiSoundAndPreviewController(this)
-        deviceMonitor = AudioDeviceMonitor(this) { newProfile ->
+        deviceMonitor = AudioDeviceMonitor(this) { previousOutput, newOutput ->
             if (isSessionActive) {
                 appScope.launch {
                     if (repository.configFlow.value.autoGenrePresetMode) {
-                        // Start cleanly from Studio Reference Baseline whenever a new audio device connects
-                        val baseline = autoAdaptiveController.reset()
-                        dspEngine.applyAdaptiveBandOffsets(
-                            offsetsDb = baseline.bandOffsetsDb,
-                            modeLabel = baseline.modeLabel,
-                            commitToDsp = true
-                        )
+                        autoPresetClassifier.reset()
                     } else {
-                        repository.onOutputDeviceChanged(newProfile)
+                        repository.onOutputDeviceChanged(previousOutput, newOutput)
                     }
                 }
             }
@@ -79,8 +80,6 @@ class EquiliserApp : Application() {
             repository.configFlow.collect { cfg ->
                 if (!cfg.autoGenrePresetMode) {
                     autoPresetClassifier.reset()
-                    autoAdaptiveController.reset()
-                    dspEngine.clearAdaptiveBandOffsets()
                 }
                 if (cfg.permanentBackgroundMode && !isSessionActive) {
                     ensureSessionActive()
@@ -95,14 +94,8 @@ class EquiliserApp : Application() {
         appScope.launch {
             dspEngine.isAudioPlayingFlow.collect { playing ->
                 val cfg = repository.configFlow.value
-                if (isSessionActive && cfg.dspEnabled && cfg.autoGenrePresetMode) {
-                    // On playback start/stop transitions, smoothly anchor back to clean Studio Reference Baseline
-                    val baseline = autoAdaptiveController.reset()
-                    dspEngine.applyAdaptiveBandOffsets(
-                        offsetsDb = baseline.bandOffsetsDb,
-                        modeLabel = if (playing) baseline.modeLabel else "Studio Baseline (Standby)",
-                        commitToDsp = true
-                    )
+                if (isSessionActive && cfg.dspEnabled && cfg.autoGenrePresetMode && !playing) {
+                    autoPresetClassifier.reset()
                 }
             }
         }
@@ -116,17 +109,26 @@ class EquiliserApp : Application() {
         appScope.launch {
             visualizerEngine.frameFlow.collect { frame ->
                 val cfg = repository.configFlow.value
-                if (isSessionActive && cfg.dspEnabled && cfg.autoGenrePresetMode && !dspEngine.isCallActiveFlow.value) {
-                    val result = autoAdaptiveController.process(
+                if (isSessionActive &&
+                    cfg.dspEnabled &&
+                    cfg.autoGenrePresetMode &&
+                    !dspEngine.isCallActiveFlow.value &&
+                    frame.isAudioActive &&
+                    !frame.isUsingFallbackSynthesis
+                ) {
+                    val matchedId = autoPresetClassifier.evaluate(
                         frame = frame,
-                        nowMs = SystemClock.elapsedRealtime()
+                        currentPresetId = cfg.activePresetId,
+                        activeBands = cfg.bands,
+                        bassBoostPercent = cfg.bassBoostPercent,
+                        dspEnabled = cfg.dspEnabled,
+                        nowMs = SystemClock.elapsedRealtime(),
+                        autoEqProfileId = cfg.autoEqProfileId,
+                        subBassPunchPercent = cfg.subBassPunchPercent,
+                        fidelityEnhancerPercent = cfg.fidelityEnhancerPercent
                     )
-                    if (result != null) {
-                        dspEngine.applyAdaptiveBandOffsets(
-                            offsetsDb = result.bandOffsetsDb,
-                            modeLabel = result.modeLabel,
-                            commitToDsp = result.shouldCommitToDsp
-                        )
+                    if (matchedId != null && matchedId != cfg.activePresetId) {
+                        repository.applyAutoDetectedPreset(matchedId)
                     }
                 }
             }

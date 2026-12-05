@@ -1,7 +1,6 @@
 import Foundation
 
-/// Exact 64-bit RBJ Biquad Peaking & Sub-Bass Shelf coefficient generator
-/// formatted directly for Apple Silicon Accelerate `vDSP_biquadm_CreateSetupD`.
+/// 64-bit RBJ Biquad Peaking & Sub-Bass Shelf coefficient generator for Accelerate `vDSP_biquad_CreateSetupD`.
 public enum BiquadTransferMath {
 
     public struct NormalizedSection: Equatable {
@@ -96,12 +95,22 @@ public enum BiquadTransferMath {
         bands: [EqBandConfig],
         bassBoostPercent: Double,
         sampleRate: Double = 48000.0,
-        pointCount: Int = 200
+        pointCount: Int = 200,
+        autoEqProfileId: String? = nil
     ) -> [(freqHz: Double, gainDb: Double)] {
         let shelf = subBassShelfSection(bassBoostPercent: bassBoostPercent, sampleRate: sampleRate)
         let peaks = bands.filter(\.enabled).map {
             peakingSection(centerHz: $0.frequencyHz, gainDb: $0.gainDb, qFactor: $0.qFactor, sampleRate: sampleRate)
         }
+        let autoProfile = AutoEqDatabase.profile(forId: autoEqProfileId)
+        let autoPeaks: [NormalizedSection] = autoProfile?.bandGainsDb.enumerated().map { idx, gain in
+            peakingSection(
+                centerHz: DspConstants.isoFrequencies[idx],
+                gainDb: gain,
+                qFactor: DspConstants.defaultQFactor,
+                sampleRate: sampleRate
+            )
+        } ?? []
         let lnMin = log(20.0)
         let lnMax = log(20000.0)
 
@@ -109,6 +118,9 @@ public enum BiquadTransferMath {
             let t = Double(idx) / Double(max(pointCount - 1, 1))
             let f = exp(lnMin + t * (lnMax - lnMin))
             var total = sectionMagnitudeDb(shelf, freqHz: f, sampleRate: sampleRate)
+            for ap in autoPeaks {
+                total += sectionMagnitudeDb(ap, freqHz: f, sampleRate: sampleRate)
+            }
             for p in peaks {
                 total += sectionMagnitudeDb(p, freqHz: f, sampleRate: sampleRate)
             }
@@ -116,8 +128,17 @@ public enum BiquadTransferMath {
         }
     }
 
-    public static func maxPositivePeakDb(bands: [EqBandConfig], bassBoostPercent: Double) -> Double {
-        let curve = compositeResponseCurve(bands: bands, bassBoostPercent: bassBoostPercent, pointCount: 160)
+    public static func maxPositivePeakDb(
+        bands: [EqBandConfig],
+        bassBoostPercent: Double,
+        autoEqProfileId: String? = nil
+    ) -> Double {
+        let curve = compositeResponseCurve(
+            bands: bands,
+            bassBoostPercent: bassBoostPercent,
+            pointCount: 160,
+            autoEqProfileId: autoEqProfileId
+        )
         return max(0.0, curve.map(\.gainDb).max() ?? 0.0)
     }
 
@@ -125,11 +146,12 @@ public enum BiquadTransferMath {
         manualPreampDb: Double,
         autoPreamp: Bool,
         bands: [EqBandConfig],
-        bassBoostPercent: Double
+        bassBoostPercent: Double,
+        autoEqProfileId: String? = nil
     ) -> Double {
         let clampedManual = min(max(manualPreampDb, DspConstants.minPreampDb), DspConstants.maxPreampDb)
         guard autoPreamp else { return clampedManual }
-        let peak = maxPositivePeakDb(bands: bands, bassBoostPercent: bassBoostPercent)
+        let peak = maxPositivePeakDb(bands: bands, bassBoostPercent: bassBoostPercent, autoEqProfileId: autoEqProfileId)
         let attenuation = peak > 0.05 ? (peak + 0.2) : 0.0
         let headroomSafe = min(clampedManual - attenuation, -attenuation)
         return min(max(headroomSafe, -24.0), DspConstants.maxPreampDb)

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Core system-wide AudioFX / Global Session 0 DSP & Live Visualizer permissions -->
-    <!-- POST_NOTIFICATIONS intentionally omitted so zero status-bar / shade notifications appear -->
+    <!-- System-wide AudioFX / Global Session 0 DSP & Live Visualizer permissions -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -12,7 +12,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Android 11/12/13+ package visibility for Moto G82 Dolby Atmos conflict detection -->
+    <!-- Package visibility for OEM system audio effect conflict checks -->
     <queries>
         <package android:name="com.motorola.dolby.dolbyui" />
         <package android:name="com.motorola.dolby.dolbyservice" />
@@ -27,12 +27,14 @@
     <application
         android:name=".EquiliserApp"
         android:allowBackup="false"
+        android:debuggable="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Equiliser">
+        android:theme="@style/Theme.Equiliser"
+        tools:ignore="HardcodedDebugMode">
 
         <activity
             android:name=".MainActivity"
@@ -44,7 +46,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Register as system AudioFX equalizer panel for Spotify, YT Music, Poweramp, etc. -->
             <intent-filter>
                 <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
                 <category android:name="android.intent.category.DEFAULT" />

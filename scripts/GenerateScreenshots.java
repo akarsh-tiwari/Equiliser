@@ -42,7 +42,7 @@ public class GenerateScreenshots {
     }
 
     private static void loadFonts() throws Exception {
-        String base = "/data/user/0/ai.antigem/files/usr/share/fonts/TTF/";
+        String base = "/usr/share/fonts/truetype/dejavu/";
         File r = new File(base + "DejaVuSans.ttf");
         File b = new File(base + "DejaVuSans-Bold.ttf");
         File m = new File(base + "DejaVuSansMono.ttf");
@@ -655,7 +655,7 @@ public class GenerateScreenshots {
         g.setColor(Color.WHITE);
         g.drawString("Quit", (float) (px + pw - 104), (float) (py + 726));
 
-        // Bottom macOS Dock showing NO Equiliser icon (Accessory policy!)
+        // macOS Dock preview under accessory activation policy
         double dockW = 540, dockH = 68;
         double dx = (W - dockW) / 2, dy = H - 82;
         fillRound(g, dx, dy, dockW, dockH, 22, new Color(255, 255, 255, 34));
@@ -1062,7 +1062,7 @@ public class GenerateScreenshots {
         } else {
             drawRound(g, x, y, w, h, 38, new Color(255, 255, 255, 45), 1.4f);
         }
-        // Center punch-hole camera & clean Android status bar (0 Equiliser notification icons!)
+        // Punch-hole camera and clean status bar
         g.setColor(Color.BLACK);
         g.fill(new Ellipse2D.Double(x + w / 2 - 7, y + 12, 14, 14));
         g.setFont(bold(12));
@@ -1215,7 +1215,7 @@ public class GenerateScreenshots {
         double pw = 450, ph = 910, py = 45;
         double lx = 100, mx = 610, rx = 1120;
 
-        // Phone 1: Background Themes Picker (Midnight Cyberpunk Theme live!)
+        // Background theme picker preview
         drawPhoneFrame(g, lx, py, pw, ph, new Color(0x0B0518), new Color(0x1E0836), null, null);
         Color cardC = new Color(0x150C28), borderC = new Color(0x4A2378);
         fillRound(g, lx + 18, py + 52, pw - 36, 460, 18, cardC);

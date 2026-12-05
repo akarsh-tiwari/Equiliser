@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>Equiliser Pro — Windows</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -15,6 +16,7 @@
         <span class="muted" id="statusText">Ready</span>
       </div>
       <div class="titlebar-actions">
+        <button class="btn" id="quickGuideBtn" title="Interactive Quick Guide &amp; Privacy">? Quick Guide</button>
         <button class="btn" id="previewBtn">▶ Preview 2.5s</button>
         <button class="btn primary" id="masterToggleBtn">DSP: ON</button>
         <button class="win-btn" id="minBtn" title="Minimize">─</button>
@@ -30,7 +32,16 @@
             <span class="card-title">Windows Audio Output</span>
           </div>
           <select id="deviceSelect" style="width:100%; margin-bottom:8px;"></select>
-          <div class="muted" id="apoStatusText">Equalizer APO: checking…</div>
+          <div class="muted" id="apoStatusText">WASAPI 64-Bit Engine Ready</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">AutoEQ Headphone Calibration</span>
+            <button class="btn" id="clearAutoEqBtn" style="padding:2px 8px; font-size:11px;">Clear</button>
+          </div>
+          <input type="text" id="autoEqSearchInput" placeholder="Search AirPods, Sony, Bose, IEM..." style="width:100%; margin-bottom:6px; padding:6px 8px; border-radius:8px; background:var(--bg-elevated); color:var(--text-primary); border:1px solid var(--border-color);" />
+          <select id="autoEqProfileSelect" style="width:100%;"></select>
         </div>
 
         <div class="card">
@@ -38,7 +49,7 @@
             <span class="card-title">Presets (18 + Custom)</span>
           </div>
           <label class="switch-row" style="margin-bottom:8px; padding:6px 8px; border-radius:8px; background:var(--bg-elevated); border:1px solid var(--border-color);">
-            <span>✨ Auto Mode (By Song)</span>
+            <span>Auto Mode (By Song)</span>
             <input type="checkbox" id="autoGenreToggle" />
           </label>
           <div class="muted" id="autoGenreStatus" style="margin-bottom:8px; display:none;">Auto-selecting preset from live audio…</div>
@@ -55,7 +66,7 @@
 
         <div class="card">
           <div class="card-header">
-            <span class="card-title">Tray & Power</span>
+            <span class="card-title">Tray, Hotkeys &amp; Power</span>
           </div>
           <label class="switch-row">
             <span>Launch at Windows Startup</span>
@@ -70,7 +81,11 @@
             <input type="checkbox" id="idlePauseToggle" />
           </label>
           <label class="switch-row">
-            <span>Equalizer APO System Sync</span>
+            <span>Global Hotkeys (Ctrl+Alt+E/3/N/P)</span>
+            <input type="checkbox" id="hotkeysToggle" />
+          </label>
+          <label class="switch-row">
+            <span>Equalizer APO Optional Sync</span>
             <input type="checkbox" id="apoToggle" />
           </label>
           <label class="switch-row">
@@ -115,7 +130,7 @@
         <div class="two-col">
           <section class="card">
             <div class="card-header">
-              <span class="card-title">Dynamics & Spatial DSP</span>
+              <span class="card-title">Spatial, Harmonic &amp; Dynamics Studio</span>
             </div>
             <div class="slider-row">
               <label><span>Preamp</span><span id="preampVal">0.0 dB</span></label>
@@ -126,18 +141,36 @@
               <input type="checkbox" id="autoPreampToggle" />
             </label>
             <div class="slider-row">
-              <label><span>Bass Boost</span><span id="bassBoostVal">0%</span></label>
+              <label><span>Sub-Bass Shelf (&lt;90 Hz)</span><span id="bassBoostVal">0%</span></label>
               <input type="range" id="bassBoostSlider" min="0" max="100" step="1" />
+            </div>
+            <div class="slider-row">
+              <label><span>Psychoacoustic Sub-Bass Punch</span><span id="subPunchVal">0%</span></label>
+              <input type="range" id="subPunchSlider" min="0" max="100" step="1" />
+            </div>
+            <div class="slider-row">
+              <label><span>Fidelity Exciter (&gt;4 kHz Air)</span><span id="fidelityVal">0%</span></label>
+              <input type="range" id="fidelitySlider" min="0" max="100" step="1" />
             </div>
             <div class="slider-row">
               <label><span>Virtualizer / Soundstage</span><span id="virtualizerVal">0%</span></label>
               <input type="range" id="virtualizerSlider" min="0" max="100" step="1" />
             </div>
             <label class="switch-row">
+              <span>3D Binaural Virtual Surround</span>
+              <input type="checkbox" id="binaural3dToggle" />
+            </label>
+            <div class="slider-row" id="binauralControlsWrap" style="display:none; flex-direction:column;">
+              <label><span>Surround Intensity</span><span id="binauralIntVal">60%</span></label>
+              <input type="range" id="binauralIntSlider" min="0" max="100" step="1" />
+              <label><span>Room Size</span><span id="binauralRoomVal">40%</span></label>
+              <input type="range" id="binauralRoomSlider" min="0" max="100" step="1" />
+            </div>
+            <label class="switch-row">
               <span>8D / 3D Ear-to-Ear Orbit Audio</span>
               <input type="checkbox" id="orbit3dToggle" />
             </label>
-            <div class="slider-row" id="orbitControlsWrap" style="display:none;">
+            <div class="slider-row" id="orbitControlsWrap" style="display:none; flex-direction:column;">
               <label><span>3D Orbit Speed</span><span id="orbitSpeedVal">0.14 Hz</span></label>
               <input type="range" id="orbitSpeedSlider" min="0.05" max="0.50" step="0.01" />
               <label><span>3D Orbit Depth / Sweep</span><span id="orbitDepthVal">80%</span></label>
@@ -148,14 +181,18 @@
               <input type="range" id="balanceSlider" min="-100" max="100" step="1" />
             </div>
             <label class="switch-row">
-              <span>-0.1 dBFS Brickwall Limiter</span>
+              <span>Night Mode Dialogue Compressor</span>
+              <input type="checkbox" id="nightModeToggle" />
+            </label>
+            <label class="switch-row">
+              <span>-0.1 dBFS Lookahead Limiter</span>
               <input type="checkbox" id="limiterToggle" />
             </label>
           </section>
 
           <section class="card">
             <div class="card-header">
-              <span class="card-title">Themes & Multi-Monitor Edge Glow</span>
+              <span class="card-title">Themes, Edge Glow &amp; Per-App Mixer</span>
             </div>
             <div class="slider-row">
               <label><span>Background Theme</span></label>
@@ -186,9 +223,113 @@
               <label><span>Beat Sensitivity</span><span id="edgeSensVal">1.25x</span></label>
               <input type="range" id="edgeSensSlider" min="0.5" max="2.5" step="0.05" />
             </div>
+            <hr style="border:none; border-top:1px solid var(--border-color); margin:10px 0;" />
+            <div class="card-header" style="margin-bottom:6px;">
+              <span class="card-title">Per-App WASAPI Volume &amp; Mute</span>
+              <button class="btn" id="refreshAppsBtn" style="padding:2px 8px; font-size:11px;">Refresh</button>
+            </div>
+            <div id="appSessionsList" style="display:flex; flex-direction:column; gap:6px; max-height:175px; overflow-y:auto;"></div>
           </section>
         </div>
       </main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="quickGuideModal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="quickGuideTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="quickGuideTitle" style="font-size:16px; font-weight:800; margin-bottom:2px;">Equiliser Pro Quick Guide &amp; Privacy</h2>
+          <p class="muted">Windows 10/11 WASAPI 64-Bit DSP • Zero Virtual Drivers • 100% On-Device RAM</p>
+        </div>
+        <button class="win-btn" id="quickGuideCloseBtn" title="Close Quick Guide">✕</button>
+      </div>
+
+      <div class="guide-tabs">
+        <button class="guide-tab-btn active" data-guide-tab="tour">Interactive Feature Tour</button>
+        <button class="guide-tab-btn" data-guide-tab="privacy">100% Local Privacy &amp; WASAPI</button>
+      </div>
+
+      <div id="guideTabTour" class="guide-tab-panel">
+        <div class="guide-step">
+          <span class="guide-step-num">1</span>
+          <div>
+            <strong>Smart Auto Preset Mode (8-Genre Live Matching)</strong>
+            <p class="muted">Analyzes real-time Pre-EQ audio (&lt;105 Hz sub-bass LP + 5-band spectrum) and automatically switches between Sub-Bass 808, EDM, Bollywood Vocals, Rock, Acoustic, Podcast, Lo-Fi, or Dolby Cinema.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">2</span>
+          <div>
+            <strong>3D Binaural Surround &amp; 8D Orbit</strong>
+            <p class="muted">Expands stereo staging with HRTF crossfeed ITD, early room reflections, and optional smooth 8D ear-to-ear spatial panning.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">3</span>
+          <div>
+            <strong>Sub-Bass Punch &amp; Fidelity Exciter</strong>
+            <p class="muted">Psychoacoustic sub-bass harmonic generator (&lt;65 Hz) adds deep chest impact without mud, while Fidelity Exciter (&gt;4 kHz) restores crisp vocal &amp; cymbal air.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">4</span>
+          <div>
+            <strong>Night Mode &amp; -0.1 dBFS Lookahead Limiter</strong>
+            <p class="muted">Soft-knee downward dialogue compressor + makeup gain keeps late-night whispers clear while clamping loud peaks safely at -0.1 dBFS.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">5</span>
+          <div>
+            <strong>AutoEQ Headphone Profiles</strong>
+            <p class="muted">Apply any of 32 built-in Harman/AutoEQ headphone curves (AirPods, Sony XM5, Bose, Sennheiser) or import custom AutoEQ .txt profiles in series before your EQ.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">6</span>
+          <div>
+            <strong>Per-App WASAPI Volume &amp; Routing</strong>
+            <p class="muted">Independently adjust volume or mute active Windows audio apps (Spotify, Chrome, Discord, Games) directly via WASAPI session control.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">7</span>
+          <div>
+            <strong>Reactive Edge Glow &amp; 6 Themes</strong>
+            <p class="muted">Customize 6 themes (AMOLED #000, Frosted Glass, Cyberpunk, Studio Amber, Clean Silver, Custom) plus multi-monitor beat-reactive screen-edge lighting.</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="guideTabPrivacy" class="guide-tab-panel" style="display:none;">
+        <div class="guide-step">
+          <span class="guide-step-num">✓</span>
+          <div>
+            <strong>100% Local Privacy Guarantee</strong>
+            <p class="muted">Equiliser Pro NEVER accesses your microphone, NEVER records or saves audio files to disk, and sends ZERO data to any server. 100% of audio processing happens locally in real-time RAM.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">⚡</span>
+          <div>
+            <strong>Native WASAPI 64-Bit Engine (Zero Virtual Cables)</strong>
+            <p class="muted">Uses native Windows WASAPI loopback &amp; session APIs with optional Equalizer APO sync—no third-party virtual audio drivers required.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">🔋</span>
+          <div>
+            <strong>Low-CPU &amp; Battery Saver</strong>
+            <p class="muted">Automatically pauses canvas redraws when minimized to tray or hidden, and fast-bypasses silent audio buffers for near-zero idle CPU.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="muted">Open anytime via <strong>? Quick Guide</strong> in the top header.</span>
+        <button class="btn primary" id="quickGuideDoneBtn">Got It</button>
+      </div>
     </div>
   </div>
 

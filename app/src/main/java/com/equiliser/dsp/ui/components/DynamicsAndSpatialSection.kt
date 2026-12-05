@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -35,6 +36,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.equiliser.dsp.model.ActiveSessionInfo
+import com.equiliser.dsp.model.AutoEqHeadphoneProfile
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.ui.theme.AccentAmber
 import com.equiliser.dsp.ui.theme.AppIcons
@@ -52,6 +54,13 @@ fun DynamicsAndSpatialSection(
     mbcEnabled: Boolean,
     bassBoostPercent: Float,
     virtualizerPercent: Float,
+    activeAutoEqProfile: AutoEqHeadphoneProfile?,
+    binaural3dEnabled: Boolean,
+    binauralRoomSizePercent: Float,
+    binauralSurroundIntensityPercent: Float,
+    subBassPunchPercent: Float,
+    fidelityEnhancerPercent: Float,
+    nightModeEnabled: Boolean,
     orbit3dEnabled: Boolean,
     orbit3dSpeedHz: Float,
     orbit3dDepthPercent: Float,
@@ -64,6 +73,14 @@ fun DynamicsAndSpatialSection(
     isBatteryUnrestricted: Boolean,
     activeSessions: List<ActiveSessionInfo>,
     engineStatus: String,
+    onOpenAutoEqPicker: () -> Unit,
+    onClearAutoEq: () -> Unit,
+    onBinaural3dEnabledChange: (Boolean) -> Unit,
+    onBinauralRoomSizeChange: (Float) -> Unit,
+    onBinauralSurroundIntensityChange: (Float) -> Unit,
+    onSubBassPunchChange: (Float) -> Unit,
+    onFidelityEnhancerChange: (Float) -> Unit,
+    onNightModeChange: (Boolean) -> Unit,
     onPreampChange: (Float) -> Unit,
     onAutoPreampChange: (Boolean) -> Unit,
     onLimiterChange: (Boolean) -> Unit,
@@ -89,7 +106,223 @@ fun DynamicsAndSpatialSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Anti-Clipping Preamp, 4-Band MBC & Brickwall Limiter
+        // AutoEQ Headphone Calibration Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = tokens.cardSurface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                1.dp,
+                if (activeAutoEqProfile != null) AccentAmber.copy(alpha = 0.6f) else tokens.borderSubtle
+            )
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.Headphones,
+                            contentDescription = null,
+                            tint = if (activeAutoEqProfile != null) AccentAmber else tokens.accentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "AUTOEQ HEADPHONE CALIBRATION",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (activeAutoEqProfile != null) {
+                        TextButton(onClick = {
+                            onUiTap(view)
+                            onClearAutoEq()
+                        }) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (activeAutoEqProfile != null) {
+                        "${activeAutoEqProfile.brand} ${activeAutoEqProfile.model} (${activeAutoEqProfile.category} • Preamp ${String.format(Locale.US, "%+.1f dB", activeAutoEqProfile.preampDb)})"
+                    } else {
+                        "Uncalibrated (Bypass) — Pick your headphone/TWS model to apply Harman-target calibration in series before user EQ"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activeAutoEqProfile != null) AccentAmber else tokens.textMuted
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        onUiTap(view)
+                        onOpenAutoEqPicker()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Headphones,
+                        contentDescription = null,
+                        tint = tokens.accentPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (activeAutoEqProfile != null) {
+                            "Change Headphone Model (32 Profiles)"
+                        } else {
+                            "Select Headphone / Earbud Model (32 Profiles)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.accentPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Spatial 3D Surround, Harmonic Suite & Night Mode Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = tokens.cardSurface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, tokens.borderSubtle)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = AppIcons.GraphicEq,
+                        contentDescription = null,
+                        tint = tokens.accentPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "3D BINAURAL SURROUND & HARMONIC SUITE",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                ToggleSettingRow(
+                    title = "3D Binaural Virtual Surround",
+                    subtitle = "HRTF pinna contour, room early-reflection warmth & stereo soundstage expansion",
+                    checked = binaural3dEnabled,
+                    onCheckedChange = {
+                        onUiTap(view)
+                        onBinaural3dEnabledChange(it)
+                    },
+                    accent = tokens.accentPrimary
+                )
+
+                if (binaural3dEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Room Acoustics Size", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                        Text("${binauralRoomSizePercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
+                    }
+                    Slider(
+                        value = binauralRoomSizePercent,
+                        onValueChange = onBinauralRoomSizeChange,
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = tokens.accentPrimary,
+                            activeTrackColor = tokens.accentPrimary,
+                            inactiveTrackColor = tokens.borderSubtle
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Surround Stage Intensity", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                        Text("${binauralSurroundIntensityPercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
+                    }
+                    Slider(
+                        value = binauralSurroundIntensityPercent,
+                        onValueChange = onBinauralSurroundIntensityChange,
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = tokens.accentSecondary,
+                            activeTrackColor = tokens.accentSecondary,
+                            inactiveTrackColor = tokens.borderSubtle
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Psychoacoustic Sub-Bass Punch", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                    Text("${subBassPunchPercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
+                }
+                Slider(
+                    value = subBassPunchPercent,
+                    onValueChange = onSubBassPunchChange,
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = tokens.accentPrimary,
+                        activeTrackColor = tokens.accentPrimary,
+                        inactiveTrackColor = tokens.borderSubtle
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Fidelity Harmonic Exciter", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                    Text("${fidelityEnhancerPercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
+                }
+                Slider(
+                    value = fidelityEnhancerPercent,
+                    onValueChange = onFidelityEnhancerChange,
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = tokens.accentSecondary,
+                        activeTrackColor = tokens.accentSecondary,
+                        inactiveTrackColor = tokens.borderSubtle
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                ToggleSettingRow(
+                    title = "Night Mode (Soft-Knee Dialogue Compressor)",
+                    subtitle = "4:1 soft-knee compression at -24 dBFS tames loud transients while lifting quiet speech",
+                    checked = nightModeEnabled,
+                    onCheckedChange = {
+                        onUiTap(view)
+                        onNightModeChange(it)
+                    },
+                    accent = tokens.accentSecondary
+                )
+            }
+        }
+
+        // Anti-Clipping Preamp, 4-Band MBC & Lookahead Limiter
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = tokens.cardSurface,
@@ -179,8 +412,8 @@ fun DynamicsAndSpatialSection(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 ToggleSettingRow(
-                    title = "Brickwall Peak Limiter (-0.1 dBFS)",
-                    subtitle = "Fast 1 ms attack • Smooth 60 ms release • 10:1 punchy distortion-free ceiling",
+                    title = "Studio Lookahead Limiter (-0.1 dBFS)",
+                    subtitle = "5 ms lookahead window • Fast 1 ms attack • Smooth 60 ms release • 10:1 ceiling",
                     checked = limiterEnabled,
                     onCheckedChange = onLimiterChange,
                     accent = tokens.accentSecondary
@@ -188,7 +421,7 @@ fun DynamicsAndSpatialSection(
             }
         }
 
-        // 2. Sub-Bass Shelf & Stereo Widener
+        // Sub-Bass Shelf, Stereo Widener & 8D Orbit
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = tokens.cardSurface,
@@ -198,14 +431,14 @@ fun DynamicsAndSpatialSection(
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = AppIcons.GraphicEq,
+                        imageVector = AppIcons.Tune,
                         contentDescription = null,
                         tint = tokens.accentPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "SUB-BASS SHELF & STEREO SOUNDSTAGE",
+                        text = "SUB-BASS SHELF, STEREO STAGE & 8D ORBIT",
                         style = MaterialTheme.typography.labelMedium,
                         color = tokens.textPrimary,
                         fontWeight = FontWeight.Bold
@@ -288,7 +521,7 @@ fun DynamicsAndSpatialSection(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Rotates sound smoothly Left ↔ Right on speakers, earphones & wired audio",
+                            text = "Rotates sound smoothly Left to Right on speakers, earphones & wired audio",
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.textSecondary
                         )
@@ -378,7 +611,7 @@ fun DynamicsAndSpatialSection(
             }
         }
 
-        // 3. Call Clarity & Voice Communication DSP Card
+        // Call Clarity & Voice Communication DSP Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = tokens.cardSurface,
@@ -425,7 +658,7 @@ fun DynamicsAndSpatialSection(
 
                 ToggleSettingRow(
                     title = "Call Clarity & Voice Boost Mode",
-                    subtitle = "Detects cellular & VoIP calls (WhatsApp/Meet), cuts rumble <150 Hz, boosts speech 1–4 kHz with gentle MBC + limiter, and restores music preset cleanly after call",
+                    subtitle = "Detects cellular & VoIP calls, cuts rumble <150 Hz, boosts speech 1–4 kHz with gentle MBC + limiter, and restores music preset cleanly after call",
                     checked = callClarityEnabled,
                     onCheckedChange = {
                         onUiTap(view)
@@ -436,7 +669,7 @@ fun DynamicsAndSpatialSection(
             }
         }
 
-        // 4. Silent Background Persistence & Ultra-Low Battery Idle Suspend
+        // Silent Background Persistence & Idle Suspend Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = tokens.cardSurface,
@@ -510,7 +743,7 @@ fun DynamicsAndSpatialSection(
 
                 ToggleSettingRow(
                     title = "Global Output Mix (Session ID 0)",
-                    subtitle = "Processes YouTube, Spotify, Chrome & system media alongside private player sessions",
+                    subtitle = "Processes system media players alongside private player sessions",
                     checked = attachGlobalMix,
                     onCheckedChange = {
                         onUiTap(view)

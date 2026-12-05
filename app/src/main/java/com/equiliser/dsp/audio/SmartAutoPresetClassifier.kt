@@ -2,44 +2,44 @@ package com.equiliser.dsp.audio
 
 import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.VisualizerFrame
+import com.equiliser.dsp.preset.AutoEqDatabase
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * De-biased, linear-power multi-preset audio genre & content classifier for Smart Auto Mode.
- *
- * Fixes three classic pitfalls of naive visualizer-based auto-EQ:
- * 1. Unpacks `AudioVisualizerEngine`'s log10 + pink-tilt 0..1 bins back into linear acoustic energy.
- * 2. Subtracts the currently active 10-band EQ & Bass Boost curve before feature extraction so the
- *    currently active preset never creates a self-reinforcing feedback lock.
- * 3. Combines 5-band spectral deviations from neutral music with rhythmic beat/transient punch
- *    (`emaPunch`) and scores 12 distinct built-in presets via weighted prototype distance.
+ * De-biased 8-genre Euclidean prototype-distance classifier for Smart Auto Preset Mode.
+ * Subtracts active EQ, AutoEQ calibration, and bass/fidelity contours prior to feature extraction
+ * so the active preset cannot create a self-reinforcing feedback loop.
  */
 class SmartAutoPresetClassifier(
-    private val minSwitchIntervalMs: Long = 3500L,
-    private val requiredConfirmations: Int = 6
+    private val minSwitchIntervalMs: Long = 2200L,
+    private val evalIntervalMs: Long = 350L
 ) {
     private var emaSub = 0.22f
     private var emaMidBass = 0.22f
     private var emaVocal = 0.24f
     private var emaPresence = 0.17f
     private var emaAir = 0.15f
-    private var emaLevel = 0.25f
-    private var fastSub = 0.22f
-    private var emaPunch = 0.04f
+    private var emaRms = 0.25f
+    private var emaCrest = 0.42f
     private var initialized = false
+    private var hasLockedIn = false
 
     private var candidatePresetId: String? = null
-    private var candidateStreak: Int = 0
+    private var candidateVotes: Int = 0
+    private var lastEvalTimeMs: Long = 0L
     private var lastSwitchTimeMs: Long = 0L
 
     @Synchronized
     fun reset() {
         initialized = false
+        hasLockedIn = false
         candidatePresetId = null
-        candidateStreak = 0
+        candidateVotes = 0
+        lastEvalTimeMs = 0L
+        lastSwitchTimeMs = 0L
     }
 
     @Synchronized
@@ -49,13 +49,16 @@ class SmartAutoPresetClassifier(
         activeBands: List<EqBandConfig>,
         bassBoostPercent: Float,
         dspEnabled: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        autoEqProfileId: String? = null,
+        subBassPunchPercent: Float = 0f,
+        fidelityEnhancerPercent: Float = 0f
     ): String? {
         if (!frame.isAudioActive || frame.isUsingFallbackSynthesis) return null
+        if (lastEvalTimeMs > 0L && (nowMs - lastEvalTimeMs) < evalIntervalMs) return null
         val bins = frame.spectrum
         if (bins.size < 32) return null
 
-        // 1. Recover linear acoustic magnitude & remove pink-noise tilt applied in AudioVisualizerEngine
         val linearBins = FloatArray(32)
         var rawPeak = 0f
         for (b in 0 until 32) {
@@ -65,24 +68,35 @@ class SmartAutoPresetClassifier(
             val lin = ((10.0.pow((v * 2.1f).toDouble()).toFloat() - 1.0f).coerceAtLeast(0f)) / tilt
             linearBins[b] = lin
         }
-        if (rawPeak < 0.06f) return null
+        if (rawPeak < 0.05f) return null
+        lastEvalTimeMs = nowMs
 
-        // 2. De-bias active EQ gains so current preset cannot lock itself via post-EQ loopback
+        val autoEqGains = AutoEqDatabase.profileForId(autoEqProfileId)?.bandGainsDb
         val appliedSubDb = if (dspEnabled) {
-            avgBandGain(activeBands, 0, 1) + (bassBoostPercent.coerceIn(0f, 100f) / 100f) * 6.0f
+            avgBandGain(activeBands, autoEqGains, 0, 1) +
+                (bassBoostPercent.coerceIn(0f, 100f) / 100f) * 6.0f +
+                (subBassPunchPercent.coerceIn(0f, 100f) / 100f) * 3.4f
         } else 0f
-        val appliedMidBassDb = if (dspEnabled) avgBandGain(activeBands, 2, 3) else 0f
-        val appliedVocalDb = if (dspEnabled) avgBandGain(activeBands, 4, 6) else 0f
-        val appliedPresDb = if (dspEnabled) avgBandGain(activeBands, 7, 7) else 0f
-        val appliedAirDb = if (dspEnabled) avgBandGain(activeBands, 8, 9) else 0f
+        val appliedMidBassDb = if (dspEnabled) avgBandGain(activeBands, autoEqGains, 2, 3) else 0f
+        val appliedVocalDb = if (dspEnabled) avgBandGain(activeBands, autoEqGains, 4, 6) else 0f
+        val appliedPresDb = if (dspEnabled) {
+            avgBandGain(activeBands, autoEqGains, 7, 7) +
+                (fidelityEnhancerPercent.coerceIn(0f, 100f) / 100f) * 2.2f
+        } else 0f
+        val appliedAirDb = if (dspEnabled) {
+            avgBandGain(activeBands, autoEqGains, 8, 9) +
+                (fidelityEnhancerPercent.coerceIn(0f, 100f) / 100f) * 3.5f
+        } else 0f
 
-        val subLin = avgRange(linearBins, 0, 5) / dbToLin(appliedSubDb * 0.75f)
-        val midBassLin = avgRange(linearBins, 6, 10) / dbToLin(appliedMidBassDb * 0.75f)
-        val vocalLin = avgRange(linearBins, 11, 21) / dbToLin(appliedVocalDb * 0.75f)
+        // Bins 0..6 cover 24 Hz - 101 Hz (<105 Hz) with proper sub-bass weighting so sub is never zeroed out
+        val subRaw = avgRange(linearBins, 0, 6) / dbToLin(appliedSubDb * 0.75f)
+        val subFloor = (linearBins[0] * 0.35f + linearBins[1] * 0.35f + linearBins[2] * 0.30f) / dbToLin(appliedSubDb * 0.75f)
+        val subLin = max(subRaw, subFloor) * 1.12f
+        val midBassLin = avgRange(linearBins, 7, 11) / dbToLin(appliedMidBassDb * 0.75f)
+        val vocalLin = avgRange(linearBins, 12, 21) / dbToLin(appliedVocalDb * 0.75f)
         val presLin = avgRange(linearBins, 22, 26) / dbToLin(appliedPresDb * 0.75f)
         val airLin = avgRange(linearBins, 27, 31) / dbToLin(appliedAirDb * 0.75f)
 
-        // Compress mildly with sqrt (amplitude-like perceptual loudness) so one spike doesn't swamp all bands
         val pSub = sqrt(subLin.coerceAtLeast(0f))
         val pMid = sqrt(midBassLin.coerceAtLeast(0f))
         val pVoc = sqrt(vocalLin.coerceAtLeast(0f))
@@ -97,7 +111,8 @@ class SmartAutoPresetClassifier(
         val rVoc = pVoc / sum
         val rPres = pPres / sum
         val rAir = pAir / sum
-        val level = max(frame.overallRms, rawPeak * 0.55f).coerceIn(0f, 1f)
+        val rms = max(frame.overallRms, rawPeak * 0.55f).coerceIn(0f, 1f)
+        val crest = computeNormalizedCrest(frame, rawPeak, rms)
 
         if (!initialized) {
             emaSub = rSub
@@ -105,53 +120,56 @@ class SmartAutoPresetClassifier(
             emaVocal = rVoc
             emaPresence = rPres
             emaAir = rAir
-            emaLevel = level
-            fastSub = rSub
-            emaPunch = 0.04f
+            emaRms = rms
+            emaCrest = crest
             initialized = true
         } else {
-            fastSub += 0.45f * (rSub - fastSub)
-            val instPunch = abs(fastSub - emaSub)
-            emaPunch += 0.22f * (instPunch - emaPunch)
-
-            val a = 0.16f
+            val a = 0.24f
             emaSub += a * (rSub - emaSub)
             emaMidBass += a * (rMid - emaMidBass)
             emaVocal += a * (rVoc - emaVocal)
             emaPresence += a * (rPres - emaPresence)
             emaAir += a * (rAir - emaAir)
-            emaLevel += a * (level - emaLevel)
+            emaRms += a * (rms - emaRms)
+            emaCrest += a * (crest - emaCrest)
         }
 
+        val activeSmartId = if (PROTOTYPES.any { it.presetId == currentPresetId }) currentPresetId else null
         val detected = classifyProfile(
             sub = emaSub,
             midBass = emaMidBass,
             vocal = emaVocal,
             presence = emaPresence,
             air = emaAir,
-            punch = emaPunch,
-            level = emaLevel
+            rms = emaRms,
+            crest = emaCrest,
+            currentPresetId = activeSmartId
         )
 
         if (detected == currentPresetId) {
+            hasLockedIn = true
             candidatePresetId = null
-            candidateStreak = 0
+            candidateVotes = 0
             return null
         }
 
+        val requiredVotes = if (!hasLockedIn || activeSmartId == null) 1 else 2
         if (detected == candidatePresetId) {
-            candidateStreak++
+            candidateVotes++
         } else {
             candidatePresetId = detected
-            candidateStreak = 1
+            candidateVotes = 1
         }
 
-        if (candidateStreak < requiredConfirmations) return null
-        if (lastSwitchTimeMs > 0L && (nowMs - lastSwitchTimeMs) < minSwitchIntervalMs) return null
+        if (candidateVotes < requiredVotes) return null
+        if (hasLockedIn && lastSwitchTimeMs > 0L && (nowMs - lastSwitchTimeMs) < minSwitchIntervalMs) {
+            return null
+        }
 
         lastSwitchTimeMs = nowMs
+        hasLockedIn = true
         candidatePresetId = null
-        candidateStreak = 0
+        candidateVotes = 0
         return detected
     }
 
@@ -163,24 +181,19 @@ class SmartAutoPresetClassifier(
             val vocal: Float,
             val presence: Float,
             val air: Float,
-            val punch: Float,
-            val level: Float
+            val rms: Float,
+            val crest: Float
         )
 
-        // Calibrated prototypes across 12 built-in Equiliser presets (shares sum to ~1.0)
         private val PROTOTYPES = listOf(
-            GenrePrototype("podcast_clear_speech",      sub = 0.10f, midBass = 0.16f, vocal = 0.42f, presence = 0.21f, air = 0.11f, punch = 0.02f, level = 0.22f),
-            GenrePrototype("sub_bass_cannon_808",       sub = 0.36f, midBass = 0.24f, vocal = 0.17f, presence = 0.12f, air = 0.11f, punch = 0.07f, level = 0.34f),
-            GenrePrototype("punchy_club_edm",           sub = 0.29f, midBass = 0.23f, vocal = 0.16f, presence = 0.14f, air = 0.18f, punch = 0.07f, level = 0.36f),
-            GenrePrototype("rock_metal_clarity",        sub = 0.17f, midBass = 0.23f, vocal = 0.21f, presence = 0.23f, air = 0.16f, punch = 0.05f, level = 0.33f),
-            GenrePrototype("acoustic_ghazal_unplugged", sub = 0.12f, midBass = 0.18f, vocal = 0.30f, presence = 0.19f, air = 0.21f, punch = 0.02f, level = 0.24f),
-            GenrePrototype("lofi_chill_fletcher",       sub = 0.26f, midBass = 0.28f, vocal = 0.23f, presence = 0.13f, air = 0.10f, punch = 0.03f, level = 0.16f),
-            GenrePrototype("sony_xm5_warm",             sub = 0.25f, midBass = 0.27f, vocal = 0.24f, presence = 0.13f, air = 0.11f, punch = 0.04f, level = 0.28f),
-            GenrePrototype("bollywood_hindi_vocals",    sub = 0.21f, midBass = 0.22f, vocal = 0.30f, presence = 0.15f, air = 0.12f, punch = 0.05f, level = 0.29f),
-            GenrePrototype("dolby_cinema_pro",          sub = 0.26f, midBass = 0.19f, vocal = 0.24f, presence = 0.17f, air = 0.14f, punch = 0.05f, level = 0.30f),
-            GenrePrototype("competitive_gaming_fps",    sub = 0.11f, midBass = 0.15f, vocal = 0.23f, presence = 0.28f, air = 0.23f, punch = 0.05f, level = 0.26f),
-            GenrePrototype("sennheiser_hd600_800s",     sub = 0.15f, midBass = 0.17f, vocal = 0.24f, presence = 0.21f, air = 0.23f, punch = 0.03f, level = 0.25f),
-            GenrePrototype("harman_over_ear_2018",      sub = 0.21f, midBass = 0.21f, vocal = 0.24f, presence = 0.18f, air = 0.16f, punch = 0.03f, level = 0.26f)
+            GenrePrototype("sub_bass_cannon_808",       sub = 0.36f, midBass = 0.24f, vocal = 0.17f, presence = 0.12f, air = 0.11f, rms = 0.34f, crest = 0.56f),
+            GenrePrototype("punchy_club_edm",           sub = 0.29f, midBass = 0.23f, vocal = 0.16f, presence = 0.14f, air = 0.18f, rms = 0.36f, crest = 0.52f),
+            GenrePrototype("rock_metal_clarity",        sub = 0.17f, midBass = 0.23f, vocal = 0.21f, presence = 0.23f, air = 0.16f, rms = 0.34f, crest = 0.34f),
+            GenrePrototype("podcast_clear_speech",      sub = 0.09f, midBass = 0.15f, vocal = 0.43f, presence = 0.22f, air = 0.11f, rms = 0.22f, crest = 0.62f),
+            GenrePrototype("acoustic_ghazal_unplugged", sub = 0.12f, midBass = 0.18f, vocal = 0.30f, presence = 0.19f, air = 0.21f, rms = 0.23f, crest = 0.58f),
+            GenrePrototype("bollywood_hindi_vocals",    sub = 0.21f, midBass = 0.22f, vocal = 0.30f, presence = 0.15f, air = 0.12f, rms = 0.29f, crest = 0.45f),
+            GenrePrototype("lofi_chill_fletcher",       sub = 0.26f, midBass = 0.28f, vocal = 0.23f, presence = 0.13f, air = 0.10f, rms = 0.16f, crest = 0.38f),
+            GenrePrototype("dolby_cinema_pro",          sub = 0.25f, midBass = 0.19f, vocal = 0.25f, presence = 0.17f, air = 0.14f, rms = 0.28f, crest = 0.60f)
         )
 
         fun classifyProfile(
@@ -189,10 +202,11 @@ class SmartAutoPresetClassifier(
             vocal: Float,
             presence: Float,
             air: Float,
-            punch: Float = 0.04f,
-            level: Float = 0.26f
+            rms: Float = 0.26f,
+            crest: Float = 0.45f,
+            currentPresetId: String? = null
         ): String {
-            var bestId = "harman_over_ear_2018"
+            var bestId = "bollywood_hindi_vocals"
             var bestDist = Float.MAX_VALUE
             for (proto in PROTOTYPES) {
                 val dSub = (sub - proto.sub) * 2.4f
@@ -200,11 +214,11 @@ class SmartAutoPresetClassifier(
                 val dVoc = (vocal - proto.vocal) * 2.3f
                 val dPres = (presence - proto.presence) * 2.1f
                 val dAir = (air - proto.air) * 2.1f
-                val dPunch = (punch - proto.punch) * 1.4f
-                val dLevel = (level - proto.level) * 0.7f
-                // Slight penalty on generic Harman so distinct genre matches win whenever close
-                val genericPenalty = if (proto.presetId == "harman_over_ear_2018") 0.0045f else 0f
-                val dist = dSub * dSub + dMid * dMid + dVoc * dVoc + dPres * dPres + dAir * dAir + dPunch * dPunch + dLevel * dLevel + genericPenalty
+                val dRms = (rms - proto.rms) * 0.85f
+                val dCrest = (crest - proto.crest) * 1.15f
+                // Tiny +0.004 sticky bonus for the active preset (added as penalty to other candidates)
+                val stickyPenalty = if (currentPresetId != null && proto.presetId != currentPresetId) 0.004f else 0f
+                val dist = dSub * dSub + dMid * dMid + dVoc * dVoc + dPres * dPres + dAir * dAir + dRms * dRms + dCrest * dCrest + stickyPenalty
                 if (dist < bestDist) {
                     bestDist = dist
                     bestId = proto.presetId
@@ -213,17 +227,43 @@ class SmartAutoPresetClassifier(
             return bestId
         }
 
+        private fun computeNormalizedCrest(frame: VisualizerFrame, rawPeak: Float, rms: Float): Float {
+            val wave = frame.waveform
+            if (wave.isNotEmpty()) {
+                var wPeak = 0f
+                var wSq = 0f
+                for (sample in wave) {
+                    val a = abs(sample)
+                    if (a > wPeak) wPeak = a
+                    wSq += sample * sample
+                }
+                val wRms = sqrt(wSq / wave.size.toFloat())
+                if (wPeak > 0.02f && wRms > 0.005f) {
+                    val ratio = wPeak / wRms
+                    return ((ratio - 1.2f) / 2.8f).coerceIn(0f, 1f)
+                }
+            }
+            val specRatio = rawPeak / (rms + 0.08f)
+            return ((specRatio - 1.0f) / 2.0f).coerceIn(0f, 1f)
+        }
+
         private fun dbToLin(db: Float): Float {
             return 10.0.pow((db.coerceIn(-12f, 15f) / 20f).toDouble()).toFloat().coerceAtLeast(0.25f)
         }
 
-        private fun avgBandGain(bands: List<EqBandConfig>, startIdx: Int, endIdx: Int): Float {
-            if (bands.isEmpty()) return 0f
+        private fun avgBandGain(
+            bands: List<EqBandConfig>,
+            autoEqGains: List<Float>?,
+            startIdx: Int,
+            endIdx: Int
+        ): Float {
+            if (bands.isEmpty() && autoEqGains.isNullOrEmpty()) return 0f
             var sum = 0f
             var count = 0
-            for (i in startIdx..endIdx.coerceAtMost(bands.lastIndex)) {
-                val b = bands[i]
-                if (b.enabled) sum += b.gainDb
+            for (i in startIdx..endIdx) {
+                val b = bands.getOrNull(i)
+                if (b != null && b.enabled) sum += b.gainDb
+                sum += autoEqGains?.getOrNull(i) ?: 0f
                 count++
             }
             return if (count > 0) sum / count else 0f
@@ -248,14 +288,9 @@ data class AdaptiveEqFrameResult(
 )
 
 /**
- * Smart Auto-Adaptive EQ Engine (Studio Baseline + Real-Time Dynamic Balancing).
- *
- * - Starts at a clean, transparent 0.0 dB Studio Reference Baseline preserving the artist's mix.
- * - Continuously analyzes de-biased live frequency energy (lows/bass, mids/vocals, highs/treble)
- *   at ~5 Hz (200ms cadence) to keep battery impact near zero.
- * - Smoothly interpolates subtle, bounded EQ adjustments ([-2.2 dB, +2.6 dB]) using asymmetric
- *   attack/release damping and max slew-rate clamping so transitions feel completely natural
- *   without volume jumps, clipping, or bass-boost feedback lock.
+ * Real-time adaptive EQ controller operating over a 0.0 dB studio baseline.
+ * Evaluates de-biased spectral energy at ~5 Hz and interpolates bounded offsets
+ * ([-2.2 dB, +2.6 dB]) with asymmetric slew clamping.
  */
 class AutoAdaptiveEqController(
     private val updateIntervalMs: Long = 200L
@@ -293,13 +328,12 @@ class AutoAdaptiveEqController(
     }
 
     @Synchronized
-    fun process(frame: VisualizerFrame, nowMs: Long): AdaptiveEqFrameResult? {
+    fun process(frame: VisualizerFrame, nowMs: Long, autoEqProfileId: String? = null): AdaptiveEqFrameResult? {
         if (lastUpdateMs > 0L && (nowMs - lastUpdateMs) < updateIntervalMs) {
             return null
         }
         lastUpdateMs = nowMs
 
-        // On pause or synthetic fallback, smoothly relax back to 0.0 dB Studio Reference Baseline
         if (!frame.isAudioActive || frame.isUsingFallbackSynthesis || frame.spectrum.size < 32) {
             targetOffsets.fill(0f)
             currentLabel = if (frame.isAudioActive) "Studio Reference Baseline" else "Studio Baseline (Standby)"
@@ -312,7 +346,6 @@ class AutoAdaptiveEqController(
         for (b in 0 until 32) {
             val v = bins[b].coerceIn(0f, 1f)
             if (v > rawPeak) rawPeak = v
-            // Recover linear magnitude and apply perceptual pink-noise weighting (+3 dB/oct)
             val linear = (10.0.pow((v * 2.1).coerceIn(0.0, 2.2)).toFloat() - 1f).coerceAtLeast(0f)
             val pinkBalance = 0.65f + (b.toFloat() / 31f) * 1.15f
             weightedBins[b] = linear * pinkBalance
@@ -324,12 +357,18 @@ class AutoAdaptiveEqController(
             return interpolateAndCommit()
         }
 
-        // De-bias against our own currently applied adaptive offsets so the loop never self-locks
-        val subDeBias = dbToLinear((currentOffsets[0] + currentOffsets[1]) * 0.5f)
-        val midDeBias = dbToLinear((currentOffsets[2] + currentOffsets[3]) * 0.5f)
-        val vocDeBias = dbToLinear((currentOffsets[4] + currentOffsets[5] + currentOffsets[6]) / 3f)
-        val presDeBias = dbToLinear(currentOffsets[7])
-        val airDeBias = dbToLinear((currentOffsets[8] + currentOffsets[9]) * 0.5f)
+        val autoEq = AutoEqDatabase.profileForId(autoEqProfileId)?.bandGainsDb
+        val aeSub = ((autoEq?.getOrNull(0) ?: 0f) + (autoEq?.getOrNull(1) ?: 0f)) * 0.5f
+        val aeMid = ((autoEq?.getOrNull(2) ?: 0f) + (autoEq?.getOrNull(3) ?: 0f)) * 0.5f
+        val aeVoc = ((autoEq?.getOrNull(4) ?: 0f) + (autoEq?.getOrNull(5) ?: 0f) + (autoEq?.getOrNull(6) ?: 0f)) / 3f
+        val aePres = autoEq?.getOrNull(7) ?: 0f
+        val aeAir = ((autoEq?.getOrNull(8) ?: 0f) + (autoEq?.getOrNull(9) ?: 0f)) * 0.5f
+
+        val subDeBias = dbToLinear((currentOffsets[0] + currentOffsets[1]) * 0.5f + aeSub)
+        val midDeBias = dbToLinear((currentOffsets[2] + currentOffsets[3]) * 0.5f + aeMid)
+        val vocDeBias = dbToLinear((currentOffsets[4] + currentOffsets[5] + currentOffsets[6]) / 3f + aeVoc)
+        val presDeBias = dbToLinear(currentOffsets[7] + aePres)
+        val airDeBias = dbToLinear((currentOffsets[8] + currentOffsets[9]) * 0.5f + aeAir)
 
         val pSub = sqrt((avgRange(weightedBins, 0, 5) / subDeBias).coerceAtLeast(0f)) * 0.86f
         val pMid = sqrt((avgRange(weightedBins, 6, 10) / midDeBias).coerceAtLeast(0f)) * 0.96f
@@ -371,7 +410,6 @@ class AutoAdaptiveEqController(
             emaRms += alpha * (rms - emaRms)
         }
 
-        // Compute subtle, musical Studio-Baseline dynamic balancing offsets (10 ISO bands: 31..16k Hz)
         targetOffsets.fill(0f)
 
         val vocalStrength = if (emaVoc > 0.23f && emaVoc > emaSub * 1.08f) {
@@ -391,36 +429,36 @@ class AutoAdaptiveEqController(
             ((0.24f - emaRms) / 0.20f).coerceIn(0f, 1f)
         } else 0f
 
-        // 1. Vocal Clarity during vocal-heavy sections (clean 250Hz mud, lift 1k-4k presence)
+        // Vocal clarity contour
         if (vocalStrength > 0.05f) {
-            targetOffsets[2] -= 0.45f * vocalStrength // 125 Hz
-            targetOffsets[3] -= 0.95f * vocalStrength // 250 Hz
-            targetOffsets[5] += 0.70f * vocalStrength // 1 kHz
-            targetOffsets[6] += 1.55f * vocalStrength // 2 kHz
-            targetOffsets[7] += 1.20f * vocalStrength // 4 kHz
+            targetOffsets[2] -= 0.45f * vocalStrength
+            targetOffsets[3] -= 0.95f * vocalStrength
+            targetOffsets[5] += 0.70f * vocalStrength
+            targetOffsets[6] += 1.55f * vocalStrength
+            targetOffsets[7] += 1.20f * vocalStrength
         }
 
-        // 2. Tight Bass Control during drops (clean sub foundation + tighten boomy 125-250 Hz)
+        // Low-frequency transient contour
         if (bassDropStrength > 0.05f) {
-            targetOffsets[0] += 0.85f * bassDropStrength // 31 Hz
-            targetOffsets[1] += 1.35f * bassDropStrength // 62 Hz
-            targetOffsets[2] -= 0.55f * bassDropStrength // 125 Hz
-            targetOffsets[3] -= 1.05f * bassDropStrength // 250 Hz
-            targetOffsets[6] += 0.45f * bassDropStrength // 2 kHz vocal cut-through
+            targetOffsets[0] += 0.85f * bassDropStrength
+            targetOffsets[1] += 1.35f * bassDropStrength
+            targetOffsets[2] -= 0.55f * bassDropStrength
+            targetOffsets[3] -= 1.05f * bassDropStrength
+            targetOffsets[6] += 0.45f * bassDropStrength
         }
 
-        // 3. Gentle Sibilance / Harshness Taming on bright, loud mixes
+        // Sibilance attenuation on bright passages
         if (harshStrength > 0.05f) {
-            targetOffsets[7] -= 0.95f * harshStrength // 4 kHz
-            targetOffsets[8] -= 0.85f * harshStrength // 8 kHz
-            targetOffsets[9] += 0.25f * harshStrength // 16 kHz silky air
+            targetOffsets[7] -= 0.95f * harshStrength
+            targetOffsets[8] -= 0.85f * harshStrength
+            targetOffsets[9] += 0.25f * harshStrength
         }
 
-        // 4. Low-Volume Fletcher-Munson Detail Contour on soft acoustic/quiet passages
+        // Equal-loudness detail lift on quiet passages
         if (quietStrength > 0.05f) {
-            targetOffsets[1] += 0.85f * quietStrength // 62 Hz warmth
-            targetOffsets[8] += 0.55f * quietStrength // 8 kHz sparkle
-            targetOffsets[9] += 0.75f * quietStrength // 16 kHz air
+            targetOffsets[1] += 0.85f * quietStrength
+            targetOffsets[8] += 0.55f * quietStrength
+            targetOffsets[9] += 0.75f * quietStrength
         }
 
         for (i in 0 until 10) {
@@ -443,7 +481,6 @@ class AutoAdaptiveEqController(
         for (i in 0 until 10) {
             val cur = currentOffsets[i]
             val tgt = targetOffsets[i]
-            // Asymmetric attack/release damping + max slew clamp (0.32 dB per 200ms) for click-free transitions
             val alpha = if (abs(tgt) > abs(cur)) 0.24f else 0.11f
             val step = ((tgt - cur) * alpha).coerceIn(-0.32f, 0.32f)
             val next = (cur + step).coerceIn(-2.2f, 2.6f)
@@ -463,7 +500,7 @@ class AutoAdaptiveEqController(
     }
 
     private fun dbToLinear(db: Float): Float {
-        return 10.0.pow((db.coerceIn(-6f, 6f) / 20.0)).toFloat().coerceAtLeast(0.5f)
+        return 10.0.pow((db.coerceIn(-8f, 8f) / 20.0)).toFloat().coerceAtLeast(0.4f)
     }
 
     private fun avgRange(arr: FloatArray, start: Int, endInclusive: Int): Float {

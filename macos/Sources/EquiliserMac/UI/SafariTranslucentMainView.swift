@@ -41,7 +41,7 @@ public struct SafariTranslucentMainView: View {
     @StateObject private var uiState = SafariMainUiState()
 
     private let categories = [
-        "All", "Apple Silicon", "Audiophile", "Signature", "Bass & Club", "Genre & Vocal", "Cinema & Spatial", "Custom"
+        "All", "Apple Silicon", "Audiophile", "Signature", "Bass & Club", "Genre & Vocal", "Cinema & Spatial", "Voice & Calls", "Custom"
     ]
 
     public init(store: EquiliserStore) {
@@ -90,10 +90,11 @@ public struct SafariTranslucentMainView: View {
                         backgroundThemeSection(tokens: tokens)
                         MacFrequencyResponseGraphView(
                             bands: store.displayBands,
-                            bassBoostPercent: store.config.autoGenrePresetMode ? 0.0 : store.config.bassBoostPercent,
+                            bassBoostPercent: store.config.bassBoostPercent,
+                            autoEqProfileId: store.config.autoEqProfileId,
                             effectivePreampDb: store.effectivePreampDb,
                             netPeakDb: store.netPeakDb,
-                            limiterEnabled: store.config.autoGenrePresetMode ? true : store.config.limiterEnabled,
+                            limiterEnabled: store.config.limiterEnabled,
                             dspEnabled: store.config.dspEnabled,
                             selectedBandIndex: store.selectedBandIndex,
                             tokens: tokens,
@@ -119,6 +120,9 @@ public struct SafariTranslucentMainView: View {
         }
         .tint(tokens.accentPrimary)
         .preferredColorScheme(tokens.isLight ? .light : .dark)
+        .sheet(isPresented: $store.showSetupGuideSheet) {
+            MacSetupGuidelinesSheet(store: store, tokens: tokens)
+        }
     }
 
     // MARK: - Left Safari Vibrancy Preset Sidebar
@@ -172,10 +176,10 @@ public struct SafariTranslucentMainView: View {
                 set: { store.setAutoGenrePresetMode($0) }
             )) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("✨ Auto-Adaptive (Studio)")
+                    Text("Smart Auto Preset")
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(store.config.autoGenrePresetMode ? tokens.accentPrimary : tokens.textPrimary)
-                    Text(store.config.autoGenrePresetMode ? store.adaptiveModeLabel : "Studio baseline + smooth live balancing")
+                    Text(store.config.autoGenrePresetMode ? store.adaptiveModeLabel : "Auto-switches preset to match live song")
                         .font(.system(size: 10))
                         .foregroundStyle(tokens.textSecondary)
                 }
@@ -338,6 +342,43 @@ public struct SafariTranslucentMainView: View {
             .toggleStyle(.switch)
             .controlSize(.small)
 
+            if #available(macOS 14.2, *) {
+                Button {
+                    store.toggleSystemLoopback()
+                } label: {
+                    Label(
+                        store.isSystemLoopbackActive ? "System DSP ON" : "Start System DSP",
+                        systemImage: store.isSystemLoopbackActive ? "waveform.circle.fill" : "waveform.path.ecg"
+                    )
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(tokens.textPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule().fill(store.isSystemLoopbackActive ? tokens.accentSecondary.opacity(0.28) : tokens.accentPrimary.opacity(0.20))
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            store.isSystemLoopbackActive ? tokens.accentSecondary : tokens.accentPrimary.opacity(0.6),
+                            lineWidth: 1
+                        )
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                store.openSetupGuide()
+            } label: {
+                Label("? Quick Guide", systemImage: "questionmark.circle")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(tokens.textSecondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(tokens.elevatedSurface))
+            }
+            .buttonStyle(.plain)
+
             Button {
                 store.setDspEnabled(!store.config.dspEnabled)
             } label: {
@@ -469,13 +510,24 @@ public struct SafariTranslucentMainView: View {
     }
 
     private func statusBanner(_ message: String, tokens: MacThemeTokens) -> some View {
-        HStack {
+        HStack(spacing: 10) {
             Image(systemName: "sparkles")
                 .foregroundStyle(tokens.accentSecondary)
             Text(message)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(tokens.textPrimary)
             Spacer()
+            if store.setupGuideHighlightPermission || message.localizedCaseInsensitiveContains("Audio Recording") {
+                Button {
+                    store.openSystemAudioCapturePrivacySettings()
+                } label: {
+                    Label("Open Setting", systemImage: "arrow.up.forward.app")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(tokens.accentPrimary)
+            }
             Button("Dismiss") {
                 store.bannerMessage = nil
             }
@@ -657,6 +709,8 @@ public struct SafariTranslucentMainView: View {
                             systemImage: "waveform.path.ecg"
                         )
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(store.isSystemLoopbackActive ? tokens.accentSecondary : tokens.accentPrimary)
                 } else {
                     Text("Requires macOS 14.2 Sonoma or newer for driverless audio processing")
                         .font(.system(size: 11, weight: .medium))
@@ -803,7 +857,7 @@ public struct SafariTranslucentMainView: View {
 
                 Divider()
 
-                Label("BOOM 3D PRO ENGINE (64-BIT vDSP)", systemImage: "hifispeaker.2.fill")
+                Label("SPATIAL & HARMONIC STUDIO ENGINE (64-BIT vDSP)", systemImage: "hifispeaker.2.fill")
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundStyle(tokens.accentSecondary)
 
@@ -884,9 +938,8 @@ public struct SafariTranslucentMainView: View {
                     )
             )
 
-            // Right card: Reactive Edge Glow, Menu Bar Stats Mode, Launch at Login & App Nap
             VStack(alignment: .leading, spacing: 10) {
-                Label("MENU BAR STATS MODE, AUTO-LAUNCH & EDGE GLOW", systemImage: "menubar.rectangle")
+                Label("MENU BAR MODE, AUTO-LAUNCH & EDGE GLOW", systemImage: "menubar.rectangle")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
                     .foregroundStyle(tokens.textSecondary)
 
@@ -1033,7 +1086,7 @@ public struct SafariTranslucentMainView: View {
 
                 Text(
                     store.config.permanentBackgroundMode
-                        ? "Stats-style mode ON: closing with Cmd+W hides the Dock icon and runs quietly in the top Menu Bar with 0.0% idle CPU via App Nap."
+                        ? "Menu Bar mode ON: closing with Cmd+W hides the Dock icon and runs in the top Menu Bar with 0.0% idle CPU via App Nap."
                         : "Menu Bar background mode OFF: closing the window quits Equiliser completely."
                 )
                 .font(.system(size: 11))
@@ -1066,11 +1119,10 @@ public struct SafariTranslucentMainView: View {
         }
     }
 
-    // MARK: - SoundSource Pro: Per-App Volume/Routing/EQ & AutoEQ Headphone Calibration
+    // MARK: - Per-App Volume/Routing/EQ & AutoEQ Headphone Calibration
 
     private func soundSourcePerAppAndAutoEqSection(tokens: MacThemeTokens) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            // Left: Per-App Audio Mixer (0-200% boost, Mute, Device Routing, EQ Override)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label("PER-APP MIXER, ROUTING & EQ OVERRIDE", systemImage: "slider.horizontal.below.square.filled.and.square")
@@ -1154,7 +1206,25 @@ public struct SafariTranslucentMainView: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(width: 115)
+                            .frame(width: 105)
+
+                            Picker("", selection: Binding(
+                                get: { rule.eqPresetId ?? "__global__" },
+                                set: { val in
+                                    store.updatePerAppRule(
+                                        bundleId: proc.bundleId,
+                                        displayName: proc.name,
+                                        eqPresetId: .some(val == "__global__" ? nil : val)
+                                    )
+                                }
+                            )) {
+                                Text("Global EQ").tag("__global__")
+                                ForEach(store.allPresets) { preset in
+                                    Text(preset.name).tag(preset.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 110)
 
                             Toggle("Bypass EQ", isOn: Binding(
                                 get: { rule.bypassEq },
@@ -1290,5 +1360,237 @@ private struct IsolatedEdgeGlowBorderView: View {
             frame: visualizerModel.frame,
             cornerRadius: cornerRadius
         )
+    }
+}
+
+private final class GuideTabState: ObservableObject {
+    @Published var selectedTab: Int = 0
+}
+
+private struct MacSetupGuidelinesSheet: View {
+    @ObservedObject var store: EquiliserStore
+    let tokens: MacThemeTokens
+    @StateObject private var tabState = GuideTabState()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "waveform.badge.magnifyingglass")
+                    .font(.system(size: 22))
+                    .foregroundStyle(tokens.accentPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Equiliser Pro Quick Guide & Privacy")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                    Text("macOS 14.2+ Driverless CoreAudio Process Tap • Zero Virtual Drivers • 100% On-Device RAM")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    store.completeOnboarding()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Picker("Quick Guide Tab", selection: $tabState.selectedTab) {
+                Text("Start System DSP & Privacy").tag(0)
+                Text("Interactive Feature Tour").tag(1)
+            }
+            .pickerStyle(.segmented)
+
+            if store.setupGuideHighlightPermission {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("System Audio Recording Permission Needed")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text("If System Audio Recording Only is not allowed yet, enable it in Settings. If you JUST enabled it while Equiliser DSP was open, click Relaunch App so macOS applies the permission.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button {
+                                store.openSystemAudioCapturePrivacySettings()
+                            } label: {
+                                Label("Open System Audio Recording Setting", systemImage: "arrow.up.forward.app")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(.orange)
+
+                            Button {
+                                store.relaunchAppToApplyPermissions()
+                            } label: {
+                                Label("Relaunch App", systemImage: "arrow.clockwise")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.14)))
+            }
+
+            if tabState.selectedTab == 0 {
+                VStack(alignment: .leading, spacing: 10) {
+                    guideStep(
+                        num: "1",
+                        title: "Click \"Start System DSP\" & Choose \"Allow\"",
+                        detail: "When macOS asks \"Equiliser DSP would like access to record your system audio\", click Allow. If missed or previously denied, click below to jump straight to Privacy & Security > Screen & System Audio Recording > System Audio Recording Only and toggle Equiliser DSP ON (then click Relaunch App if it was already open)."
+                    ) {
+                        HStack(spacing: 8) {
+                            Button {
+                                store.openSystemAudioCapturePrivacySettings()
+                            } label: {
+                                Label("Open System Audio Recording Settings", systemImage: "lock.open.display")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                store.relaunchAppToApplyPermissions()
+                            } label: {
+                                Label("Relaunch App", systemImage: "arrow.clockwise")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.top, 3)
+                    }
+                    guideStep(
+                        num: "2",
+                        title: "Why It Is Needed (Zero Virtual Drivers)",
+                        detail: "Apple's native CoreAudio Process Tap routes system playback directly through our 64-bit vDSP engine without forcing you to install third-party virtual audio drivers (no BlackHole needed)—giving instant plug-and-play audio, per-app volume/routing, and ultra-low-latency 3D surround."
+                    )
+                    guideStep(
+                        num: "3",
+                        title: "100% Privacy Guarantee",
+                        detail: "Equiliser NEVER accesses your microphone, NEVER records or saves audio files to disk, and sends ZERO data to any server. 100% of audio processing happens locally in real-time RAM."
+                    )
+                    guideStep(
+                        num: "4",
+                        title: "Why the Status Bar Dot Appears",
+                        detail: "The small indicator dot next to the macOS clock / Control Center is an automatic Apple system badge shown whenever Process Tap is actively enhancing audio—it is NOT microphone recording, and our 15-second Smart Auto-Idle Sleep automatically turns it off when audio stops."
+                    )
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        guideStep(
+                            num: "1",
+                            title: "Smart Auto Preset Mode (8-Genre Live Matching)",
+                            detail: "Analyzes real-time Pre-EQ audio (<105 Hz sub-bass LP + octave spectrum) and automatically picks the matching audiophile preset (Sub-Bass 808, EDM, Bollywood Vocals, Rock, Acoustic, Podcast, Lo-Fi, or Dolby Cinema)."
+                        )
+                        guideStep(
+                            num: "2",
+                            title: "3D Binaural Surround & 8D Orbit",
+                            detail: "Expands stereo staging with HRTF crossfeed ITD, early room reflections, and optional smooth 8D ear-to-ear spatial panning."
+                        )
+                        guideStep(
+                            num: "3",
+                            title: "Sub-Bass Punch & Fidelity Exciter",
+                            detail: "Psychoacoustic sub-bass harmonic generator (<65 Hz) adds deep chest impact without mud, while Fidelity Exciter (>4.2 kHz) restores crisp vocal & cymbal air."
+                        )
+                        guideStep(
+                            num: "4",
+                            title: "Night Mode & -0.1 dBFS Lookahead Limiter",
+                            detail: "Soft-knee downward dialogue compressor + makeup gain keeps late-night movie whispers clear while clamping loud explosions safely at -0.1 dBFS."
+                        )
+                        guideStep(
+                            num: "5",
+                            title: "AutoEQ Headphone Calibration & Auto-Device Profiles",
+                            detail: "Applies headphone target correction curves in series before your EQ, and remembers independent presets for Speakers, Bluetooth Earphones, and USB DACs."
+                        )
+                        guideStep(
+                            num: "6",
+                            title: "Per-App Volume/Routing & Reactive Edge Glow",
+                            detail: "Boost apps up to 200%, mute, or route specific apps to different outputs, plus customize the 6 themes & reactive bezel Edge Glow visualizer."
+                        )
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: 280)
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button {
+                    store.openSystemAudioCapturePrivacySettings()
+                } label: {
+                    Label("Open Audio Recording Setting", systemImage: "lock.shield")
+                }
+
+                if #available(macOS 14.2, *) {
+                    Button {
+                        if !store.isSystemLoopbackActive {
+                            store.toggleSystemLoopback()
+                        }
+                        if store.isSystemLoopbackActive {
+                            store.completeOnboarding()
+                        }
+                    } label: {
+                        Label(
+                            store.isSystemLoopbackActive ? "System DSP Active" : "Start Driverless System DSP",
+                            systemImage: "waveform.path.ecg"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(store.accentOrPrimary(tokens))
+                }
+
+                Spacer()
+
+                Button("Got It") {
+                    store.completeOnboarding()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 610)
+    }
+
+    private func guideStep(num: String, title: String, detail: String) -> some View {
+        guideStep(num: num, title: title, detail: detail) { EmptyView() }
+    }
+
+    private func guideStep<Action: View>(
+        num: String,
+        title: String,
+        detail: String,
+        @ViewBuilder action: () -> Action
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(num)
+                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(tokens.accentPrimary.opacity(0.22)))
+                .foregroundStyle(tokens.accentPrimary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                action()
+            }
+        }
+    }
+}
+
+private extension EquiliserStore {
+    func accentOrPrimary(_ tokens: MacThemeTokens) -> Color {
+        isSystemLoopbackActive ? tokens.accentSecondary : tokens.accentPrimary
     }
 }

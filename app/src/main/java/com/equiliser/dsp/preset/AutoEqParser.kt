@@ -18,9 +18,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Parses standard AutoEQ formats from jaakkopasanen/AutoEq:
- * 1. Wavelet / EqualizerAPO `GraphicEQ: 20 -6.4; 21 -6.3; ...` (10-band, 31-band, 127-band)
- * 2. EqualizerAPO Parametric `Preamp: -X dB` + `Filter N: ON PK/LSC/HSC Fc ... Hz Gain ... dB Q ...`
+ * Parses standard AutoEQ formats:
+ * - GraphicEQ (`GraphicEQ: 20 -6.4; 21 -6.3; ...`)
+ * - Parametric filter banks (`Preamp: -X dB` + `Filter N: ON PK/LSC/HSC Fc ... Hz Gain ... dB Q ...`)
  */
 object AutoEqParser {
 
@@ -51,13 +51,13 @@ object AutoEqParser {
 
         val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
 
-        // 1. Check for GraphicEQ: line (10-band or 127-band Wavelet/AutoEQ format)
+        // GraphicEQ format
         val graphicLine = lines.firstOrNull { it.startsWith("GraphicEQ:", ignoreCase = true) }
         if (graphicLine != null) {
             return parseGraphicEqLine(graphicLine, suggestedName)
         }
 
-        // 2. Check for EqualizerAPO Parametric Filter lines
+        // Parametric filter lines
         val apoFilters = ArrayList<ApoFilter>()
         var explicitPreamp = 0f
         for (line in lines) {
@@ -76,7 +76,7 @@ object AutoEqParser {
             return buildPresetFromApoFilters(apoFilters, explicitPreamp, suggestedName)
         }
 
-        // 3. Fallback: raw semicolon or newline separated `<freq> <gain>` pairs without `GraphicEQ:` prefix
+        // Raw semicolon or newline separated `<freq> <gain>` pairs
         val fallbackPoints = parseFreqPairs(trimmed)
         if (fallbackPoints.size >= 5) {
             return buildPresetFromPoints(fallbackPoints, suggestedName)

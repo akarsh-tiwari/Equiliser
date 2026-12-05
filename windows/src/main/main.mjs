@@ -22,9 +22,11 @@ import {
 } from "../shared/dsp-core.mjs";
 import { WasapiBridge } from "./wasapi-bridge.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ASSETS_DIR = path.resolve(__dirname, "../../assets");
-const RENDERER_DIR = path.resolve(__dirname, "../renderer");
+const moduleDir = typeof __dirname !== "undefined"
+  ? __dirname
+  : path.dirname(fileURLToPath(import.meta.url));
+const ASSETS_DIR = path.resolve(moduleDir, "../../assets");
+const RENDERER_DIR = path.resolve(moduleDir, "../renderer");
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -34,7 +36,7 @@ if (!gotLock) {
 let mainWindow = null;
 let splashWindow = null;
 let tray = null;
-let edgeOverlays = new Map(); // displayId -> BrowserWindow
+let edgeOverlays = new Map();
 let spectrumTimer = null;
 let isQuitting = false;
 let previewFrame = null;
@@ -43,6 +45,35 @@ let previewExpiresAt = 0;
 const wasapi = new WasapiBridge();
 const autoPresetTracker = new SmartAutoPresetTracker();
 let config = createDefaultWindowsConfig();
+
+function secureWebPreferences(withPreload = false) {
+  const prefs = {
+    devTools: false,
+    contextIsolation: true,
+    nodeIntegration: false,
+    nodeIntegrationInWorker: false,
+    sandbox: true,
+    webSecurity: true,
+    allowRunningInsecureContent: false
+  };
+  if (withPreload) {
+    prefs.preload = path.join(moduleDir, "preload.cjs");
+  }
+  return prefs;
+}
+
+app.on("web-contents-created", (_event, contents) => {
+  contents.on("will-navigate", (navEvent) => {
+    navEvent.preventDefault();
+  });
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("before-input-event", (event, input) => {
+    const ctrlOrCmd = Boolean(input.control || input.meta);
+    if (input.key === "F12" || (ctrlOrCmd && input.shift && input.key.toLowerCase() === "i")) {
+      event.preventDefault();
+    }
+  });
+});
 
 function configFilePath() {
   return path.join(app.getPath("userData"), "equiliser-config.json");
@@ -60,12 +91,34 @@ function loadConfigFromDisk() {
   }
 }
 
+function snapshotDeviceMemory(cfg) {
+  const devKey = cfg.selectedDeviceId || "default-windows-output";
+  const nextMemory = { ...(cfg.deviceProfileMemory || {}) };
+  nextMemory[devKey] = {
+    activePresetId: cfg.activePresetId,
+    bands: (cfg.bands || []).map((b) => ({ ...b })),
+    preampDb: cfg.preampDb,
+    autoPreamp: cfg.autoPreamp,
+    bassBoostPercent: cfg.bassBoostPercent,
+    virtualizerPercent: cfg.virtualizerPercent,
+    autoEqProfileId: cfg.autoEqProfileId,
+    binaural3dEnabled: cfg.binaural3dEnabled,
+    binauralRoomSizePercent: cfg.binauralRoomSizePercent,
+    binauralSurroundIntensityPercent: cfg.binauralSurroundIntensityPercent,
+    subBassPunchPercent: cfg.subBassPunchPercent,
+    fidelityEnhancerPercent: cfg.fidelityEnhancerPercent,
+    nightModeEnabled: cfg.nightModeEnabled,
+    orbit3dEnabled: cfg.orbit3dEnabled
+  };
+  return nextMemory;
+}
+
 function saveConfigToDisk() {
   try {
+    config.deviceProfileMemory = snapshotDeviceMemory(config);
     fs.mkdirSync(app.getPath("userData"), { recursive: true });
     fs.writeFileSync(configFilePath(), JSON.stringify(config, null, 2), "utf8");
   } catch {
-    // ignore disk write errors
   }
 }
 
@@ -77,7 +130,6 @@ function applyStartupSetting(enabled) {
         args: ["--minimized"]
       });
     } catch {
-      // ignore if unsupported in dev environment
     }
   }
 }
@@ -104,9 +156,17 @@ function applyPresetToConfig(presetId, { keepAutoMode = false } = {}) {
   });
 }
 
+function pushConfigToNative() {
+  const autoProfile = getAutoEqProfile(config.autoEqProfileId);
+  wasapi.updateDspConfig({
+    ...config,
+    autoEqGains: autoProfile ? autoProfile.bandGainsDb : new Array(10).fill(0)
+  });
+}
+
 function broadcastConfig() {
   saveConfigToDisk();
-  wasapi.updateDspConfig(config);
+  pushConfigToNative();
   applyStartupSetting(config.launchAtStartup);
   rebuildTrayMenu();
   syncEdgeOverlays();
@@ -157,12 +217,30 @@ function rebuildTrayMenu() {
       }
     },
     {
-      label: "✨ Auto Preset Mode (By Song)",
+      label: "Auto Preset Mode (By Song)",
       type: "checkbox",
       checked: Boolean(config.autoGenrePresetMode),
       click: (item) => {
         autoPresetTracker.reset();
         config = sanitizeWindowsConfig({ ...config, autoGenrePresetMode: item.checked });
+        broadcastConfig();
+      }
+    },
+    {
+      label: "3D Binaural Surround",
+      type: "checkbox",
+      checked: Boolean(config.binaural3dEnabled),
+      click: (item) => {
+        config = sanitizeWindowsConfig({ ...config, binaural3dEnabled: item.checked });
+        broadcastConfig();
+      }
+    },
+    {
+      label: "Night Mode Compressor",
+      type: "checkbox",
+      checked: Boolean(config.nightModeEnabled),
+      click: (item) => {
+        config = sanitizeWindowsConfig({ ...config, nightModeEnabled: item.checked });
         broadcastConfig();
       }
     },
@@ -238,10 +316,7 @@ function createSplashWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     icon: path.join(ASSETS_DIR, "icon.ico"),
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false
-    }
+    webPreferences: secureWebPreferences(false)
   });
   splashWindow.loadFile(path.join(RENDERER_DIR, "splash.html"));
 }
@@ -257,11 +332,7 @@ function createMainWindow() {
     titleBarStyle: "hidden",
     backgroundColor: "#000000",
     icon: path.join(ASSETS_DIR, "icon.ico"),
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false
-    }
+    webPreferences: secureWebPreferences(true)
   });
 
   mainWindow.loadFile(path.join(RENDERER_DIR, "index.html"));
@@ -337,11 +408,7 @@ function syncEdgeOverlays() {
         movable: false,
         hasShadow: false,
         show: false,
-        webPreferences: {
-          preload: path.join(__dirname, "preload.cjs"),
-          contextIsolation: true,
-          nodeIntegration: false
-        }
+        webPreferences: secureWebPreferences(true)
       });
       win.setAlwaysOnTop(true, "screen-saver");
       win.setIgnoreMouseEvents(true, { forward: true });
@@ -391,13 +458,14 @@ function startSpectrumLoop() {
         win.hide();
       }
     }
-  }, 33); // ~30 Hz IPC dispatch; zero work when idle/hidden
+  }, 33);
 }
 
 function registerIpcHandlers() {
   ipcMain.handle("equiliser:get-state", () => ({
     config,
     themes: APP_BACKGROUND_THEMES,
+    autoEqProfiles: AUTOEQ_HEADPHONE_PROFILES,
     visualizerStyles: VISUALIZER_STYLES,
     visualizerPalettes: VISUALIZER_PALETTES,
     edgeTriggerModes: EDGE_TRIGGER_MODES,
@@ -409,15 +477,45 @@ function registerIpcHandlers() {
 
   ipcMain.handle("equiliser:update-config", (_e, partial) => {
     const deviceChanged = partial && typeof partial.selectedDeviceId === "string" && partial.selectedDeviceId !== config.selectedDeviceId;
+    const renderChanged = partial && typeof partial.renderDeviceId === "string" && partial.renderDeviceId !== config.renderDeviceId;
+    const hotkeysChanged = Boolean(partial && partial.globalHotkeys);
+
     if (partial && partial.autoGenrePresetMode !== undefined) {
       autoPresetTracker.reset();
     }
-    config = sanitizeWindowsConfig({ ...config, ...partial });
-    if (deviceChanged) {
+
+    if (deviceChanged && config.autoDeviceSwitch !== false) {
+      const savedMemory = snapshotDeviceMemory(config);
+      const nextDevId = partial.selectedDeviceId || "default-windows-output";
+      const restored = savedMemory[nextDevId];
+      if (restored) {
+        config = sanitizeWindowsConfig({
+          ...config,
+          ...restored,
+          ...partial,
+          deviceProfileMemory: savedMemory
+        });
+      } else {
+        config = sanitizeWindowsConfig({
+          ...config,
+          autoEqProfileId: null,
+          ...partial,
+          deviceProfileMemory: savedMemory
+        });
+      }
+    } else {
+      config = sanitizeWindowsConfig({ ...config, ...partial });
+    }
+
+    if (hotkeysChanged) {
+      registerGlobalHotkeys();
+    }
+    broadcastConfig();
+
+    if (deviceChanged || renderChanged) {
       wasapi.stopCapture();
       wasapi.startCapture(config.selectedDeviceId);
     }
-    broadcastConfig();
     return config;
   });
 
@@ -489,14 +587,6 @@ app.on("second-instance", () => {
   showMainWindow();
 });
 
-function pushConfigToNative() {
-  const autoProfile = getAutoEqProfile(config.autoEqProfileId);
-  wasapi.updateDspConfig({
-    ...config,
-    autoEqGains: autoProfile ? autoProfile.bandGainsDb : new Array(10).fill(0)
-  });
-}
-
 function registerGlobalHotkeys() {
   try {
     globalShortcut.unregisterAll();
@@ -505,25 +595,19 @@ function registerGlobalHotkeys() {
     if (hk.toggleBypass) {
       globalShortcut.register(hk.toggleBypass, () => {
         config = sanitizeWindowsConfig({ ...config, dspEnabled: !config.dspEnabled });
-        saveConfigToDisk();
-        pushConfigToNative();
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("equiliser:config-changed", config);
+        broadcastConfig();
       });
     }
     if (hk.toggleSurround) {
       globalShortcut.register(hk.toggleSurround, () => {
         config = sanitizeWindowsConfig({ ...config, binaural3dEnabled: !config.binaural3dEnabled });
-        saveConfigToDisk();
-        pushConfigToNative();
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("equiliser:config-changed", config);
+        broadcastConfig();
       });
     }
     if (hk.toggleNightMode) {
       globalShortcut.register(hk.toggleNightMode, () => {
         config = sanitizeWindowsConfig({ ...config, nightModeEnabled: !config.nightModeEnabled });
-        saveConfigToDisk();
-        pushConfigToNative();
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("equiliser:config-changed", config);
+        broadcastConfig();
       });
     }
     if (hk.cyclePreset) {
@@ -533,10 +617,10 @@ function registerGlobalHotkeys() {
         const idx = list.findIndex((p) => p.id === config.activePresetId);
         const next = list[(idx + 1) % list.length];
         applyPresetToConfig(next.id);
+        broadcastConfig();
       });
     }
   } catch {
-    // ignore unsupported shortcut strings in headless/test environments
   }
 }
 
@@ -572,7 +656,6 @@ app.on("before-quit", () => {
   try {
     globalShortcut.unregisterAll();
   } catch {
-    // ignore
   }
   if (spectrumTimer) {
     clearInterval(spectrumTimer);
@@ -587,7 +670,6 @@ app.on("before-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  // Keep running in the Windows System Tray unless explicitly quit
   if (!config.minimizeToTray && process.platform !== "darwin") {
     app.quit();
   }

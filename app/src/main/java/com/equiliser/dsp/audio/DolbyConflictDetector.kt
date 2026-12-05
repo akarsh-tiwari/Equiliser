@@ -9,8 +9,8 @@ import android.provider.Settings
 import com.equiliser.dsp.model.DolbyConflictStatus
 
 /**
- * Detects Motorola Moto G82 / Android 12–13 built-in Dolby Atmos packages and registered
- * Dolby DAX AudioEffects so the user can turn off Dolby Atmos and prevent double-DSP distortion.
+ * Detects OEM built-in Dolby Atmos packages and registered DAX AudioEffects so the user
+ * can disable secondary system effects and prevent double-EQ clipping.
  */
 object DolbyConflictDetector {
 
@@ -72,7 +72,7 @@ object DolbyConflictDetector {
     fun launchDolbyOrSoundSettings(context: Context) {
         val pm = context.packageManager
 
-        // 1. Try launching Motorola Dolby Atmos UI directly
+        // Try launching OEM Dolby Atmos UI directly
         for (pkg in listOf("com.motorola.dolby.dolbyui", "com.dolby.daxappui")) {
             val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -82,7 +82,7 @@ object DolbyConflictDetector {
             }
         }
 
-        // 2. Try explicit Motorola Dolby Settings activity if exposed
+        // Try explicit Dolby Settings activity if exposed
         val explicitDolby = Intent().apply {
             setClassName("com.motorola.dolby.dolbyui", "com.motorola.dolby.dolbyui.MainActivity")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -91,7 +91,7 @@ object DolbyConflictDetector {
             if (runCatching { context.startActivity(explicitDolby) }.isSuccess) return
         }
 
-        // 3. Fallback cleanly to Android Sound & Vibration Settings
+        // Fall back to Android Sound & Vibration Settings
         val soundSettings = Intent(Settings.ACTION_SOUND_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

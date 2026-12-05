@@ -9,8 +9,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 
 /**
- * Lightweight inline Material vector icons so the APK avoids bundling the 28 MB
- * `material-icons-extended` library, keeping DEX speed fast and APK size compact on Moto G82.
+ * Inline vector icons used to avoid bundling `material-icons-extended` and keep DEX size compact.
  */
 object AppIcons {
     val Add: ImageVector by lazy {

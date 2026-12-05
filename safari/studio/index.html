@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Equiliser DSP Studio — Apple Silicon M4 &amp; Safari Edition</title>
+  <title>Equiliser DSP Studio — Safari Edition</title>
   <style>
     :root {
       color-scheme: dark;
@@ -53,7 +53,7 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
-      max-height: 620px;
+      max-height: 540px;
       overflow-y: auto;
       margin-top: 10px;
       padding-right: 4px;
@@ -83,7 +83,7 @@
       background: rgba(0, 230, 153, 0.16);
       color: var(--mint);
     }
-    .btn {
+    .btn, .input-box {
       background: rgba(255, 255, 255, 0.07);
       color: var(--text);
       border: 1px solid var(--border);
@@ -91,8 +91,8 @@
       padding: 7px 12px;
       font-size: 12px;
       font-weight: 600;
-      cursor: pointer;
     }
+    .btn { cursor: pointer; }
     .btn.primary { border-color: var(--cyan); background: rgba(0, 229, 255, 0.16); color: var(--cyan); }
     canvas { width: 100%; border-radius: 12px; background: rgba(0, 0, 0, 0.36); display: block; }
     .faders-row { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; margin-top: 10px; }
@@ -121,6 +121,67 @@
       .studio-grid { grid-template-columns: 1fr; }
       .bottom-deck { grid-template-columns: 1fr; }
     }
+    .guide-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      background: rgba(5, 8, 14, 0.82);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .guide-modal[hidden] { display: none; }
+    .guide-dialog {
+      width: 100%;
+      max-width: 680px;
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: rgba(16, 22, 34, 0.96);
+      border: 1px solid rgba(0, 229, 255, 0.28);
+      border-radius: 20px;
+      padding: 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    .guide-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .guide-tab {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    .guide-tab.active {
+      background: rgba(0, 229, 255, 0.16);
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+    .guide-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .guide-body[hidden] { display: none; }
+    .guide-step {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .guide-step strong { font-size: 13px; color: var(--cyan); }
+    .guide-step span { font-size: 12px; line-height: 1.45; color: var(--text); }
   </style>
 </head>
 <body>
@@ -128,9 +189,13 @@
   <div class="studio-grid">
     <aside class="glass-panel">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <h3 style="font-size:14px;">M4 &amp; Audiophile Presets</h3>
-        <span class="badge">17 Curves</span>
+        <h3 style="font-size:14px;">Audiophile Presets</h3>
+        <span class="badge">18 Curves</span>
       </div>
+      <label class="ctrl-line" style="margin-top:8px;">
+        <span>Auto Mode (By Song)</span>
+        <input id="autoModeChk" type="checkbox" />
+      </label>
       <div id="presetList" class="preset-list"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px;">
         <label class="btn" style="text-align:center;">
@@ -146,7 +211,7 @@
         <div>
           <div style="display:flex;align-items:center;gap:10px;">
             <h1 style="font-size:20px;font-weight:800;">EQUILISER STUDIO</h1>
-            <span id="dspBadge" class="badge">APPLE SILICON SAFARI WEBKIT DSP</span>
+            <span id="dspBadge" class="badge">SAFARI WEBKIT DSP</span>
           </div>
           <p id="presetSub" style="font-size:12px;color:var(--muted);margin-top:3px;"></p>
         </div>
@@ -155,9 +220,10 @@
           <input id="customBgColor" type="color" value="#0a101d" title="Custom Background" style="display:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:transparent;" />
           <input id="customAccentColor" type="color" value="#00e5ff" title="Custom Accent" style="display:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:transparent;" />
           <label class="btn primary">
-            Drop / Open FLAC, ALAC, WAV, MP3
+            Open Audio File
             <input id="audioFileInput" type="file" accept="audio/*,video/*" hidden />
           </label>
+          <button id="quickGuideBtn" class="btn" type="button" title="Open Equiliser Pro Quick Guide">? Quick Guide</button>
           <button id="toggleDspBtn" class="btn primary">DSP ON</button>
         </div>
         <audio id="studioPlayer" controls crossorigin="anonymous"></audio>
@@ -165,7 +231,7 @@
 
       <section class="glass-panel">
         <div class="ctrl-line" style="margin-top:0;">
-          <span style="font-size:11px;font-weight:700;color:var(--muted);">REAL-TIME 64-BIT BIQUAD CURVE &amp; PROMOTION VISUALIZER</span>
+          <span style="font-size:11px;font-weight:700;color:var(--muted);">COMPOSITE RESPONSE CURVE &amp; SPECTRUM</span>
           <div style="display:flex;gap:10px;align-items:center;">
             <span id="headroomLabel" class="mono"></span>
             <select id="visStyleSelect" class="btn" style="padding:4px 8px;">
@@ -187,367 +253,72 @@
 
       <div class="bottom-deck">
         <section class="glass-panel">
-          <h4 style="font-size:11px;color:var(--muted);margin-bottom:8px;">SUB-BASS SHELF, SOUNDSTAGE &amp; BRICKWALL LIMITER</h4>
+          <h4 style="font-size:11px;color:var(--muted);margin-bottom:8px;">SPATIAL, HARMONIC &amp; LIMITER ENGINE</h4>
           <div class="ctrl-line"><span>Sub-Bass Low-Shelf (&lt;90 Hz)</span><span id="bassText" class="mono">10%</span></div>
           <input id="bassRange" type="range" min="0" max="100" value="10" style="width:100%;accent-color:var(--cyan);" />
-          <div class="ctrl-line"><span>Mid/Side Holographic Soundstage</span><span id="spatialText" class="mono">22%</span></div>
+          <div class="ctrl-line"><span>Psychoacoustic Sub-Bass Punch</span><span id="subPunchText" class="mono">0%</span></div>
+          <input id="subPunchRange" type="range" min="0" max="100" value="0" style="width:100%;accent-color:var(--cyan);" />
+          <div class="ctrl-line"><span>Fidelity Exciter (&gt;4 kHz Air)</span><span id="fidelityText" class="mono">0%</span></div>
+          <input id="fidelityRange" type="range" min="0" max="100" value="0" style="width:100%;accent-color:var(--mint);" />
+          <div class="ctrl-line"><span>Mid/Side Soundstage</span><span id="spatialText" class="mono">22%</span></div>
           <input id="spatialRange" type="range" min="0" max="100" value="22" style="width:100%;accent-color:var(--mint);" />
-          <label class="ctrl-line"><span>Auto-Preamp Anti-Clipping Headroom</span><input id="autoPreChk" type="checkbox" checked /></label>
-          <label class="ctrl-line"><span>Brickwall Limiter (-0.1 dBFS)</span><input id="limChk" type="checkbox" checked /></label>
+          <label class="ctrl-line"><span>3D Binaural Virtual Surround</span><input id="binauralChk" type="checkbox" /></label>
+          <label class="ctrl-line"><span>8D Ear-to-Ear Orbit</span><input id="orbitChk" type="checkbox" /></label>
+          <label class="ctrl-line"><span>Night Mode Dialogue Compressor</span><input id="nightChk" type="checkbox" /></label>
         </section>
 
         <section class="glass-panel">
-          <h4 style="font-size:11px;color:var(--muted);margin-bottom:8px;">LIQUID-GLASS EDGE GLOW &amp; ZERO-BLOAT ARCHITECTURE</h4>
-          <label class="ctrl-line"><span>Reactive Viewport Edge Glow (Auto-Hides on Pause)</span><input id="edgeChk" type="checkbox" checked /></label>
-          <p style="font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:8px;">
-            Engineered natively for <strong>M4 MacBook Air</strong> &amp; Safari WebKit: uses hardware ARM64 NEON Web Audio biquad &amp; dynamics nodes with <strong>0.0% idle CPU wakeups</strong> when playback pauses and zero notifications.
-          </p>
+          <h4 style="font-size:11px;color:var(--muted);margin-bottom:8px;">AUTOEQ HEADPHONE CALIBRATION &amp; HEADROOM</h4>
+          <div style="display:flex;gap:8px;margin-bottom:8px;">
+            <input id="studioAutoEqSearch" class="input-box" style="flex:1;" type="text" placeholder="Filter headphone model..." />
+            <select id="studioAutoEqSelect" class="btn" style="flex:1.4;"></select>
+          </div>
+          <label class="ctrl-line"><span>Auto-Preamp Headroom Guard</span><input id="autoPreChk" type="checkbox" checked /></label>
+          <label class="ctrl-line"><span>Lookahead Limiter (-0.1 dBFS)</span><input id="limChk" type="checkbox" checked /></label>
+          <label class="ctrl-line"><span>Reactive Viewport Edge Glow</span><input id="edgeChk" type="checkbox" checked /></label>
         </section>
       </div>
     </main>
   </div>
 
-  <script type="module">
-    import {
-      BUILT_IN_PRESETS,
-      BACKGROUND_THEMES,
-      ISO_FREQUENCIES,
-      ISO_SHORT_LABELS,
-      defaultConfig,
-      sanitizeConfig,
-      resolveThemePalette,
-      compositeResponseCurve,
-      effectivePreampDb,
-      parseAutoEqText,
-      createBackupPayload
-    } from "../shared/dsp_core.mjs";
+  <div id="quickGuideModal" class="guide-modal" hidden role="dialog" aria-modal="true" aria-labelledby="studioGuideTitle">
+    <div class="guide-dialog">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div>
+          <h2 id="studioGuideTitle" style="font-size:17px;font-weight:800;">Equiliser Pro Quick Guide &amp; Privacy</h2>
+          <p style="font-size:12px;color:var(--mint);margin-top:2px;">64-bit WebAudio DSP • Zero Mic • Zero Disk Recording • Zero Network</p>
+        </div>
+        <button id="closeQuickGuideBtn" class="btn" type="button" aria-label="Close Quick Guide">✕</button>
+      </div>
 
-    let cfg = defaultConfig();
-    cfg.edgeLightingEnabled = true;
+      <div class="guide-tabs">
+        <button id="guideTabTour" class="guide-tab active" type="button">Interactive Feature Tour</button>
+        <button id="guideTabSetup" class="guide-tab" type="button">Safari 3-Step Enable &amp; Privacy</button>
+      </div>
 
-    const player = document.getElementById("studioPlayer");
-    const canvas = document.getElementById("studioCanvas");
-    const ctx2d = canvas.getContext("2d");
-    const edgeEl = document.getElementById("edgeGlowViewport");
+      <div id="guidePanelTour" class="guide-body">
+        <div class="guide-step"><strong>1. Smart Auto Preset Mode (8-Genre Live Matching)</strong><span>Analyzes Pre-EQ audio (&lt;105 Hz 2-pole LP + octave spectrum) to dynamically select Sub-Bass 808, EDM, Rock, Podcast, Acoustic/Ghazal, Bollywood Vocals, Lo-Fi, or Dolby Cinema.</span></div>
+        <div class="guide-step"><strong>2. 3D Binaural Surround &amp; 8D Orbit</strong><span>Expands stereo staging with HRTF crossfeed ITD, early room reflections, and smooth 8D ear-to-ear spatial panning.</span></div>
+        <div class="guide-step"><strong>3. Sub-Bass Punch &amp; Fidelity Exciter</strong><span>Psychoacoustic &lt;65 Hz sub-bass harmonic generator adds deep chest impact without mud, while &gt;4.2 kHz exciter restores vocal &amp; cymbal air.</span></div>
+        <div class="guide-step"><strong>4. Night Mode &amp; -0.1 dBFS Limiter</strong><span>Soft-knee downward dialogue compressor keeps late-night whispers clear while clamping loud explosions safely at -0.1 dBFS.</span></div>
+        <div class="guide-step"><strong>5. AutoEQ Headphone Profiles</strong><span>32 built-in headphone calibration curves applied in series before your EQ, plus GraphicEQ &amp; EqualizerAPO .txt import.</span></div>
+        <div class="guide-step"><strong>6. Per-Tab WebAudio DSP &amp; Pin Site</strong><span>Install the Safari Extension to process YouTube, Apple Music, Spotify Web, and Netflix per tab with domain-pinned EQ profiles.</span></div>
+        <div class="guide-step"><strong>7. Reactive Edge Glow</strong><span>Audio-reactive viewport edge lighting synced to live bass &amp; vocal energy, automatically throttled when hidden or silent.</span></div>
+      </div>
 
-    let audioCtx = null;
-    let nodes = null;
+      <div id="guidePanelSetup" class="guide-body" hidden>
+        <div class="guide-step"><strong>Step 1 — Enable Developer Features</strong><span>Open <b>Safari → Settings → Advanced</b> and check <b>"Show features for web developers"</b>.</span></div>
+        <div class="guide-step"><strong>Step 2 — Allow Unsigned Extensions</strong><span>Open <b>Safari → Settings → Developer</b> and check <b>"Allow unsigned extensions"</b>.</span></div>
+        <div class="guide-step"><strong>Step 3 — Enable Equiliser &amp; Grant Site Access</strong><span>Open <b>Safari → Settings → Extensions</b>, enable <b>Equiliser DSP</b>, and click <b>"Always Allow on Every Website"</b>.</span></div>
+        <div class="guide-step"><strong>100% Local Privacy Guarantee</strong><span>Equiliser NEVER accesses your microphone, NEVER records or saves audio files to disk, and makes ZERO network requests. All DSP runs locally in real-time browser RAM.</span></div>
+      </div>
 
-    function initWebAudioGraph() {
-      if (audioCtx) return;
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new Ctx({ latencyHint: "interactive" });
-      const source = audioCtx.createMediaElementSource(player);
-      const preamp = audioCtx.createGain();
-      const shelf = audioCtx.createBiquadFilter();
-      shelf.type = "lowshelf";
-      shelf.frequency.value = 85;
+      <div style="display:flex;justify-content:flex-end;">
+        <button id="completeQuickGuideBtn" class="btn primary" type="button">Got It — Start Listening</button>
+      </div>
+    </div>
+  </div>
 
-      const bands = ISO_FREQUENCIES.map((f) => {
-        const b = audioCtx.createBiquadFilter();
-        b.type = "peaking";
-        b.frequency.value = f;
-        b.Q.value = 1.41;
-        return b;
-      });
-
-      const splitter = audioCtx.createChannelSplitter(2);
-      const merger = audioCtx.createChannelMerger(2);
-      const lToL = audioCtx.createGain();
-      const rToL = audioCtx.createGain();
-      const lToR = audioCtx.createGain();
-      const rToR = audioCtx.createGain();
-
-      const limiter = audioCtx.createDynamicsCompressor();
-      limiter.threshold.value = -0.3;
-      limiter.knee.value = 0;
-      limiter.ratio.value = 20;
-      limiter.attack.value = 0.001;
-      limiter.release.value = 0.06;
-
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.68;
-
-      source.connect(preamp);
-      preamp.connect(shelf);
-      let prev = shelf;
-      for (const b of bands) { prev.connect(b); prev = b; }
-      prev.connect(splitter);
-      splitter.connect(lToL, 0); splitter.connect(rToL, 1);
-      splitter.connect(lToR, 0); splitter.connect(rToR, 1);
-      lToL.connect(merger, 0, 0); rToL.connect(merger, 0, 0);
-      lToR.connect(merger, 0, 1); rToR.connect(merger, 0, 1);
-      merger.connect(limiter);
-      limiter.connect(analyser);
-      analyser.connect(audioCtx.destination);
-
-      nodes = { preamp, shelf, bands, lToL, rToL, lToR, rToR, limiter, analyser, fft: new Uint8Array(analyser.frequencyBinCount) };
-      syncAudioNodes();
-    }
-
-    function syncAudioNodes() {
-      if (!nodes || !audioCtx) return;
-      const t = audioCtx.currentTime;
-      if (!cfg.dspEnabled) {
-        nodes.preamp.gain.setTargetAtTime(1, t, 0.015);
-        nodes.shelf.gain.setTargetAtTime(0, t, 0.015);
-        nodes.bands.forEach((b) => b.gain.setTargetAtTime(0, t, 0.015));
-        nodes.lToL.gain.setTargetAtTime(1, t, 0.015);
-        nodes.rToL.gain.setTargetAtTime(0, t, 0.015);
-        nodes.lToR.gain.setTargetAtTime(0, t, 0.015);
-        nodes.rToR.gain.setTargetAtTime(1, t, 0.015);
-        return;
-      }
-      const effDb = effectivePreampDb(cfg.preampDb, cfg.autoPreamp, cfg.bands, cfg.bassBoostPercent);
-      nodes.preamp.gain.setTargetAtTime(Math.pow(10, effDb / 20), t, 0.015);
-      nodes.shelf.gain.setTargetAtTime((cfg.bassBoostPercent / 100) * 7.5, t, 0.015);
-      cfg.bands.forEach((b, i) => {
-        nodes.bands[i].Q.setTargetAtTime(b.qFactor, t, 0.015);
-        nodes.bands[i].gain.setTargetAtTime(b.gainDb, t, 0.015);
-      });
-      const w = 1 + (cfg.virtualizerPercent / 100) * 0.85;
-      nodes.lToL.gain.setTargetAtTime(0.5 * (1 + w), t, 0.015);
-      nodes.rToL.gain.setTargetAtTime(0.5 * (1 - w), t, 0.015);
-      nodes.lToR.gain.setTargetAtTime(0.5 * (1 - w), t, 0.015);
-      nodes.rToR.gain.setTargetAtTime(0.5 * (1 + w), t, 0.015);
-      nodes.limiter.ratio.setTargetAtTime(cfg.limiterEnabled ? 20 : 1, t, 0.015);
-    }
-
-    function allPresets() {
-      return [...BUILT_IN_PRESETS, ...(cfg.customPresets || [])];
-    }
-
-    function applyStudioTheme() {
-      const pal = resolveThemePalette(cfg);
-      const root = document.documentElement;
-      root.style.setProperty("--cyan", pal.accent);
-      root.style.setProperty("--mint", pal.accent2);
-      root.style.setProperty("--glass", pal.bgGlass);
-      root.style.setProperty("--border", pal.border);
-      root.style.setProperty("--text", pal.textMain);
-      root.style.setProperty("--muted", pal.textDim);
-      root.style.colorScheme = pal.isLight ? "light" : "dark";
-      document.body.style.background = `linear-gradient(180deg, ${pal.bgTop}, ${pal.bgBottom})`;
-      const customBgEl = document.getElementById("customBgColor");
-      const customAccEl = document.getElementById("customAccentColor");
-      const showCustom = cfg.backgroundTheme === "CUSTOM_GRADIENT";
-      customBgEl.style.display = showCustom ? "inline-block" : "none";
-      customAccEl.style.display = showCustom ? "inline-block" : "none";
-      return pal;
-    }
-
-    function renderControls() {
-      applyStudioTheme();
-      const themeSel = document.getElementById("themeSelect");
-      if (themeSel.options.length === 0) {
-        for (const t of BACKGROUND_THEMES) {
-          const opt = document.createElement("option");
-          opt.value = t.key;
-          opt.textContent = t.title;
-          themeSel.appendChild(opt);
-        }
-      }
-      themeSel.value = cfg.backgroundTheme;
-
-      const listEl = document.getElementById("presetList");
-      listEl.innerHTML = "";
-      for (const p of allPresets()) {
-        const btn = document.createElement("button");
-        btn.className = `preset-item${p.id === cfg.activePresetId ? " active" : ""}`;
-        btn.innerHTML = `<h4>${p.name}</h4><p>${p.subtitle}</p>`;
-        btn.onclick = () => {
-          cfg.activePresetId = p.id;
-          cfg.bands = p.bands.map((b) => ({ ...b }));
-          cfg.preampDb = p.preampDb;
-          cfg.bassBoostPercent = p.bassBoostPercent;
-          cfg.virtualizerPercent = p.virtualizerPercent;
-          cfg = sanitizeConfig(cfg);
-          syncAudioNodes();
-          renderControls();
-          drawFrame();
-        };
-        listEl.appendChild(btn);
-      }
-
-      const active = allPresets().find((p) => p.id === cfg.activePresetId);
-      document.getElementById("presetSub").textContent = active ? active.subtitle : "Custom Curve";
-      const effDb = effectivePreampDb(cfg.preampDb, cfg.autoPreamp, cfg.bands, cfg.bassBoostPercent);
-      document.getElementById("headroomLabel").textContent = `Preamp ${effDb >= 0 ? "+" : ""}${effDb.toFixed(1)} dB • -0.1 dBFS SAFE`;
-      document.getElementById("toggleDspBtn").textContent = cfg.dspEnabled ? "DSP ON" : "BYPASSED";
-      document.getElementById("bassText").textContent = `${Math.round(cfg.bassBoostPercent)}%`;
-      document.getElementById("spatialText").textContent = `${Math.round(cfg.virtualizerPercent)}%`;
-
-      const stripContainer = document.getElementById("stripContainer");
-      stripContainer.innerHTML = "";
-      cfg.bands.forEach((b, idx) => {
-        const div = document.createElement("div");
-        div.className = "strip";
-        div.innerHTML = `<span class="mono">${b.gainDb >= 0 ? "+" : ""}${b.gainDb.toFixed(1)}</span>`;
-        const rng = document.createElement("input");
-        rng.type = "range";
-        rng.min = "-12"; rng.max = "12"; rng.step = "0.1";
-        rng.value = String(b.gainDb);
-        rng.oninput = (e) => {
-          cfg.bands[idx].gainDb = parseFloat(e.target.value);
-          syncAudioNodes();
-          renderControls();
-          drawFrame();
-        };
-        const lbl = document.createElement("span");
-        lbl.style.fontSize = "11px";
-        lbl.style.color = "var(--muted)";
-        lbl.textContent = ISO_SHORT_LABELS[idx];
-        div.appendChild(rng);
-        div.appendChild(lbl);
-        stripContainer.appendChild(div);
-      });
-    }
-
-    function drawFrame() {
-      const w = canvas.width;
-      const h = canvas.height;
-      ctx2d.clearRect(0, 0, w, h);
-
-      let bassEnergy = 0;
-      if (nodes && !player.paused) {
-        nodes.analyser.getByteFrequencyData(nodes.fft);
-        const bins = 40;
-        const bw = w / bins;
-        for (let i = 0; i < bins; i++) {
-          const fi = Math.min(nodes.fft.length - 1, Math.floor(Math.pow(i / (bins - 1), 2.0) * (nodes.fft.length * 0.72)) + 1);
-          const v = nodes.fft[fi] / 255;
-          if (i < 8) bassEnergy += v / 8;
-          if (cfg.visualizerStyle === "MIRROR_SYMMETRICAL") {
-            const span = v * (h * 0.44);
-            ctx2d.fillStyle = "rgba(0, 229, 255, 0.28)";
-            ctx2d.fillRect(i * bw + 2, h * 0.5 - span, bw - 4, span * 2);
-          } else {
-            const bh = v * (h - 20);
-            ctx2d.fillStyle = "rgba(0, 230, 153, 0.24)";
-            ctx2d.fillRect(i * bw + 2, h - bh, bw - 4, bh);
-          }
-        }
-      }
-
-      const pal = resolveThemePalette(cfg);
-      if (cfg.edgeLightingEnabled && !player.paused) {
-        edgeEl.style.opacity = "1";
-        const blur = Math.round(18 + bassEnergy * 34);
-        const spread = Math.round(8 + bassEnergy * 18);
-        edgeEl.style.boxShadow = `inset 0 0 ${blur}px ${spread}px ${pal.accent}`;
-      } else {
-        edgeEl.style.opacity = "0";
-      }
-
-      const midY = h * 0.5;
-      ctx2d.strokeStyle = "rgba(255,255,255,0.12)";
-      ctx2d.beginPath(); ctx2d.moveTo(0, midY); ctx2d.lineTo(w, midY); ctx2d.stroke();
-
-      const curve = compositeResponseCurve(cfg.bands, cfg.bassBoostPercent, 180);
-      ctx2d.beginPath();
-      curve.forEach((pt, i) => {
-        const x = (i / (curve.length - 1)) * w;
-        const g = cfg.dspEnabled ? Math.max(-15, Math.min(15, pt.gainDb)) : 0;
-        const y = midY - (g / 15) * (h * 0.42);
-        if (i === 0) ctx2d.moveTo(x, y); else ctx2d.lineTo(x, y);
-      });
-      const grad = ctx2d.createLinearGradient(0, 0, w, 0);
-      grad.addColorStop(0, pal.accent); grad.addColorStop(1, pal.accent2);
-      ctx2d.strokeStyle = grad;
-      ctx2d.lineWidth = 3;
-      ctx2d.stroke();
-    }
-
-    let animId = null;
-    function startVisLoop() {
-      if (animId !== null) return;
-      const loop = () => {
-        drawFrame();
-        if (!player.paused) animId = requestAnimationFrame(loop);
-        else animId = null;
-      };
-      animId = requestAnimationFrame(loop);
-    }
-
-    player.addEventListener("play", () => {
-      initWebAudioGraph();
-      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-      startVisLoop();
-    });
-    player.addEventListener("pause", () => drawFrame());
-
-    document.getElementById("audioFileInput").onchange = (e) => {
-      const f = e.target.files && e.target.files[0];
-      if (!f) return;
-      player.src = URL.createObjectURL(f);
-      player.play();
-    };
-    document.getElementById("toggleDspBtn").onclick = () => {
-      cfg.dspEnabled = !cfg.dspEnabled;
-      syncAudioNodes(); renderControls(); drawFrame();
-    };
-    document.getElementById("flatBtn").onclick = () => {
-      cfg.bands.forEach((b) => { b.gainDb = 0; });
-      syncAudioNodes(); renderControls(); drawFrame();
-    };
-    document.getElementById("bassRange").oninput = (e) => {
-      cfg.bassBoostPercent = parseFloat(e.target.value);
-      syncAudioNodes(); renderControls(); drawFrame();
-    };
-    document.getElementById("spatialRange").oninput = (e) => {
-      cfg.virtualizerPercent = parseFloat(e.target.value);
-      syncAudioNodes(); renderControls(); drawFrame();
-    };
-    document.getElementById("autoPreChk").onchange = (e) => {
-      cfg.autoPreamp = e.target.checked;
-      syncAudioNodes(); renderControls();
-    };
-    document.getElementById("limChk").onchange = (e) => {
-      cfg.limiterEnabled = e.target.checked;
-      syncAudioNodes();
-    };
-    document.getElementById("edgeChk").onchange = (e) => {
-      cfg.edgeLightingEnabled = e.target.checked;
-      drawFrame();
-    };
-    document.getElementById("visStyleSelect").onchange = (e) => {
-      cfg.visualizerStyle = e.target.value;
-      drawFrame();
-    };
-    document.getElementById("autoEqFile").onchange = async (e) => {
-      const f = e.target.files && e.target.files[0];
-      if (!f) return;
-      const preset = parseAutoEqText(await f.text(), f.name);
-      cfg.customPresets.push(preset);
-      cfg.activePresetId = preset.id;
-      cfg.bands = preset.bands.map((b) => ({ ...b }));
-      syncAudioNodes(); renderControls(); drawFrame();
-    };
-    document.getElementById("exportJson").onclick = () => {
-      const blob = new Blob([JSON.stringify(createBackupPayload(cfg), null, 2)], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "equiliser_m4_studio_backup.json";
-      a.click();
-    };
-
-    document.getElementById("themeSelect").onchange = (e) => {
-      cfg.backgroundTheme = e.target.value;
-      renderControls(); drawFrame();
-    };
-    document.getElementById("customBgColor").oninput = (e) => {
-      cfg.backgroundTheme = "CUSTOM_GRADIENT";
-      cfg.customBackgroundPrimaryArgb = (0xff000000 | parseInt(e.target.value.slice(1), 16)) >>> 0;
-      renderControls(); drawFrame();
-    };
-    document.getElementById("customAccentColor").oninput = (e) => {
-      cfg.backgroundTheme = "CUSTOM_GRADIENT";
-      cfg.customThemeAccentArgb = (0xff000000 | parseInt(e.target.value.slice(1), 16)) >>> 0;
-      renderControls(); drawFrame();
-    };
-    renderControls();
-    drawFrame();
-  </script>
+  <script src="./studio.min.js"></script>
 </body>
 </html>

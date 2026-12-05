@@ -186,7 +186,7 @@ class AudioVisualizerEngine(
         cachedMusicActive = musicActive
         lastMusicActiveCheckMs = nowMs
 
-        // Immediately sleep & release Visualizer when audio playback is paused/stopped!
+        // Suspend and release hardware visualizer immediately when audio pauses
         if (!musicActive) return false
 
         val inAppNeed = screenInteractive && uiVisible && (cfg.visualizerEnabled || cfg.edgeLightingEnabled || cfg.autoGenrePresetMode)

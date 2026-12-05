@@ -1,19 +1,26 @@
-# Equiliser Pro — Privacy Policy & Google Play Data Safety Disclosure
+# Equiliser Pro — Privacy Policy & Cross-Platform Data Safety Disclosure
 
-**Effective Date:** December 3, 2026  
-**Package Name:** `com.equiliser.dsp`  
-**Contact:** See the official repository [akarsh-tiwari/Equiliser](https://github.com/akarsh-tiwari/Equiliser)
+**Effective Date:** December 6, 2026  
+**Identifiers:** `com.equiliser.dsp` (Android) · `com.equiliser.dsp.mac` (macOS) · `com.equiliser.dsp.windows` (Windows) · `com.equiliser.dsp.safari` (Safari)  
+**Repository:** [akarsh-tiwari/Equiliser](https://github.com/akarsh-tiwari/Equiliser)
 
 ---
 
 ## 1. Zero Data Collection & Zero Network Access
 
-Equiliser Pro is engineered from the ground up as an **offline-first, privacy-respecting audio DSP engine**:
+Equiliser Pro is engineered across **macOS, Windows, Android, and Safari** as an **offline-first, privacy-respecting audio DSP engine**:
 
-- **No `INTERNET` Permission:** The Android manifest (`AndroidManifest.xml`) intentionally excludes `android.permission.INTERNET` and `ACCESS_NETWORK_STATE`. Equiliser Pro is physically incapable of transmitting user data, audio buffers, analytics, crash logs, or telemetry to any remote server.
-- **Zero Third-Party Trackers or Ad SDKs:** No advertising libraries, analytics trackers, or external cloud SDKs are bundled in the application.
+- **Zero Network Telemetry:** Android excludes `android.permission.INTERNET` and `ACCESS_NETWORK_STATE`; macOS, Windows, and Safari perform 100% of audio DSP, FFT visualization, and Smart Auto Preset classification locally in real-time RAM. No audio buffers, analytics, crash logs, or user data are ever sent to any server.
+- **Zero Disk Audio Recording:** Equiliser Pro never writes captured system or call audio to disk.
+- **Zero Third-Party Trackers or Ad SDKs:** No advertising libraries, analytics trackers, or external cloud SDKs are bundled on any platform.
 
-## 2. How Permissions Are Used Locally On-Device
+## 2. macOS Privacy & System Audio Indicator Dot (`com.equiliser.dsp.mac`)
+
+- **Why "System Audio Recording Only" Permission Is Requested (`NSAudioCaptureUsageDescription`):** Apple's native macOS 14.2+ **CoreAudio Process Tap** (`CATapDescription`) routes system playback through our 64-bit `vDSP` engine without forcing you to install third-party virtual audio drivers (such as BlackHole).
+- **Zero Microphone Access:** Equiliser Pro intentionally omits `NSMicrophoneUsageDescription` and never activates or reads your microphone.
+- **Why the macOS Status Bar Indicator Dot Appears:** The small indicator dot next to the macOS clock / Control Center is an automatic Apple system badge shown whenever a CoreAudio Process Tap is actively enhancing audio—it is **not** microphone recording. When playback pauses for **15 seconds**, Smart Auto-Idle Sleep automatically detaches the tap so the indicator dot disappears and CPU drops to `0.0%`.
+
+## 3. How Android Permissions Are Used Locally On-Device
 
 Every Android permission declared in `AndroidManifest.xml` exists strictly to drive local real-time audio processing and optional visualizers:
 

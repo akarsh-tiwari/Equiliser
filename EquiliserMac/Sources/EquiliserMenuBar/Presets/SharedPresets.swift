@@ -9,7 +9,7 @@ public enum SharedPresets {
     }
 
     public static let all: [MenuBarPreset] = [
-        // 1. Harman Over-Ear 2018 Reference
+        // Harman Over-Ear 2018 Reference
         MenuBarPreset(
             id: "harman_over_ear_2018",
             name: "Harman Over-Ear 2018 Reference",
@@ -19,7 +19,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [4.2, 3.6, 0.8, -1.0, 0.0, 0.7, 2.6, 2.8, 1.2, 2.0], qs: [0.85, 1.05, 1.40, 1.65, 1.41, 1.35, 1.18, 1.28, 1.55, 0.90]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 12, virtualizerPercent: 0, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 2. Harman IE (In-Ear / TWS Master)
+        // Harman IE (In-Ear / TWS Master)
         MenuBarPreset(
             id: "harman_ie_tws",
             name: "Harman IE (In-Ear / TWS Master)",
@@ -29,7 +29,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [2.8, 1.0, -2.6, -2.8, 0.4, 1.8, 3.2, 2.9, -1.8, 1.6], qs: [0.95, 1.25, 1.30, 1.40, 1.41, 1.30, 1.20, 1.35, 2.30, 1.05]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 6, virtualizerPercent: 14, limiterEnabled: true, stageMode: "POST_EQ_ONLY"
         ),
-        // 3. Crinacle IEF Neutral + Sub-Bass Boost
+        // Crinacle IEF Neutral + Sub-Bass Boost
         MenuBarPreset(
             id: "crinacle_ief_sub",
             name: "Crinacle IEF Neutral + Sub-Bass Boost",
@@ -39,7 +39,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [5.0, 3.8, 0.4, -0.4, 0.0, 0.2, 1.6, 1.8, 0.4, 1.2], qs: [0.82, 1.05, 1.60, 1.75, 1.41, 1.41, 1.30, 1.40, 1.65, 1.00]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 20, virtualizerPercent: 0, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 4. Sony WH-1000XM5 Warm Signature
+        // Sony WH-1000XM5 Warm Signature
         MenuBarPreset(
             id: "sony_xm5_warm",
             name: "Sony WH-1000XM5 Warm Signature",
@@ -49,7 +49,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [4.0, 4.4, 2.6, 1.0, -0.4, 0.6, 1.8, 1.2, -0.8, 0.6], qs: [0.90, 1.00, 1.20, 1.35, 1.41, 1.35, 1.25, 1.40, 1.60, 1.00]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 18, virtualizerPercent: 18, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 5. Apple AirPods Pro 2 Adaptive Curve
+        // Apple AirPods Pro 2 Adaptive Curve
         MenuBarPreset(
             id: "airpods_pro_2_adaptive",
             name: "Apple AirPods Pro 2 Adaptive Curve",
@@ -59,7 +59,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [3.0, 2.4, 0.2, -1.2, 0.5, 1.6, 2.8, 2.4, 1.0, 2.2], qs: [0.95, 1.15, 1.45, 1.60, 1.35, 1.25, 1.20, 1.35, 1.50, 0.95]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 8, virtualizerPercent: 15, limiterEnabled: true, stageMode: "POST_EQ_ONLY"
         ),
-        // 6. Sennheiser HD600 / HD800S Soundstage
+        // Sennheiser HD600 / HD800S Soundstage
         MenuBarPreset(
             id: "sennheiser_hd600_800s",
             name: "Sennheiser HD600 / HD800S Soundstage",
@@ -69,7 +69,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [2.4, 1.8, 0.4, 0.0, 0.8, 1.4, 2.2, 2.6, 3.0, 3.4], qs: [0.90, 1.15, 1.41, 1.41, 1.25, 1.20, 1.25, 1.30, 1.20, 0.88]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 5, virtualizerPercent: 38, limiterEnabled: true, stageMode: "POST_EQ_ONLY"
         ),
-        // 7. Dolby Atmos Cinema Pro
+        // Dolby Atmos Cinema Pro
         MenuBarPreset(
             id: "dolby_cinema_pro",
             name: "Dolby Atmos Cinema Pro (Spatial)",
@@ -79,7 +79,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [5.4, 4.0, -1.6, -1.8, 0.6, 2.4, 3.5, 3.8, 2.8, 2.4], qs: [0.88, 1.08, 1.55, 1.65, 1.40, 1.25, 1.20, 1.22, 1.35, 1.00]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 25, virtualizerPercent: 52, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 8. Pure Sub-Bass Cannon (Clean 808s)
+        // Pure Sub-Bass Cannon (Clean 808s)
         MenuBarPreset(
             id: "sub_bass_cannon_808",
             name: "Pure Sub-Bass Cannon (Clean 808s)",
@@ -89,7 +89,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [7.5, 5.5, 1.0, -2.5, -0.8, 0.5, 1.6, 2.0, 1.6, 1.4], qs: [0.82, 1.02, 1.45, 1.85, 1.50, 1.41, 1.35, 1.35, 1.40, 1.05]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 35, virtualizerPercent: 10, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 9. Punchy Club & EDM Festival
+        // Punchy Club & EDM Festival
         MenuBarPreset(
             id: "punchy_club_edm",
             name: "Punchy Club & EDM Festival",
@@ -99,7 +99,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [5.8, 6.2, 2.2, -1.8, -1.0, 0.8, 2.2, 3.0, 3.8, 3.6], qs: [0.90, 1.12, 1.35, 1.75, 1.45, 1.40, 1.30, 1.25, 1.20, 0.92]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 26, virtualizerPercent: 32, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 10. Bollywood & Hindi Vocals Master
+        // Bollywood & Hindi Vocals Master
         MenuBarPreset(
             id: "bollywood_hindi_vocals",
             name: "Bollywood & Hindi Vocals Master",
@@ -109,7 +109,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [3.2, 3.8, 1.4, -1.4, 0.8, 2.4, 3.6, 3.2, 1.8, 2.6], qs: [0.95, 1.15, 1.35, 1.70, 1.35, 1.20, 1.15, 1.25, 1.45, 0.95]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 14, virtualizerPercent: 22, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 11. Acoustic, Ghazal & Unplugged
+        // Acoustic, Ghazal & Unplugged
         MenuBarPreset(
             id: "acoustic_ghazal_unplugged",
             name: "Acoustic, Ghazal & Unplugged",
@@ -119,7 +119,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [1.2, 2.0, 1.4, 0.4, 0.8, 1.6, 2.4, 2.6, 3.6, 3.8], qs: [1.00, 1.15, 1.30, 1.41, 1.35, 1.25, 1.25, 1.25, 1.12, 0.88]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 4, virtualizerPercent: 30, limiterEnabled: true, stageMode: "POST_EQ_ONLY"
         ),
-        // 12. Lo-Fi Chill & Late Night (Fletcher-Munson)
+        // Lo-Fi Chill & Late Night (Fletcher-Munson)
         MenuBarPreset(
             id: "lofi_chill_fletcher",
             name: "Lo-Fi Chill & Late Night (Fletcher-Munson)",
@@ -129,7 +129,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [4.8, 3.8, 2.0, 0.4, -0.8, -1.4, -1.0, -0.4, 1.4, 1.8], qs: [0.88, 1.05, 1.25, 1.40, 1.40, 1.30, 1.35, 1.45, 1.30, 1.00]),
             preampDb: -1.0, autoPreamp: true, bassBoostPercent: 16, virtualizerPercent: 16, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 13. Podcast & Clear Speech
+        // Podcast & Clear Speech
         MenuBarPreset(
             id: "podcast_clear_speech",
             name: "Podcast & Clear Speech",
@@ -139,7 +139,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [-6.5, -4.5, -2.2, -0.8, 1.4, 3.4, 4.2, 3.8, 0.8, -0.6], qs: [0.85, 1.05, 1.35, 1.55, 1.35, 1.20, 1.15, 1.25, 1.80, 1.20]),
             preampDb: 0.5, autoPreamp: true, bassBoostPercent: 0, virtualizerPercent: 0, limiterEnabled: true, stageMode: "POST_EQ_ONLY"
         ),
-        // 14. Competitive Gaming (Footsteps & Directional)
+        // Competitive Gaming (Footsteps & Directional)
         MenuBarPreset(
             id: "competitive_gaming_fps",
             name: "Competitive Gaming (Footsteps & Directional)",
@@ -149,7 +149,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [-2.5, -3.5, -3.0, -1.2, 0.8, 2.2, 4.2, 4.6, 3.8, 1.8], qs: [1.00, 1.20, 1.35, 1.50, 1.40, 1.30, 1.18, 1.20, 1.30, 1.15]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 0, virtualizerPercent: 48, limiterEnabled: true, stageMode: "POST_EQ_ONLY"
         ),
-        // 15. Rock & Metal Clarity
+        // Rock & Metal Clarity
         MenuBarPreset(
             id: "rock_metal_clarity",
             name: "Rock & Metal Clarity",
@@ -159,7 +159,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [3.8, 4.2, 0.8, -2.2, -0.6, 2.0, 3.4, 3.2, 1.0, 2.4], qs: [0.92, 1.15, 1.45, 1.85, 1.50, 1.30, 1.22, 1.30, 1.90, 0.95]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 14, virtualizerPercent: 18, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 16. Studio Flat Reference (0.0 dB)
+        // Studio Flat Reference (0.0 dB)
         MenuBarPreset(
             id: "studio_flat",
             name: "Studio Flat Reference (0.0 dB)",
@@ -169,7 +169,7 @@ public enum SharedPresets {
             bands: makeBands(gains: Array(repeating: 0.0, count: 10)),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 0, virtualizerPercent: 0, limiterEnabled: true, stageMode: "POST_EQ_ONLY"
         ),
-        // 17. MacBook Air M4 (4-Speaker Studio)
+        // MacBook Air M4 (4-Speaker Studio)
         MenuBarPreset(
             id: "m4_air_speakers_master",
             name: "MacBook Air M4 (4-Speaker Studio)",
@@ -179,7 +179,7 @@ public enum SharedPresets {
             bands: makeBands(gains: [1.4, 3.8, 1.2, -1.8, -0.8, 0.8, 2.4, 2.6, 1.8, 2.6], qs: [1.10, 1.05, 1.35, 1.75, 1.50, 1.30, 1.20, 1.28, 1.45, 0.92]),
             preampDb: 0.0, autoPreamp: true, bassBoostPercent: 10, virtualizerPercent: 22, limiterEnabled: true, stageMode: "DUAL_PRE_POST"
         ),
-        // 18. Call Clarity & Voice Boost
+        // Call Clarity & Voice Boost
         MenuBarPreset(
             id: "call_voice_clarity",
             name: "Call Clarity & Voice Boost",

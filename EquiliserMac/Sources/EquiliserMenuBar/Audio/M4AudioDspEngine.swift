@@ -4,9 +4,7 @@ import AVFoundation
 import CoreAudio
 import Foundation
 
-/// Ultra-lightweight Apple Silicon M4 AVAudioEngine graph with zero-idle CPU enforcement.
-/// Connects AVAudioUnitEQ (10 ISO parametric bands) into Apple's hardware-accelerated
-/// kAudioUnitSubType_DynamicsProcessor (-0.1 dBFS brickwall ceiling + call-voice control).
+/// Apple Silicon AVAudioEngine graph combining 10-band parametric EQ with kAudioUnitSubType_DynamicsProcessor.
 public final class M4AudioDspEngine: ObservableObject {
     @Published public private(set) var spectrumLevels: [Float] = Array(repeating: 0, count: 16)
     @Published public private(set) var activeOutputDevice: String = "MacBook Air M4 Speakers"
@@ -119,8 +117,7 @@ public final class M4AudioDspEngine: ObservableObject {
         dynamicsNode.bypass = !limiterEnabled && !callClarityActive
     }
 
-    /// Installs the lightweight vDSP FFT tap ONLY while the Menu Bar popover is visible on screen.
-    /// Closing the popover immediately calls removeTap(onBus: 0) for 0.0% idle CPU/GPU wakeups.
+    /// Attaches a time-domain level tap while the Menu Bar popover is visible and removes it on close.
     public func setPopoverVisible(_ visible: Bool, dspEnabled: Bool) {
         popoverVisible = visible
         if visible && dspEnabled {

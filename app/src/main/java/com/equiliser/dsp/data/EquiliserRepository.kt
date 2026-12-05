@@ -5,7 +5,10 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.equiliser.dsp.audio.memoryKey
 import com.equiliser.dsp.model.AppBackgroundTheme
+import com.equiliser.dsp.model.ConnectedAudioOutput
+import com.equiliser.dsp.model.DeviceAudioMemory
 import com.equiliser.dsp.model.EdgeColorTheme
 import com.equiliser.dsp.model.EdgeTriggerMode
 import com.equiliser.dsp.model.EqPreset
@@ -15,6 +18,7 @@ import com.equiliser.dsp.model.OutputDeviceProfile
 import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerPalette
 import com.equiliser.dsp.model.VisualizerStyle
+import com.equiliser.dsp.preset.AutoEqDatabase
 import com.equiliser.dsp.preset.BuiltInPresets
 import com.equiliser.dsp.security.EncryptedPreferenceVault
 import com.google.gson.Gson
@@ -130,6 +134,17 @@ class EquiliserRepository(private val appContext: Context) {
             OutputDeviceProfile.BLUETOOTH.key to OutputDeviceProfile.BLUETOOTH.defaultPresetId
         ) + migratedMap
 
+        val cleanDeviceMemory = (cfg.deviceProfileMemory ?: emptyMap()).mapValues { (_, mem) ->
+            mem.copy(
+                presetId = BuiltInPresets.resolveCanonicalId(mem.presetId),
+                autoEqProfileId = AutoEqDatabase.profileForId(mem.autoEqProfileId)?.id,
+                binauralRoomSizePercent = mem.binauralRoomSizePercent.coerceIn(0f, 100f),
+                binauralSurroundIntensityPercent = mem.binauralSurroundIntensityPercent.coerceIn(0f, 100f),
+                subBassPunchPercent = mem.subBassPunchPercent.coerceIn(0f, 100f),
+                fidelityEnhancerPercent = mem.fidelityEnhancerPercent.coerceIn(0f, 100f)
+            )
+        }
+
         val canonicalActiveId = BuiltInPresets.resolveCanonicalId(
             if (cfg.activePresetId.isNullOrBlank()) "harman_over_ear_2018" else cfg.activePresetId
         )
@@ -153,6 +168,11 @@ class EquiliserRepository(private val appContext: Context) {
         val cleanOrbitSpeed = if (cfg.orbit3dSpeedHz <= 0.01f) 0.14f else cfg.orbit3dSpeedHz.coerceIn(0.05f, 0.50f)
         val cleanOrbitDepth = if (cfg.orbit3dDepthPercent <= 1f) 80f else cfg.orbit3dDepthPercent.coerceIn(15f, 100f)
         val cleanBalance = cfg.stereoBalance.coerceIn(-100f, 100f)
+        val cleanRoom = if (cfg.binauralRoomSizePercent < 0f) 40f else cfg.binauralRoomSizePercent.coerceIn(0f, 100f)
+        val cleanSurround = if (cfg.binauralSurroundIntensityPercent < 0f) 60f else cfg.binauralSurroundIntensityPercent.coerceIn(0f, 100f)
+        val cleanPunch = cfg.subBassPunchPercent.coerceIn(0f, 100f)
+        val cleanFidelity = cfg.fidelityEnhancerPercent.coerceIn(0f, 100f)
+        val cleanAutoEq = AutoEqDatabase.profileForId(cfg.autoEqProfileId)?.id
 
         return cfg.copy(
             activePresetId = canonicalActiveId,
@@ -160,8 +180,14 @@ class EquiliserRepository(private val appContext: Context) {
             orbit3dSpeedHz = cleanOrbitSpeed,
             orbit3dDepthPercent = cleanOrbitDepth,
             stereoBalance = cleanBalance,
+            binauralRoomSizePercent = cleanRoom,
+            binauralSurroundIntensityPercent = cleanSurround,
+            subBassPunchPercent = cleanPunch,
+            fidelityEnhancerPercent = cleanFidelity,
+            autoEqProfileId = cleanAutoEq,
             customPresets = cfg.customPresets ?: emptyList(),
             devicePresetMap = mergedDeviceMap,
+            deviceProfileMemory = cleanDeviceMemory,
             stageMode = cfg.stageMode ?: EqStageMode.DUAL_PRE_POST,
             backgroundTheme = cfg.backgroundTheme ?: AppBackgroundTheme.AMOLED_PITCH_BLACK,
             customBackgroundPrimaryArgb = cleanBgPrimary,
@@ -184,6 +210,26 @@ class EquiliserRepository(private val appContext: Context) {
             edgeCustomStop3Argb = cleanCustomStop3,
             edgeBassColorArgb = cleanBassColor,
             edgeVocalColorArgb = cleanVocalColor
+        )
+    }
+
+    private fun snapshotDeviceMemory(cfg: PersistedDspConfig): DeviceAudioMemory = DeviceAudioMemory(
+        presetId = cfg.activePresetId,
+        autoEqProfileId = cfg.autoEqProfileId,
+        binaural3dEnabled = cfg.binaural3dEnabled,
+        binauralRoomSizePercent = cfg.binauralRoomSizePercent,
+        binauralSurroundIntensityPercent = cfg.binauralSurroundIntensityPercent,
+        subBassPunchPercent = cfg.subBassPunchPercent,
+        fidelityEnhancerPercent = cfg.fidelityEnhancerPercent,
+        nightModeEnabled = cfg.nightModeEnabled
+    )
+
+    fun withSavedDeviceMemory(cfg: PersistedDspConfig, output: ConnectedAudioOutput?): PersistedDspConfig {
+        if (output == null) return cfg
+        val key = output.memoryKey()
+        return cfg.copy(
+            devicePresetMap = cfg.devicePresetMap + (output.profile.key to cfg.activePresetId),
+            deviceProfileMemory = cfg.deviceProfileMemory + (key to snapshotDeviceMemory(cfg))
         )
     }
 
@@ -217,31 +263,54 @@ class EquiliserRepository(private val appContext: Context) {
         return BuiltInPresets.findById(presetId) ?: customPresets.firstOrNull { it.id == presetId }
     }
 
-    suspend fun applyPreset(presetId: String, currentOutputProfile: OutputDeviceProfile?) {
+    suspend fun applyPreset(presetId: String, currentOutput: ConnectedAudioOutput?) {
         updateConfig { current ->
             val preset = findPreset(presetId, current.customPresets) ?: return@updateConfig current
-            val updatedDeviceMap = if (currentOutputProfile != null) {
-                current.devicePresetMap + (currentOutputProfile.key to preset.id)
+            val next = if (!preset.isBuiltIn) {
+                current.copy(
+                    activePresetId = preset.id,
+                    autoGenrePresetMode = false,
+                    isModifiedFromPreset = false,
+                    bands = preset.bands.map { it.clamped() },
+                    preampDb = preset.preampDb,
+                    autoPreamp = preset.autoPreamp,
+                    bassBoostPercent = preset.bassBoostPercent,
+                    virtualizerPercent = preset.virtualizerPercent,
+                    orbit3dEnabled = preset.orbit3dEnabled,
+                    orbit3dSpeedHz = preset.orbit3dSpeedHz,
+                    orbit3dDepthPercent = preset.orbit3dDepthPercent,
+                    stereoBalance = preset.stereoBalance,
+                    binaural3dEnabled = preset.binaural3dEnabled,
+                    binauralRoomSizePercent = preset.binauralRoomSizePercent,
+                    binauralSurroundIntensityPercent = preset.binauralSurroundIntensityPercent,
+                    subBassPunchPercent = preset.subBassPunchPercent,
+                    fidelityEnhancerPercent = preset.fidelityEnhancerPercent,
+                    nightModeEnabled = preset.nightModeEnabled,
+                    limiterEnabled = preset.limiterEnabled,
+                    stageMode = preset.stageMode
+                )
             } else {
-                current.devicePresetMap
+                current.copy(
+                    activePresetId = preset.id,
+                    autoGenrePresetMode = false,
+                    isModifiedFromPreset = false,
+                    bands = preset.bands.map { it.clamped() },
+                    preampDb = preset.preampDb,
+                    autoPreamp = preset.autoPreamp,
+                    bassBoostPercent = preset.bassBoostPercent,
+                    virtualizerPercent = preset.virtualizerPercent,
+                    limiterEnabled = preset.limiterEnabled,
+                    stageMode = preset.stageMode
+                )
             }
-            current.copy(
-                activePresetId = preset.id,
-                autoGenrePresetMode = false,
-                isModifiedFromPreset = false,
-                bands = preset.bands.map { it.clamped() },
-                preampDb = preset.preampDb,
-                autoPreamp = preset.autoPreamp,
-                bassBoostPercent = preset.bassBoostPercent,
-                virtualizerPercent = preset.virtualizerPercent,
-                limiterEnabled = preset.limiterEnabled,
-                stageMode = preset.stageMode,
-                devicePresetMap = updatedDeviceMap
-            )
+            withSavedDeviceMemory(next, currentOutput)
         }
     }
 
     suspend fun applyAutoDetectedPreset(presetId: String) {
+        val snapshot = configFlow.value
+        if (!snapshot.autoGenrePresetMode || !snapshot.dspEnabled) return
+        if (snapshot.activePresetId == presetId && !snapshot.isModifiedFromPreset) return
         updateConfig { current ->
             if (!current.autoGenrePresetMode || !current.dspEnabled) return@updateConfig current
             val preset = findPreset(presetId, current.customPresets) ?: return@updateConfig current
@@ -262,16 +331,35 @@ class EquiliserRepository(private val appContext: Context) {
         }
     }
 
-    suspend fun onOutputDeviceChanged(profile: OutputDeviceProfile) {
+    suspend fun setOnboardingCompleted(completed: Boolean = true) {
+        if (configFlow.value.hasCompletedOnboarding == completed) return
         updateConfig { current ->
+            current.copy(hasCompletedOnboarding = completed)
+        }
+    }
+
+    suspend fun onOutputDeviceChanged(
+        previousOutput: ConnectedAudioOutput?,
+        newOutput: ConnectedAudioOutput
+    ) {
+        updateConfig { rawCurrent ->
+            val current = withSavedDeviceMemory(rawCurrent, previousOutput)
             if (!current.autoDeviceSwitch || current.autoGenrePresetMode) return@updateConfig current
-            val targetId = current.devicePresetMap[profile.key] ?: profile.defaultPresetId
+
+            val savedMemory = current.deviceProfileMemory[newOutput.memoryKey()]
+            val targetId = savedMemory?.presetId
+                ?: current.devicePresetMap[newOutput.profile.key]
+                ?: newOutput.profile.defaultPresetId
             val preset = findPreset(targetId, current.customPresets)
-                ?: BuiltInPresets.findById(profile.defaultPresetId)
+                ?: BuiltInPresets.findById(newOutput.profile.defaultPresetId)
                 ?: return@updateConfig current
-            if (current.activePresetId == preset.id && !current.isModifiedFromPreset) {
-                return@updateConfig current
+
+            val resolvedAutoEq = if (newOutput.profile == OutputDeviceProfile.SPEAKER) {
+                null
+            } else {
+                savedMemory?.autoEqProfileId
             }
+
             current.copy(
                 activePresetId = preset.id,
                 isModifiedFromPreset = false,
@@ -280,6 +368,13 @@ class EquiliserRepository(private val appContext: Context) {
                 autoPreamp = preset.autoPreamp,
                 bassBoostPercent = preset.bassBoostPercent,
                 virtualizerPercent = preset.virtualizerPercent,
+                autoEqProfileId = resolvedAutoEq,
+                binaural3dEnabled = savedMemory?.binaural3dEnabled ?: current.binaural3dEnabled,
+                binauralRoomSizePercent = savedMemory?.binauralRoomSizePercent ?: current.binauralRoomSizePercent,
+                binauralSurroundIntensityPercent = savedMemory?.binauralSurroundIntensityPercent ?: current.binauralSurroundIntensityPercent,
+                subBassPunchPercent = savedMemory?.subBassPunchPercent ?: current.subBassPunchPercent,
+                fidelityEnhancerPercent = savedMemory?.fidelityEnhancerPercent ?: current.fidelityEnhancerPercent,
+                nightModeEnabled = savedMemory?.nightModeEnabled ?: current.nightModeEnabled,
                 limiterEnabled = preset.limiterEnabled,
                 stageMode = preset.stageMode
             )
@@ -319,7 +414,7 @@ class EquiliserRepository(private val appContext: Context) {
     suspend fun saveCustomPreset(
         name: String,
         subtitle: String = "User tuned custom 10-band DSP profile",
-        currentOutputProfile: OutputDeviceProfile?
+        currentOutput: ConnectedAudioOutput?
     ): EqPreset {
         val newId = "custom_" + UUID.randomUUID().toString().take(8)
         var createdPreset: EqPreset? = null
@@ -335,33 +430,33 @@ class EquiliserRepository(private val appContext: Context) {
                 autoPreamp = current.autoPreamp,
                 bassBoostPercent = current.bassBoostPercent,
                 virtualizerPercent = current.virtualizerPercent,
+                orbit3dEnabled = current.orbit3dEnabled,
+                orbit3dSpeedHz = current.orbit3dSpeedHz,
+                orbit3dDepthPercent = current.orbit3dDepthPercent,
+                stereoBalance = current.stereoBalance,
+                binaural3dEnabled = current.binaural3dEnabled,
+                binauralRoomSizePercent = current.binauralRoomSizePercent,
+                binauralSurroundIntensityPercent = current.binauralSurroundIntensityPercent,
+                subBassPunchPercent = current.subBassPunchPercent,
+                fidelityEnhancerPercent = current.fidelityEnhancerPercent,
+                nightModeEnabled = current.nightModeEnabled,
                 limiterEnabled = current.limiterEnabled,
                 stageMode = current.stageMode
             )
             createdPreset = preset
-            val updatedMap = if (currentOutputProfile != null) {
-                current.devicePresetMap + (currentOutputProfile.key to preset.id)
-            } else {
-                current.devicePresetMap
-            }
-            current.copy(
+            val next = current.copy(
                 activePresetId = preset.id,
                 isModifiedFromPreset = false,
-                customPresets = current.customPresets + preset,
-                devicePresetMap = updatedMap
+                customPresets = current.customPresets + preset
             )
+            withSavedDeviceMemory(next, currentOutput)
         }
         return createdPreset!!
     }
 
-    suspend fun addImportedPreset(preset: EqPreset, currentOutputProfile: OutputDeviceProfile?) {
+    suspend fun addImportedPreset(preset: EqPreset, currentOutput: ConnectedAudioOutput?) {
         updateConfig { current ->
-            val updatedMap = if (currentOutputProfile != null) {
-                current.devicePresetMap + (currentOutputProfile.key to preset.id)
-            } else {
-                current.devicePresetMap
-            }
-            current.copy(
+            val next = current.copy(
                 activePresetId = preset.id,
                 isModifiedFromPreset = false,
                 bands = preset.bands.map { it.clamped() },
@@ -371,9 +466,9 @@ class EquiliserRepository(private val appContext: Context) {
                 virtualizerPercent = preset.virtualizerPercent,
                 limiterEnabled = preset.limiterEnabled,
                 stageMode = preset.stageMode,
-                customPresets = current.customPresets + preset,
-                devicePresetMap = updatedMap
+                customPresets = current.customPresets + preset
             )
+            withSavedDeviceMemory(next, currentOutput)
         }
     }
 
@@ -389,7 +484,7 @@ class EquiliserRepository(private val appContext: Context) {
         }
     }
 
-    suspend fun duplicatePreset(sourcePresetId: String, currentOutputProfile: OutputDeviceProfile?) {
+    suspend fun duplicatePreset(sourcePresetId: String, currentOutput: ConnectedAudioOutput?) {
         updateConfig { current ->
             val source = findPreset(sourcePresetId, current.customPresets) ?: return@updateConfig current
             val copyPreset = source.copy(
@@ -398,17 +493,12 @@ class EquiliserRepository(private val appContext: Context) {
                 category = "Custom",
                 isBuiltIn = false
             )
-            val updatedMap = if (currentOutputProfile != null) {
-                current.devicePresetMap + (currentOutputProfile.key to copyPreset.id)
-            } else {
-                current.devicePresetMap
-            }
-            current.copy(
+            val next = current.copy(
                 activePresetId = copyPreset.id,
                 isModifiedFromPreset = false,
-                customPresets = current.customPresets + copyPreset,
-                devicePresetMap = updatedMap
+                customPresets = current.customPresets + copyPreset
             )
+            withSavedDeviceMemory(next, currentOutput)
         }
     }
 
@@ -420,12 +510,16 @@ class EquiliserRepository(private val appContext: Context) {
             val cleanedDeviceMap = current.devicePresetMap.mapValues { (k, v) ->
                 if (v == presetId) OutputDeviceProfile.fromKey(k).defaultPresetId else v
             }
+            val cleanedDeviceMemory = current.deviceProfileMemory.mapValues { (_, mem) ->
+                if (mem.presetId == presetId) mem.copy(presetId = fallbackPreset.id) else mem
+            }
             current.copy(
                 activePresetId = fallbackPreset.id,
                 isModifiedFromPreset = false,
                 bands = if (current.activePresetId == presetId) fallbackPreset.bands else current.bands,
                 customPresets = remaining,
-                devicePresetMap = cleanedDeviceMap
+                devicePresetMap = cleanedDeviceMap,
+                deviceProfileMemory = cleanedDeviceMemory
             )
         }
     }
@@ -433,11 +527,12 @@ class EquiliserRepository(private val appContext: Context) {
     fun exportBackupJson(): String {
         val current = configFlow.value
         val payload = EquiliserBackupPayload(
-            version = 4,
+            version = 5,
             exportedAtEpochMs = System.currentTimeMillis(),
             activePresetId = current.activePresetId,
             autoDeviceSwitch = current.autoDeviceSwitch,
             devicePresetMap = current.devicePresetMap,
+            deviceProfileMemory = current.deviceProfileMemory,
             customPresets = current.customPresets,
             currentConfig = current
         )
@@ -459,10 +554,13 @@ class EquiliserRepository(private val appContext: Context) {
                 val existingIds = current.customPresets.map { it.id }.toSet()
                 val deduplicated = incomingPresets.filterNot { it.id in existingIds }
                 val base = if (parsed.currentConfig != null) sanitizeConfig(parsed.currentConfig) else current
-                base.copy(
-                    customPresets = current.customPresets + deduplicated,
-                    devicePresetMap = current.devicePresetMap + (parsed.devicePresetMap ?: emptyMap()),
-                    autoDeviceSwitch = parsed.autoDeviceSwitch
+                sanitizeConfig(
+                    base.copy(
+                        customPresets = current.customPresets + deduplicated,
+                        devicePresetMap = current.devicePresetMap + (parsed.devicePresetMap ?: emptyMap()),
+                        deviceProfileMemory = current.deviceProfileMemory + (parsed.deviceProfileMemory ?: emptyMap()),
+                        autoDeviceSwitch = parsed.autoDeviceSwitch
+                    )
                 )
             }
             incomingPresets.size

@@ -16,6 +16,9 @@ let package = Package(
         .executableTarget(
             name: "EquiliserMac",
             path: "Sources/EquiliserMac",
+            swiftSettings: [
+                .unsafeFlags(["-O", "-whole-module-optimization", "-gnone"], .when(configuration: .release))
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
@@ -24,8 +27,10 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("Accelerate"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("Security"),
                 .linkedFramework("ServiceManagement"),
-                .linkedFramework("UniformTypeIdentifiers")
+                .linkedFramework("UniformTypeIdentifiers"),
+                .unsafeFlags(["-Xlinker", "-dead_strip"], .when(configuration: .release))
             ]
         )
     ]

@@ -32,7 +32,5 @@
     <true/>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Equiliser Pro accesses CoreAudio virtual loopback or microphone input only when enabled for real-time Apple Silicon equalization.</string>
 </dict>
 </plist>

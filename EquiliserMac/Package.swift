@@ -16,6 +16,9 @@ let package = Package(
         .executableTarget(
             name: "EquiliserMenuBar",
             path: "Sources/EquiliserMenuBar",
+            swiftSettings: [
+                .unsafeFlags(["-O", "-whole-module-optimization", "-gnone"], .when(configuration: .release))
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
@@ -23,8 +26,10 @@ let package = Package(
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("Accelerate"),
+                .linkedFramework("Security"),
                 .linkedFramework("ServiceManagement"),
-                .linkedFramework("UniformTypeIdentifiers")
+                .linkedFramework("UniformTypeIdentifiers"),
+                .unsafeFlags(["-Xlinker", "-dead_strip"], .when(configuration: .release))
             ]
         )
     ]

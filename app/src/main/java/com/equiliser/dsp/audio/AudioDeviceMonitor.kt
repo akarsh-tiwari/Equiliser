@@ -13,13 +13,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+fun ConnectedAudioOutput.memoryKey(): String =
+    "${profile.key}:${deviceName.trim().lowercase()}"
+
 /**
- * Real-time output audio routing monitor for Bluetooth (A2DP / LE Audio),
- * Moto G82 3.5mm Wired Headphones / USB-C DAC, and Built-in Stereo Speakers.
+ * Real-time output routing monitor for Bluetooth (A2DP / LE Audio),
+ * wired 3.5mm / USB-C DAC headphones, and built-in stereo speakers.
  */
 class AudioDeviceMonitor(
     context: Context,
-    private val onProfileChanged: ((OutputDeviceProfile) -> Unit)? = null
+    private val onOutputChanged: ((previous: ConnectedAudioOutput?, current: ConnectedAudioOutput) -> Unit)? = null
 ) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -28,7 +31,7 @@ class AudioDeviceMonitor(
     private val _currentOutput = MutableStateFlow(resolveActiveOutput())
     val currentOutput: StateFlow<ConnectedAudioOutput> = _currentOutput.asStateFlow()
 
-    private var lastDispatchedProfile: OutputDeviceProfile? = null
+    private var lastDispatchedOutput: ConnectedAudioOutput? = null
     private var registered = false
 
     private val callback = object : AudioDeviceCallback() {
@@ -57,11 +60,11 @@ class AudioDeviceMonitor(
     fun refresh() {
         val resolved = resolveActiveOutput()
         _currentOutput.value = resolved
-        if (lastDispatchedProfile != resolved.profile) {
-            val hadPrevious = lastDispatchedProfile != null
-            lastDispatchedProfile = resolved.profile
-            if (hadPrevious) {
-                onProfileChanged?.invoke(resolved.profile)
+        val previous = lastDispatchedOutput
+        if (previous?.memoryKey() != resolved.memoryKey()) {
+            lastDispatchedOutput = resolved
+            if (previous != null) {
+                onOutputChanged?.invoke(previous, resolved)
             }
         }
     }
@@ -71,7 +74,6 @@ class AudioDeviceMonitor(
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         }.getOrNull() ?: emptyArray()
 
-        // Priority 1: Bluetooth A2DP / BLE Audio
         val btDevice = outputs.firstOrNull { isBluetoothOutput(it.type) }
         if (btDevice != null) {
             val productName = runCatching { btDevice.productName?.toString()?.trim() }.getOrNull()
@@ -86,22 +88,26 @@ class AudioDeviceMonitor(
             )
         }
 
-        // Priority 2: Wired 3.5mm Headset / Headphones / USB DAC
         val wiredDevice = outputs.firstOrNull { isWiredOutput(it.type) }
         if (wiredDevice != null) {
             val isUsb = wiredDevice.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
                 wiredDevice.type == AudioDeviceInfo.TYPE_USB_DEVICE
-            val label = if (isUsb) "USB-C DAC / Headphones" else "Wired 3.5mm Headphones"
+            val productName = runCatching { wiredDevice.productName?.toString()?.trim() }.getOrNull()
+            val baseLabel = if (isUsb) "USB-C DAC / Headphones" else "Wired 3.5mm Headphones"
+            val label = if (isUsb && !productName.isNullOrBlank() && !productName.equals(Build.MODEL, ignoreCase = true)) {
+                "USB-C • $productName"
+            } else {
+                baseLabel
+            }
             return ConnectedAudioOutput(
                 profile = OutputDeviceProfile.WIRED_HEADPHONES,
                 deviceName = label
             )
         }
 
-        // Priority 3: Built-in Phone Stereo Speaker
         return ConnectedAudioOutput(
             profile = OutputDeviceProfile.SPEAKER,
-            deviceName = "Phone Stereo Speaker"
+            deviceName = "Built-in Stereo Speaker"
         )
     }
 

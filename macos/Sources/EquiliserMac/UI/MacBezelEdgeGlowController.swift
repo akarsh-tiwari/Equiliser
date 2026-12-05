@@ -24,10 +24,7 @@ private struct BezelOverlayContentView: View {
     }
 }
 
-/// Optional click-through full-screen Liquid Retina bezel border light for M-Series MacBooks.
-/// Attaches ONLY while audio is actively playing AND user enabled `edgeOverlayOverOtherApps`;
-/// updates lightweight ObservableObject state in-place (never recreates NSHostingView) and
-/// detaches immediately on pause or window close so zero background GPU/CPU work lingers.
+/// Click-through full-screen bezel border overlay controller attached during active audio playback.
 @MainActor
 public final class MacBezelEdgeGlowController {
 

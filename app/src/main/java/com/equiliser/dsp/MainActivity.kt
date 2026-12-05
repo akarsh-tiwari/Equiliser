@@ -20,11 +20,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.equiliser.dsp.security.RuntimeIntegrityGuard
 import com.equiliser.dsp.service.EquiliserDspService
 import com.equiliser.dsp.ui.EquiliserScreen
 import com.equiliser.dsp.ui.theme.EquiliserTheme
 import com.equiliser.dsp.ui.theme.resolveThemeTokens
 import com.equiliser.dsp.viewmodel.EquiliserViewModel
+import kotlin.system.exitProcess
 
 class MainActivity : ComponentActivity() {
 
@@ -37,7 +39,7 @@ class MainActivity : ComponentActivity() {
         if (granted) {
             viewModel.showBanner("Live hardware FFT audio capture enabled")
         } else {
-            viewModel.showBanner("Using smart EQ-reactive visualizer pulse")
+            viewModel.showBanner("Using EQ-reactive visualizer pulse")
         }
     }
 
@@ -74,6 +76,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val app = application as EquiliserApp
+        if (!BuildConfig.DEBUG && RuntimeIntegrityGuard.verify(this).isCompromised) {
+            finishAffinity()
+            exitProcess(0)
+        }
+
         app.ensureSessionActive()
         val initialCfg = app.repository.configFlow.value
         if (!initialCfg.permanentBackgroundMode) {
@@ -160,7 +167,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.setUiForegroundVisible(true)
         viewModel.refreshEnvironment(this)
+    }
+
+    override fun onPause() {
+        viewModel.setUiForegroundVisible(false)
+        super.onPause()
     }
 
     override fun onStop() {

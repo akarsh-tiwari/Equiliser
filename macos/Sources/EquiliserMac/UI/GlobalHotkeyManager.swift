@@ -1,8 +1,7 @@
 import Carbon
 import Foundation
 
-/// Global system-wide hotkey manager using Carbon `RegisterEventHotKey`.
-/// Works across all macOS apps with ZERO Accessibility permission prompts.
+/// System-wide Carbon `RegisterEventHotKey` shortcut controller requiring no Accessibility prompt.
 public final class GlobalHotkeyManager {
 
     public enum Action: UInt32, CaseIterable {

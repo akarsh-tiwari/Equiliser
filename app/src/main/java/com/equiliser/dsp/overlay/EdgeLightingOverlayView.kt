@@ -253,7 +253,7 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
         val bassSolid = cfg.edgeBassColorArgb.toInt() or -0x1000000
         val vocalSolid = cfg.edgeVocalColorArgb.toInt() or -0x1000000
 
-        // 1. Lightweight Zero-Blur Outer Neon Halo (hardware stroke, zero full-screen blur overdraw)
+        // Outer translucent halo stroke
         if (haloScale > 0.08f) {
             if (isSplitMode) {
                 haloPaint.shader = null
@@ -266,7 +266,7 @@ class EdgeLightingOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(borderRect, cornerRad, cornerRad, haloPaint)
         }
 
-        // 2. Crisp 4-Sided Core Perimeter Line (continuous rounded frame, zero corner dots)
+        // Core 4-sided perimeter frame
         if (isSplitMode) {
             corePaint.shader = null
             corePaint.color = vocalSolid

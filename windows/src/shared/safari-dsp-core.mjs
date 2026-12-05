@@ -1,6 +1,3 @@
-// Equiliser DSP Core — Universal Apple Silicon Safari WebKit & Cross-Platform Engine (v2.2.0)
-// Shared by Safari Web Extension, Safari Hi-Res Web Studio, and automated test suite.
-
 export const ISO_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 export const ISO_SHORT_LABELS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 export const ISO_FULL_LABELS = [
@@ -404,6 +401,17 @@ export function defaultConfig() {
     autoPreamp: true,
     bassBoostPercent: m4.bassBoostPercent,
     virtualizerPercent: m4.virtualizerPercent,
+    orbit3dEnabled: false,
+    orbit3dSpeedHz: 0.14,
+    orbit3dDepthPercent: 80,
+    stereoBalance: 0,
+    binaural3dEnabled: false,
+    binauralRoomSizePercent: 40,
+    binauralSurroundIntensityPercent: 60,
+    subBassPunchPercent: 0,
+    fidelityEnhancerPercent: 0,
+    nightModeEnabled: false,
+    autoEqProfileId: null,
     limiterEnabled: true,
     mbcEnabled: true,
     stageMode: m4.stageMode,
@@ -437,6 +445,8 @@ export function defaultConfig() {
       BLUETOOTH: "airpods_pro_2_adaptive",
       USB_DAC: "crinacle_ief_sub"
     },
+    deviceProfileMemory: {},
+    siteProfileMemory: {},
     customPresets: []
   };
 }
@@ -470,6 +480,10 @@ export function sanitizeConfig(raw) {
     preampDb: Math.max(-15, Math.min(15, Number(raw.preampDb) || 0)),
     bassBoostPercent: Math.max(0, Math.min(100, Number(raw.bassBoostPercent) || 0)),
     virtualizerPercent: Math.max(0, Math.min(100, Number(raw.virtualizerPercent) || 0)),
+    orbit3dEnabled: Boolean(raw.orbit3dEnabled),
+    orbit3dSpeedHz: Math.max(0.05, Math.min(0.5, raw.orbit3dSpeedHz !== undefined ? Number(raw.orbit3dSpeedHz) : 0.14)),
+    orbit3dDepthPercent: Math.max(0, Math.min(100, raw.orbit3dDepthPercent !== undefined ? Number(raw.orbit3dDepthPercent) : 80)),
+    stereoBalance: Math.max(-100, Math.min(100, Number(raw.stereoBalance) || 0)),
     binaural3dEnabled: Boolean(raw.binaural3dEnabled),
     binauralRoomSizePercent: Math.max(0, Math.min(100, raw.binauralRoomSizePercent !== undefined ? Number(raw.binauralRoomSizePercent) : 40)),
     binauralSurroundIntensityPercent: Math.max(0, Math.min(100, raw.binauralSurroundIntensityPercent !== undefined ? Number(raw.binauralSurroundIntensityPercent) : 60)),
@@ -477,6 +491,8 @@ export function sanitizeConfig(raw) {
     fidelityEnhancerPercent: Math.max(0, Math.min(100, Number(raw.fidelityEnhancerPercent) || 0)),
     nightModeEnabled: Boolean(raw.nightModeEnabled),
     autoEqProfileId: typeof raw.autoEqProfileId === "string" && raw.autoEqProfileId ? raw.autoEqProfileId : null,
+    deviceProfileMemory: raw.deviceProfileMemory && typeof raw.deviceProfileMemory === "object" ? raw.deviceProfileMemory : {},
+    siteProfileMemory: raw.siteProfileMemory && typeof raw.siteProfileMemory === "object" ? raw.siteProfileMemory : {},
     customPresets: Array.isArray(raw.customPresets) ? raw.customPresets : []
   };
 }
@@ -489,21 +505,35 @@ export const AUTOEQ_HEADPHONE_PROFILES = [
   aq("apple_airpods_pro_2", "Apple", "AirPods Pro 2 (USB-C / Lightning)", "TWS", -2.5, [1.8, 0.6, -1.4, -1.8, 0.2, 1.4, 2.2, 2.0, -1.2, 1.4]),
   aq("apple_airpods_pro_1", "Apple", "AirPods Pro (1st Gen)", "TWS", -3.2, [3.2, 1.4, -1.2, -1.6, 0.5, 1.8, 2.6, 2.2, -1.6, 1.8]),
   aq("apple_airpods_max", "Apple", "AirPods Max", "Over-Ear", -3.6, [2.2, 0.8, -1.6, -1.4, 0.6, 1.6, 3.2, 3.4, -0.8, 2.0]),
+  aq("apple_airpods_4", "Apple", "AirPods 4 (ANC)", "TWS", -3.0, [3.4, 1.6, -1.8, -1.2, 0.4, 1.2, 2.4, 2.1, -1.0, 1.5]),
+  aq("apple_earpods", "Apple", "EarPods (USB-C / 3.5mm)", "In-Ear", -4.2, [4.6, 2.4, -1.4, -2.0, 0.8, 1.6, 2.8, 2.2, -1.4, 2.4]),
   aq("sony_wh1000xm5", "Sony", "WH-1000XM5", "Over-Ear", -4.5, [1.2, -1.8, -4.2, -3.4, 0.6, 2.2, 3.8, 3.4, -0.6, 2.6]),
   aq("sony_wh1000xm4", "Sony", "WH-1000XM4", "Over-Ear", -5.2, [0.6, -2.6, -5.0, -3.8, 0.8, 2.4, 4.2, 3.6, -1.0, 2.8]),
   aq("sony_wf1000xm5", "Sony", "WF-1000XM5", "TWS", -3.8, [1.8, -0.6, -2.8, -2.4, 0.5, 1.8, 3.2, 3.0, -1.2, 2.2]),
+  aq("sony_wf1000xm4", "Sony", "WF-1000XM4", "TWS", -4.0, [1.4, -1.2, -3.2, -2.6, 0.4, 1.6, 3.6, 3.4, -0.8, 2.4]),
   aq("bose_qc_ultra", "Bose", "QuietComfort Ultra Headphones", "Over-Ear", -3.4, [1.0, -1.2, -2.8, -2.2, 0.4, 1.8, 2.8, 2.6, -1.2, 1.8]),
   aq("bose_qc45", "Bose", "QuietComfort 45", "Over-Ear", -3.8, [2.4, 0.8, -1.8, -1.6, 0.2, 1.4, 2.4, -1.6, -2.4, 1.6]),
+  aq("bose_qc_earbuds_2", "Bose", "QuietComfort Earbuds II", "TWS", -3.6, [0.8, -1.4, -3.2, -2.6, 0.6, 2.0, 3.0, 2.4, -1.0, 1.8]),
   aq("sennheiser_hd600", "Sennheiser", "HD 600", "Over-Ear", -4.8, [5.2, 3.6, 0.4, -1.2, -0.6, 0.4, 0.2, -1.4, 0.8, 2.4]),
   aq("sennheiser_hd650", "Sennheiser", "HD 650 / HD 6XX", "Over-Ear", -4.6, [5.0, 3.2, -0.4, -1.6, -0.4, 0.6, 1.2, 1.4, 1.6, 2.8]),
+  aq("sennheiser_hd560s", "Sennheiser", "HD 560S", "Over-Ear", -3.2, [3.4, 2.0, 0.2, -0.6, 0.0, 0.4, -0.8, -1.8, 0.4, 1.4]),
   aq("sennheiser_momentum_4", "Sennheiser", "Momentum 4 Wireless", "Over-Ear", -4.2, [0.4, -2.0, -3.8, -2.6, 0.6, 2.0, 3.2, 2.8, -0.8, 2.0]),
+  aq("sennheiser_ie200", "Sennheiser", "IE 200", "IEM", -2.8, [2.4, 1.2, -1.0, -1.2, 0.4, 1.4, 2.2, 1.6, -2.0, 1.4]),
   aq("oneplus_buds_pro_2", "OnePlus", "Buds Pro 2", "TWS", -4.0, [0.6, -1.6, -3.6, -2.8, 0.6, 2.0, 3.4, 2.8, -1.8, 1.6]),
+  aq("oneplus_buds_3", "OnePlus", "Buds 3", "TWS", -3.8, [0.8, -1.4, -3.2, -2.6, 0.8, 2.2, 3.2, 2.6, -1.4, 1.8]),
   aq("samsung_buds2_pro", "Samsung", "Galaxy Buds2 Pro", "TWS", -2.6, [1.6, 0.4, -1.4, -1.6, 0.4, 1.4, 2.0, 1.2, -2.2, 1.2]),
+  aq("samsung_buds3_pro", "Samsung", "Galaxy Buds3 Pro", "TWS", -2.8, [1.2, 0.2, -1.8, -1.8, 0.4, 1.6, 2.4, 1.8, -1.6, 1.4]),
   aq("nothing_ear_2", "Nothing", "Ear (2) / Ear (a)", "TWS", -3.4, [1.0, -1.0, -2.8, -2.4, 0.6, 2.0, 2.8, 2.2, -1.8, 1.6]),
   aq("boat_nirvana_ion", "boAt", "Nirvana Ion / Airdopes", "TWS", -5.0, [-0.8, -2.8, -4.6, -3.6, 0.8, 2.6, 4.0, 3.4, -1.6, 2.2]),
+  aq("boat_rockerz_450", "boAt", "Rockerz 450 / 550", "Over-Ear", -5.4, [-1.0, -3.2, -5.0, -4.0, 1.0, 2.8, 4.2, 3.6, -1.2, 2.4]),
   aq("beyerdynamic_dt770_80", "Beyerdynamic", "DT 770 Pro (80 Ohm)", "Over-Ear", -3.6, [2.8, 0.6, -1.4, 0.8, 1.4, 1.2, 1.8, -1.2, -3.6, -1.2]),
+  aq("beyerdynamic_dt990_250", "Beyerdynamic", "DT 990 Pro (250 Ohm)", "Over-Ear", -4.2, [4.0, 1.8, -1.6, -1.4, 0.8, 1.4, 2.0, -1.8, -4.4, -1.6]),
   aq("ath_m50x", "Audio-Technica", "ATH-M50x", "Over-Ear", -3.4, [1.4, -0.8, -2.6, -1.8, 0.8, 1.4, 2.2, 1.6, -2.0, 1.2]),
-  aq("moondrop_chu_2", "Moondrop", "Chu II", "IEM", -2.2, [1.4, 0.4, -1.2, -1.0, 0.4, 1.2, 1.8, 1.2, -1.4, 1.0])
+  aq("moondrop_chu_2", "Moondrop", "Chu II", "IEM", -2.2, [1.4, 0.4, -1.2, -1.0, 0.4, 1.2, 1.8, 1.2, -1.4, 1.0]),
+  aq("moondrop_blessing_3", "Moondrop", "Blessing 3", "IEM", -2.4, [2.2, 1.2, -0.4, -0.6, 0.2, 0.8, 1.2, 0.6, -1.2, 1.0]),
+  aq("kz_zs10_pro", "KZ", "ZS10 Pro", "IEM", -4.2, [1.2, -1.0, -2.6, -1.8, 1.2, 2.4, 1.6, -1.4, -3.4, 1.2]),
+  aq("beats_studio_pro", "Beats", "Studio Pro", "Over-Ear", -3.2, [1.8, 0.4, -1.8, -1.6, 0.6, 1.8, 2.8, 2.4, -0.8, 1.6]),
+  aq("jbl_tune_760nc", "JBL", "Tune 760NC / 770NC", "Over-Ear", -3.0, [1.4, -0.4, -2.0, -1.8, 0.4, 1.6, 2.4, 2.0, -1.2, 1.4])
 ];
 
 const AUTOEQ_BY_ID = new Map(AUTOEQ_HEADPHONE_PROFILES.map((p) => [p.id, p]));
@@ -522,7 +552,6 @@ export function searchAutoEqProfiles(query = "") {
   });
 }
 
-// RBJ Biquad Magnitude Evaluation (48 kHz Reference)
 export function peakingSectionCoeffs(centerHz, gainDb, qFactor, sampleRate = 48000) {
   if (Math.abs(gainDb) < 0.005) {
     return { b0: 1, b1: 0, b2: 0, a1: 0, a2: 0 };
@@ -585,11 +614,15 @@ export function evalSectionMagnitudeDb(s, freqHz, sampleRate = 48000) {
   return 10 * Math.log10(magSq);
 }
 
-export function compositeResponseCurve(bands, bassBoostPercent = 0, pointCount = 160, sampleRate = 48000) {
+export function compositeResponseCurve(bands, bassBoostPercent = 0, pointCount = 160, sampleRate = 48000, autoEqProfileId = null) {
   const shelf = subBassShelfCoeffs(bassBoostPercent, sampleRate);
   const peaks = (bands || [])
     .filter((b) => b.enabled !== false)
     .map((b) => peakingSectionCoeffs(b.frequencyHz, b.gainDb, b.qFactor, sampleRate));
+  const autoProfile = getAutoEqProfile(autoEqProfileId);
+  const autoPeaks = autoProfile
+    ? autoProfile.bandGainsDb.map((g, idx) => peakingSectionCoeffs(ISO_FREQUENCIES[idx], g, DEFAULT_Q, sampleRate))
+    : [];
 
   const lnMin = Math.log(20);
   const lnMax = Math.log(20000);
@@ -598,6 +631,9 @@ export function compositeResponseCurve(bands, bassBoostPercent = 0, pointCount =
     const t = i / Math.max(pointCount - 1, 1);
     const freqHz = Math.exp(lnMin + t * (lnMax - lnMin));
     let gainDb = evalSectionMagnitudeDb(shelf, freqHz, sampleRate);
+    for (const ap of autoPeaks) {
+      gainDb += evalSectionMagnitudeDb(ap, freqHz, sampleRate);
+    }
     for (const p of peaks) {
       gainDb += evalSectionMagnitudeDb(p, freqHz, sampleRate);
     }
@@ -606,8 +642,8 @@ export function compositeResponseCurve(bands, bassBoostPercent = 0, pointCount =
   return out;
 }
 
-export function maxPositivePeakDb(bands, bassBoostPercent = 0) {
-  const curve = compositeResponseCurve(bands, bassBoostPercent, 140);
+export function maxPositivePeakDb(bands, bassBoostPercent = 0, autoEqProfileId = null) {
+  const curve = compositeResponseCurve(bands, bassBoostPercent, 140, 48000, autoEqProfileId);
   let maxDb = 0;
   for (const pt of curve) {
     if (pt.gainDb > maxDb) maxDb = pt.gainDb;
@@ -615,16 +651,15 @@ export function maxPositivePeakDb(bands, bassBoostPercent = 0) {
   return maxDb;
 }
 
-export function effectivePreampDb(manualPreampDb, autoPreamp, bands, bassBoostPercent = 0) {
+export function effectivePreampDb(manualPreampDb, autoPreamp, bands, bassBoostPercent = 0, autoEqProfileId = null) {
   const clamped = Math.max(-15, Math.min(15, Number(manualPreampDb) || 0));
   if (!autoPreamp) return clamped;
-  const peak = maxPositivePeakDb(bands, bassBoostPercent);
+  const peak = maxPositivePeakDb(bands, bassBoostPercent, autoEqProfileId);
   const headroomCeiling = peak > 0.05 ? -(peak + 0.2) : 0;
   const safe = Math.min(clamped - (peak > 0.05 ? peak + 0.2 : 0), headroomCeiling);
   return Math.max(-24, Math.min(15, Math.round(safe * 10) / 10));
 }
 
-// AutoEQ Parser & Exporter (`GraphicEQ:` + Parametric APO)
 export function parseAutoEqText(rawText, suggestedName = "AutoEQ Import") {
   const trimmed = String(rawText || "").trim();
   if (!trimmed) {
@@ -882,8 +917,6 @@ export function mergeBackupPayload(currentConfig, rawJsonString) {
   return sanitizeConfig(base);
 }
 
-// Smart Auto Preset Mode — Real-Time Audio / Song Genre Classifier & Hysteresis Tracker
-
 function avgSlice(bins, start, endInclusive) {
   let sum = 0;
   let count = 0;
@@ -896,19 +929,31 @@ function avgSlice(bins, start, endInclusive) {
 }
 
 const AUTO_GENRE_PROTOTYPES = [
-  { id: "podcast_clear_speech",      sub: 0.10, midBass: 0.16, vocal: 0.42, presence: 0.21, air: 0.11, punch: 0.02, level: 0.22 },
-  { id: "sub_bass_cannon_808",       sub: 0.36, midBass: 0.24, vocal: 0.17, presence: 0.12, air: 0.11, punch: 0.07, level: 0.34 },
-  { id: "punchy_club_edm",           sub: 0.29, midBass: 0.23, vocal: 0.16, presence: 0.14, air: 0.18, punch: 0.07, level: 0.36 },
-  { id: "rock_metal_clarity",        sub: 0.17, midBass: 0.23, vocal: 0.21, presence: 0.23, air: 0.16, punch: 0.05, level: 0.33 },
-  { id: "acoustic_ghazal_unplugged", sub: 0.12, midBass: 0.18, vocal: 0.30, presence: 0.19, air: 0.21, punch: 0.02, level: 0.24 },
-  { id: "lofi_chill_fletcher",       sub: 0.26, midBass: 0.28, vocal: 0.23, presence: 0.13, air: 0.10, punch: 0.03, level: 0.16 },
-  { id: "sony_xm5_warm",             sub: 0.25, midBass: 0.27, vocal: 0.24, presence: 0.13, air: 0.11, punch: 0.04, level: 0.28 },
-  { id: "bollywood_hindi_vocals",    sub: 0.21, midBass: 0.22, vocal: 0.30, presence: 0.15, air: 0.12, punch: 0.05, level: 0.29 },
-  { id: "dolby_cinema_pro",          sub: 0.26, midBass: 0.19, vocal: 0.24, presence: 0.17, air: 0.14, punch: 0.05, level: 0.30 },
-  { id: "competitive_gaming_fps",    sub: 0.11, midBass: 0.15, vocal: 0.23, presence: 0.28, air: 0.23, punch: 0.05, level: 0.26 },
-  { id: "sennheiser_hd600_800s",     sub: 0.15, midBass: 0.17, vocal: 0.24, presence: 0.21, air: 0.23, punch: 0.03, level: 0.25 },
-  { id: "harman_over_ear_2018",      sub: 0.21, midBass: 0.21, vocal: 0.24, presence: 0.18, air: 0.16, punch: 0.03, level: 0.26 }
+  { id: "sub_bass_cannon_808",       sub: 0.46, midBass: 0.24, vocal: 0.12, presence: 0.10, air: 0.08, rms: 0.55, crest: 0.55 },
+  { id: "punchy_club_edm",           sub: 0.32, midBass: 0.20, vocal: 0.14, presence: 0.16, air: 0.18, rms: 0.60, crest: 0.50 },
+  { id: "rock_metal_clarity",        sub: 0.10, midBass: 0.22, vocal: 0.20, presence: 0.30, air: 0.18, rms: 0.62, crest: 0.48 },
+  { id: "podcast_clear_speech",      sub: 0.05, midBass: 0.14, vocal: 0.54, presence: 0.22, air: 0.05, rms: 0.35, crest: 0.32 },
+  { id: "acoustic_ghazal_unplugged", sub: 0.06, midBass: 0.15, vocal: 0.26, presence: 0.24, air: 0.29, rms: 0.34, crest: 0.30 },
+  { id: "bollywood_hindi_vocals",    sub: 0.12, midBass: 0.18, vocal: 0.30, presence: 0.27, air: 0.13, rms: 0.48, crest: 0.35 },
+  { id: "lofi_chill_fletcher",       sub: 0.20, midBass: 0.34, vocal: 0.28, presence: 0.12, air: 0.06, rms: 0.22, crest: 0.24 },
+  { id: "dolby_cinema_pro",          sub: 0.22, midBass: 0.18, vocal: 0.22, presence: 0.19, air: 0.19, rms: 0.45, crest: 0.42 }
 ];
+
+const BIN_FREQS_HZ = Array.from({ length: 32 }, (_, b) => 28 * Math.pow(18000 / 28, b / 31));
+const SUB_LP_WEIGHTS = BIN_FREQS_HZ.slice(0, 7).map((fc) => 1 / (1 + Math.pow(fc / 105, 4)));
+
+function weightedAvgSlice(bins, start, weights) {
+  let sum = 0;
+  let wSum = 0;
+  for (let i = 0; i < weights.length; i++) {
+    const idx = start + i;
+    if (idx >= bins.length) break;
+    const w = weights[i];
+    sum += Math.max(0, Number(bins[idx]) || 0) * w;
+    wSum += w;
+  }
+  return wSum > 0 ? sum / wSum : 0;
+}
 
 export function classifyAudioRatiosToPresetId({
   sub,
@@ -916,23 +961,29 @@ export function classifyAudioRatiosToPresetId({
   vocal,
   presence,
   air,
-  punch = 0.04,
-  rms = 0.26
+  rms = 0.45,
+  crest = 0.40,
+  punch,
+  currentPresetId = null
 }) {
-  let bestId = "harman_over_ear_2018";
-  let bestDist = Infinity;
+  const effCrest = crest !== undefined ? crest : (punch !== undefined ? Math.min(1, Math.max(0, punch * 6)) : 0.40);
+  let bestId = "dolby_cinema_pro";
+  let bestScore = -Infinity;
   for (const p of AUTO_GENRE_PROTOTYPES) {
-    const dSub = (sub - p.sub) * 2.4;
-    const dMid = (midBass - p.midBass) * 1.9;
-    const dVoc = (vocal - p.vocal) * 2.3;
-    const dPres = (presence - p.presence) * 2.1;
-    const dAir = (air - p.air) * 2.1;
-    const dPunch = (punch - p.punch) * 1.4;
-    const dLevel = (rms - p.level) * 0.7;
-    const penalty = p.id === "harman_over_ear_2018" ? 0.0045 : 0;
-    const dist = dSub * dSub + dMid * dMid + dVoc * dVoc + dPres * dPres + dAir * dAir + dPunch * dPunch + dLevel * dLevel + penalty;
-    if (dist < bestDist) {
-      bestDist = dist;
+    const d2 =
+      2.2 * (sub - p.sub) * (sub - p.sub) +
+      1.4 * (midBass - p.midBass) * (midBass - p.midBass) +
+      1.8 * (vocal - p.vocal) * (vocal - p.vocal) +
+      1.8 * (presence - p.presence) * (presence - p.presence) +
+      1.6 * (air - p.air) * (air - p.air) +
+      0.35 * (rms - p.rms) * (rms - p.rms) +
+      0.35 * (effCrest - p.crest) * (effCrest - p.crest);
+    let score = -d2;
+    if (currentPresetId && p.id === currentPresetId) {
+      score += 0.004;
+    }
+    if (score > bestScore) {
+      bestScore = score;
       bestId = p.id;
     }
   }
@@ -956,7 +1007,7 @@ function dbToLinSafe(db) {
 }
 
 export class SmartAutoPresetTracker {
-  constructor({ minSwitchIntervalMs = 3500, requiredConfirmations = 6, emaAlpha = 0.16 } = {}) {
+  constructor({ minSwitchIntervalMs = 1500, requiredConfirmations = 2, emaAlpha = 0.36 } = {}) {
     this.minSwitchIntervalMs = minSwitchIntervalMs;
     this.requiredConfirmations = requiredConfirmations;
     this.emaAlpha = emaAlpha;
@@ -965,7 +1016,8 @@ export class SmartAutoPresetTracker {
 
   reset() {
     this.initialized = false;
-    this.ema = { sub: 0.22, midBass: 0.22, vocal: 0.24, presence: 0.17, air: 0.15, punch: 0.04, rms: 0.26 };
+    this.modeState = "listening";
+    this.ema = { sub: 0.22, midBass: 0.18, vocal: 0.22, presence: 0.19, air: 0.19, rms: 0.45, crest: 0.42 };
     this.fastSub = 0.22;
     this.candidateId = null;
     this.streak = 0;
@@ -974,17 +1026,31 @@ export class SmartAutoPresetTracker {
 
   evaluate(frame, currentPresetId, nowMs = Date.now(), activeConfig = null) {
     if (!frame || !frame.isPlaying || !Array.isArray(frame.bins) || frame.bins.length < 32) {
+      if (this.modeState === "active") {
+        this.modeState = "standby";
+      }
+      this.candidateId = null;
+      this.streak = 0;
       return null;
     }
     const bins = frame.bins;
     const linearBins = new Array(32);
     let rawPeak = 0;
+    let rawSqSum = 0;
     for (let b = 0; b < 32; b++) {
       const v = Math.max(0, Math.min(1, Number(bins[b]) || 0));
       if (v > rawPeak) rawPeak = v;
+      rawSqSum += v * v;
       linearBins[b] = Math.max(0, Math.pow(10, v * 2.1) - 1);
     }
-    if (rawPeak < 0.06) return null;
+    if (rawPeak < 0.06) {
+      if (this.modeState === "active") {
+        this.modeState = "standby";
+      }
+      this.candidateId = null;
+      this.streak = 0;
+      return null;
+    }
 
     const dspOn = activeConfig ? Boolean(activeConfig.dspEnabled) : false;
     const bands = activeConfig?.bands || [];
@@ -995,39 +1061,52 @@ export class SmartAutoPresetTracker {
     const appPre = dspOn ? avgBandGain(bands, 7, 7) : 0;
     const appAir = dspOn ? avgBandGain(bands, 8, 9) : 0;
 
-    const pSub = Math.sqrt(Math.max(0, avgSlice(linearBins, 0, 5) / dbToLinSafe(appSub * 0.75)));
-    const pMid = Math.sqrt(Math.max(0, avgSlice(linearBins, 6, 10) / dbToLinSafe(appMid * 0.75)));
+    // Calibrated 5-band features: <105 Hz 2-pole Butterworth LP weighting on bins 0..6
+    const pSub = Math.sqrt(Math.max(0, weightedAvgSlice(linearBins, 0, SUB_LP_WEIGHTS) / dbToLinSafe(appSub * 0.75)));
+    const pMid = Math.sqrt(Math.max(0, avgSlice(linearBins, 7, 10) / dbToLinSafe(appMid * 0.75)));
     const pVoc = Math.sqrt(Math.max(0, avgSlice(linearBins, 11, 21) / dbToLinSafe(appVoc * 0.75)));
     const pPre = Math.sqrt(Math.max(0, avgSlice(linearBins, 22, 26) / dbToLinSafe(appPre * 0.75)));
     const pAir = Math.sqrt(Math.max(0, avgSlice(linearBins, 27, 31) / dbToLinSafe(appAir * 0.75)));
     const total = pSub + pMid + pVoc + pPre + pAir;
     if (total < 0.05) return null;
 
+    const rawRms = Math.sqrt(rawSqSum / 32);
+    const frameRms = Number.isFinite(frame.rms)
+      ? Math.max(0, Math.min(1, frame.rms))
+      : Number.isFinite(frame.rmsDbfs)
+        ? Math.max(0, Math.min(1, (frame.rmsDbfs + 60) / 54))
+        : Math.min(1, rawRms * 1.15);
+    const subRatio = pSub / total;
+    const instPunch = this.initialized ? Math.abs(subRatio - this.fastSub) : 0.04;
+    const frameCrest = Number.isFinite(frame.crest)
+      ? Math.max(0, Math.min(1, frame.crest))
+      : Math.max(0, Math.min(1, ((rawPeak / Math.max(0.08, rawRms)) - 1) * 0.25 + instPunch * 1.5));
+
     const sample = {
-      sub: pSub / total,
+      sub: subRatio,
       midBass: pMid / total,
       vocal: pVoc / total,
       presence: pPre / total,
       air: pAir / total,
-      rms: Math.min(1, rawPeak * 0.55)
+      rms: frameRms,
+      crest: frameCrest
     };
 
     if (!this.initialized) {
-      this.ema = { ...sample, punch: 0.04 };
+      this.ema = { ...sample };
       this.fastSub = sample.sub;
       this.initialized = true;
     } else {
       this.fastSub += 0.45 * (sample.sub - this.fastSub);
-      const instPunch = Math.abs(this.fastSub - this.ema.sub);
-      this.ema.punch += 0.22 * (instPunch - this.ema.punch);
       const a = this.emaAlpha;
       for (const k of Object.keys(sample)) {
         this.ema[k] += a * (sample[k] - this.ema[k]);
       }
     }
 
-    const detected = classifyAudioRatiosToPresetId(this.ema);
+    const detected = classifyAudioRatiosToPresetId({ ...this.ema, currentPresetId });
     if (detected === currentPresetId) {
+      this.modeState = "active";
       this.candidateId = null;
       this.streak = 0;
       return null;
@@ -1038,9 +1117,14 @@ export class SmartAutoPresetTracker {
       this.candidateId = detected;
       this.streak = 1;
     }
-    if (this.streak < this.requiredConfirmations) return null;
+
+    const requiredVotes = (this.modeState === "listening" || this.modeState === "standby")
+      ? 1
+      : this.requiredConfirmations;
+    if (this.streak < requiredVotes) return null;
     if (this.lastSwitchMs > 0 && nowMs - this.lastSwitchMs < this.minSwitchIntervalMs) return null;
 
+    this.modeState = "active";
     this.lastSwitchMs = nowMs;
     this.candidateId = null;
     this.streak = 0;

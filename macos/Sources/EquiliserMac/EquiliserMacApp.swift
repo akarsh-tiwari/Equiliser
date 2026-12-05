@@ -1,6 +1,43 @@
 import AppKit
 import Combine
+import Darwin
+import Security
 import SwiftUI
+
+#if !DEBUG
+private enum BundleIntegrityVerifier {
+    private typealias PtraceFn = @convention(c) (CInt, pid_t, UnsafeMutablePointer<Int8>?, CInt) -> CInt
+    private static let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+    private static let ptDenyAttach: CInt = 31
+
+    static func enforce() {
+        if let sym = dlsym(rtldDefault, "ptrace") {
+            let fn = unsafeBitCast(sym, to: PtraceFn.self)
+            _ = fn(ptDenyAttach, 0, nil, 0)
+        }
+        if isTraced() || !hasValidSignature() {
+            _exit(1)
+        }
+    }
+
+    private static func isTraced() -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0 else { return false }
+        return (info.kp_proc.p_flag & P_TRACED) != 0
+    }
+
+    private static func hasValidSignature() -> Bool {
+        var selfCode: SecCode?
+        guard SecCodeCopySelf(SecCSFlags(), &selfCode) == errSecSuccess,
+              let code = selfCode else {
+            return false
+        }
+        return SecCodeCheckValidity(code, SecCSFlags(), nil) == errSecSuccess
+    }
+}
+#endif
 
 @MainActor
 final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
@@ -12,6 +49,9 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
     private var wakeObserver: NSObjectProtocol?
     private var lockObserver: NSObjectProtocol?
     private var unlockObserver: NSObjectProtocol?
+    private var occlusionObserver: NSObjectProtocol?
+    private var minimizeObserver: NSObjectProtocol?
+    private var deminiaturizeObserver: NSObjectProtocol?
     private var cmdQMonitor: Any?
 
     func bind(store: EquiliserStore) {
@@ -20,9 +60,35 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
         Publishers.CombineLatest(store.$config, store.visualizerModel.$frame)
             .receive(on: RunLoop.main)
             .sink { [weak self] cfg, frame in
+                guard cfg.edgeLightingEnabled && cfg.edgeOverlayOverOtherApps else {
+                    self?.bezelGlowController.detach()
+                    return
+                }
                 self?.bezelGlowController.sync(config: cfg, frame: frame)
             }
             .store(in: &cancellables)
+
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.store?.refreshUiActivityState() }
+        }
+        minimizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willMiniaturizeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.store?.refreshUiActivityState() }
+        }
+        deminiaturizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didDeminiaturizeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.store?.refreshUiActivityState() }
+        }
 
         let wsCenter = NSWorkspace.shared.notificationCenter
         sleepObserver = wsCenter.addObserver(
@@ -72,15 +138,18 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWindow.willCloseNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             Task { @MainActor in
-                guard let self = self, let store = self.store else { return }
+                guard let self = self,
+                      let store = self.store,
+                      let closingWindow = note.object as? NSWindow,
+                      closingWindow.canBecomeMain,
+                      closingWindow.sheetParent == nil else { return }
                 if store.config.permanentBackgroundMode {
-                    // Hide Dock icon just like the macOS Stats app while keeping Menu Bar Extra active
                     let remainingStudioWindows = NSApp.windows.filter { win in
-                        win.isVisible && win.canBecomeMain
+                        win !== closingWindow && win.isVisible && win.canBecomeMain && win.sheetParent == nil
                     }
-                    if remainingStudioWindows.count <= 1 {
+                    if remainingStudioWindows.isEmpty {
                         NSApp.setActivationPolicy(.accessory)
                     }
                 }
@@ -102,9 +171,22 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        NSApp.setActivationPolicy(.regular)
+        for win in NSApp.windows where win.canBecomeMain {
+            win.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate()
+        return true
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         guard let store = store else { return true }
-        // Keeps running quietly in Menu Bar when permanentBackgroundMode is ON
         return !store.config.permanentBackgroundMode
     }
 
@@ -119,6 +201,9 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
         let distCenter = DistributedNotificationCenter.default()
         if let obs = lockObserver { distCenter.removeObserver(obs); lockObserver = nil }
         if let obs = unlockObserver { distCenter.removeObserver(obs); unlockObserver = nil }
+        if let obs = occlusionObserver { NotificationCenter.default.removeObserver(obs); occlusionObserver = nil }
+        if let obs = minimizeObserver { NotificationCenter.default.removeObserver(obs); minimizeObserver = nil }
+        if let obs = deminiaturizeObserver { NotificationCenter.default.removeObserver(obs); deminiaturizeObserver = nil }
         if let monitor = cmdQMonitor {
             NSEvent.removeMonitor(monitor)
             cmdQMonitor = nil
@@ -133,6 +218,12 @@ struct EquiliserMacApp: App {
     @NSApplicationDelegateAdaptor(EquiliserAppDelegate.self) private var appDelegate
     @StateObject private var store = EquiliserStore()
 
+    init() {
+        #if !DEBUG
+        BundleIntegrityVerifier.enforce()
+        #endif
+    }
+
     var body: some Scene {
         Window("Equiliser DSP — Apple Silicon M-Series", id: "studio") {
             SafariTranslucentMainView(store: store)
@@ -140,6 +231,7 @@ struct EquiliserMacApp: App {
                 .onAppear {
                     appDelegate.bind(store: store)
                     NSApp.setActivationPolicy(.regular)
+                    NSApp.activate()
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -180,7 +272,7 @@ private struct StatsMenuBarPopoverView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Text(store.isAppNapActive ? "0.0% Idle" : "vDSP 64-bit")
+                Text(store.isAutoIdleSleeping ? "Auto-Sleep" : (store.isAppNapActive ? "0.0% Idle" : "vDSP 64-bit"))
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
@@ -195,7 +287,16 @@ private struct StatsMenuBarPopoverView: View {
             .toggleStyle(.switch)
             .font(.system(size: 12, weight: .semibold))
 
-            Toggle("✨ Auto-Adaptive EQ (Studio)", isOn: Binding(
+            if #available(macOS 14.2, *) {
+                Toggle("Driverless System DSP Active", isOn: Binding(
+                    get: { store.isSystemLoopbackActive },
+                    set: { _ in store.toggleSystemLoopback() }
+                ))
+                .toggleStyle(.switch)
+                .font(.system(size: 12, weight: .semibold))
+            }
+
+            Toggle("Auto-Adaptive EQ (Studio)", isOn: Binding(
                 get: { store.config.autoGenrePresetMode },
                 set: { store.setAutoGenrePresetMode($0) }
             ))
@@ -268,13 +369,21 @@ private struct StatsMenuBarPopoverView: View {
                 Button {
                     NSApp.setActivationPolicy(.regular)
                     openWindow(id: "studio")
-                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.activate()
                 } label: {
-                    Label("Open Full Studio", systemImage: "slider.horizontal.3")
+                    Label("Open Studio", systemImage: "slider.horizontal.3")
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(tokens.accentPrimary)
+
+                Button("? Quick Guide") {
+                    NSApp.setActivationPolicy(.regular)
+                    openWindow(id: "studio")
+                    store.openSetupGuide()
+                    NSApp.activate()
+                }
+                .font(.system(size: 11))
 
                 Spacer()
 

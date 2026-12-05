@@ -1,8 +1,7 @@
 import Accelerate
 import Foundation
 
-/// Pre-EQ, pink-noise-compensated perceptual audio features for Smart Auto Preset classification.
-/// Measured BEFORE EQ is applied so active presets (like Sub-Bass Boost) never bias detection.
+/// Pre-EQ pink-noise-compensated perceptual audio features for adaptive EQ classification.
 public struct PreEqAudioFeatures: Equatable {
     public let sub: Float       // 28 - 85 Hz perceptual share
     public let midBass: Float   // 85 - 240 Hz perceptual share
@@ -15,24 +14,16 @@ public struct PreEqAudioFeatures: Equatable {
     public let isActive: Bool
 }
 
-/// Lock-guarded, zero-allocation realtime Apple Silicon `Accelerate` (`vDSP`) 64-bit Audio DSP Kernel.
-///
-/// Signal Chain on Apple M-Series (`arm64` NEON/AMX):
-/// 1. Headroom-compensated Preamp (`effectivePreampDb`)
-/// 2. 11-Section 64-bit `vDSP_biquadD` Cascade (`<90 Hz` Sub-Bass Shelf + 10 Parametric RBJ Peaking Bands)
-/// 3. 4-Band-inspired Soft-Knee Dynamic Contour (`mbcEnabled`)
-/// 4. Phase-Coherent Mid/Side Stereo Soundstage Widener (`virtualizerPercent`)
-/// 5. Stereo-Linked `-0.1 dBFS` (`0.98855`) Fast-Attack Brickwall Peak Limiter (`limiterEnabled`)
-/// 6. 1024-Point Hann-Windowed `vDSP_DFT` Spectrum & Waveform Analyzer for ProMotion 60/120Hz UI
+/// Lock-guarded, zero-allocation 64-bit `Accelerate` (`vDSP`) real-time audio DSP kernel.
 public final class AccelerateDspKernel {
 
-    private static let sectionCount = 11 // 1 Sub-Bass Low-Shelf + 10 ISO Peaking Bands
-    private static let autoEqSectionCount = 10 // 10-band AutoEQ Headphone Calibration in series before creative EQ
-    private static let fftLength = 512   // 512-pt DFT halves Apple Silicon FFT energy while preserving smooth 32-bin visuals
+    private static let sectionCount = 11
+    private static let autoEqSectionCount = 10
+    private static let fftLength = 512
     private static let maxFrames = 4096
-    private static let lookaheadFrames = 64 // ~1.33 ms @ 48 kHz transparent lookahead limiter buffer
+    private static let lookaheadFrames = 64
     private static let lookaheadMask = lookaheadFrames - 1
-    private static let binauralDelayCapacity = 2048 // ~42 ms @ 48 kHz for HRTF crossfeed & room reflections
+    private static let binauralDelayCapacity = 2048
     private static let binauralDelayMask = binauralDelayCapacity - 1
 
     private let lock = NSLock()
@@ -70,8 +61,10 @@ public final class AccelerateDspKernel {
     private var cachedCompRelease: Double = 0.99978
     private var cachedNightAttack: Double = 0.996
     private var cachedNightRelease: Double = 0.99985
+    private var cachedSubLpAlpha: Double = 0.0085
+    private var cachedCrossfeedLpAlpha: Double = 0.117
 
-    // Boom 3D Binaural Virtual Surround & Psychoacoustic Exciter state (zero-allocation)
+    // Spatial crossfeed and harmonic exciter state
     private var binauralDelayL = [Double](repeating: 0.0, count: binauralDelayCapacity)
     private var binauralDelayR = [Double](repeating: 0.0, count: binauralDelayCapacity)
     private var binauralWriteIdx: Int = 0
@@ -139,6 +132,8 @@ public final class AccelerateDspKernel {
         cachedCompRelease = exp(-1.0 / (0.095 * sampleRate))
         cachedNightAttack = exp(-1.0 / (0.006 * sampleRate))
         cachedNightRelease = exp(-1.0 / (0.140 * sampleRate))
+        cachedSubLpAlpha = 1.0 - exp(-2.0 * Double.pi * 65.0 / sampleRate)
+        cachedCrossfeedLpAlpha = 1.0 - exp(-2.0 * Double.pi * 950.0 / sampleRate)
     }
 
     deinit {
@@ -180,20 +175,14 @@ public final class AccelerateDspKernel {
 
         config = newConfig
 
-        var effDb = BiquadTransferMath.effectivePreampDb(
+        let effDb = BiquadTransferMath.effectivePreampDb(
             manualPreampDb: newConfig.preampDb,
             autoPreamp: newConfig.autoPreamp,
             bands: newConfig.bands,
-            bassBoostPercent: newConfig.bassBoostPercent
+            bassBoostPercent: newConfig.bassBoostPercent,
+            autoEqProfileId: newConfig.autoEqProfileId
         )
-        if let autoProfile = AutoEqDatabase.profile(forId: newConfig.autoEqProfileId), newConfig.autoPreamp {
-            let maxAutoBoost = autoProfile.bandGainsDb.max() ?? 0.0
-            if maxAutoBoost > 0.2 {
-                effDb -= min(6.0, maxAutoBoost * 0.45)
-            }
-        }
         linearPreamp = pow(10.0, effDb / 20.0)
-        // 0% -> 1.0x normal stereo; 100% -> 1.85x holographic M/S soundstage width
         stereoWidthFactor = 1.0 + (min(max(newConfig.virtualizerPercent, 0.0), 100.0) / 100.0) * 0.85
 
         if autoEqChanged {
@@ -280,11 +269,9 @@ public final class AccelerateDspKernel {
         let count = min(frameCount, Self.maxFrames)
         let cfg = config
 
-        // Capture raw PRE-EQ input samples first so Auto-Adaptive Mode never feeds back on its own EQ!
+        // Sample raw pre-EQ input before applying calibration or creative EQ
         let inputPeak = ingestPreEqSamplesLocked(left: left, right: right, count: count)
 
-        // Fast digital-silence short-circuit: once biquad/lookahead tails settle (~170ms of silence),
-        // skip vDSP_biquadD + dynamics completely for ~0.0% idle DSP CPU on Apple Silicon.
         if inputPeak < 0.00001 {
             consecutiveSilentFrames += count
             if consecutiveSilentFrames > 8192 {
@@ -299,22 +286,18 @@ public final class AccelerateDspKernel {
             return
         }
 
-        // Convert Float32 -> Float64 via vDSP_vspdp
         vDSP_vspdp(left, 1, &leftDoubleIn, 1, vDSP_Length(count))
         vDSP_vspdp(right, 1, &rightDoubleIn, 1, vDSP_Length(count))
 
-        // Apply headroom-safe Preamp via vDSP_vsmulD
         var gain = linearPreamp
         vDSP_vsmulD(leftDoubleIn, 1, &gain, &leftDoubleIn, 1, vDSP_Length(count))
         vDSP_vsmulD(rightDoubleIn, 1, &gain, &rightDoubleIn, 1, vDSP_Length(count))
 
-        // Series AutoEQ Headphone Calibration BEFORE creative EQ
         if let autoSetup = autoEqSetup {
             vDSP_biquadD(autoSetup, &autoEqDelayLeft, leftDoubleIn, 1, &leftDoubleIn, 1, vDSP_Length(count))
             vDSP_biquadD(autoSetup, &autoEqDelayRight, rightDoubleIn, 1, &rightDoubleIn, 1, vDSP_Length(count))
         }
 
-        // Execute 11-section 64-bit cascaded biquad EQ on Apple Silicon SIMD units
         if let setup = biquadSetup {
             vDSP_biquadD(setup, &delayLeft, leftDoubleIn, 1, &leftDoubleOut, 1, vDSP_Length(count))
             vDSP_biquadD(setup, &delayRight, rightDoubleIn, 1, &rightDoubleOut, 1, vDSP_Length(count))
@@ -336,7 +319,6 @@ public final class AccelerateDspKernel {
         let staticBalance = min(max(cfg.stereoBalance, -100.0), 100.0) / 100.0
         let useSpatialPan = orbitEnabled || abs(staticBalance) > 0.01
 
-        // Boom 3D Pro DSP parameters
         let binauralEnabled = cfg.binaural3dEnabled
         let surroundMix = min(max(cfg.binauralSurroundIntensityPercent, 0.0), 100.0) / 100.0
         let roomNorm = min(max(cfg.binauralRoomSizePercent, 0.0), 100.0) / 100.0
@@ -344,10 +326,10 @@ public final class AccelerateDspKernel {
         let roomTapSamples = max(32, min(Self.binauralDelayCapacity - 2, Int((0.003 + roomNorm * 0.021) * sampleRate)))
         let subPunchMix = min(max(cfg.subBassPunchPercent, 0.0), 100.0) / 100.0 * 0.38
         let fidelityMix = min(max(cfg.fidelityEnhancerPercent, 0.0), 100.0) / 100.0 * 0.24
-        let subLpAlpha = 1.0 - exp(-2.0 * Double.pi * 65.0 / sampleRate)
+        let subLpAlpha = cachedSubLpAlpha
         let subHpAlpha = 0.990
         let fidelityHpAlpha = 0.62
-        let crossfeedLpAlpha = 1.0 - exp(-2.0 * Double.pi * 950.0 / sampleRate)
+        let crossfeedLpAlpha = cachedCrossfeedLpAlpha
         let outGain = outputGainMultiplier
 
         // -0.1 dBFS ceiling = 10^(-0.1 / 20) = 0.9885530946569389
@@ -363,7 +345,7 @@ public final class AccelerateDspKernel {
             var l = leftDoubleOut[i]
             var r = rightDoubleOut[i]
 
-            // 1. Psychoacoustic Sub-Bass Punch (2nd/3rd harmonics from <65 Hz)
+            // Sub-bass harmonic shaper (<65 Hz)
             if subPunchMix > 0.001 {
                 subLpL += subLpAlpha * (l - subLpL)
                 subLpR += subLpAlpha * (r - subLpR)
@@ -381,7 +363,7 @@ public final class AccelerateDspKernel {
                 r += hpR * subPunchMix
             }
 
-            // 2. Fidelity Enhancer (dynamic high-shelf harmonic exciter >4.2 kHz)
+            // High-frequency harmonic exciter (>4.2 kHz)
             if fidelityMix > 0.001 {
                 let hiL = fidelityHpAlpha * (fidelityHpPrevOutL + l - fidelityHpPrevInL)
                 let hiR = fidelityHpAlpha * (fidelityHpPrevOutR + r - fidelityHpPrevInR)
@@ -395,7 +377,7 @@ public final class AccelerateDspKernel {
                 r += excR * fidelityMix
             }
 
-            // 3. Gentle studio soft-knee dynamic glue
+            // Soft-knee dynamic glue
             if useMbc {
                 let det = max(abs(l), abs(r))
                 if det > compressorEnvelope {
@@ -411,7 +393,7 @@ public final class AccelerateDspKernel {
                 }
             }
 
-            // 4. Night Mode (Smart Dialogue & Dynamic Downward Compressor + Makeup Gain)
+            // Night Mode downward compressor and dialogue makeup gain
             if useNightMode {
                 let det = max(abs(l), abs(r))
                 if det > nightModeEnvelope {
@@ -431,7 +413,7 @@ public final class AccelerateDspKernel {
                 r *= nightGain
             }
 
-            // 5. Phase-coherent Mid/Side stereo soundstage widener
+            // Mid/Side stereo width adjustment
             if useWidth {
                 let binauralWidth = binauralEnabled ? (1.18 + surroundMix * 0.48) : 1.0
                 let effectiveWidth = max(orbitEnabled ? max(width, 1.32) : width, binauralWidth)
@@ -441,7 +423,7 @@ public final class AccelerateDspKernel {
                 r = mid - side
             }
 
-            // 6. 3D Binaural Virtual Surround (HRTF crossfeed + early-reflection room virtualizer)
+            // Binaural crossfeed and early room reflections
             if binauralEnabled && surroundMix > 0.001 {
                 binauralDelayL[binauralWriteIdx] = l
                 binauralDelayR[binauralWriteIdx] = r
@@ -462,7 +444,7 @@ public final class AccelerateDspKernel {
                 binauralWriteIdx = (binauralWriteIdx + 1) & Self.binauralDelayMask
             }
 
-            // 7. 8D / 3D Ear-to-Ear Orbit Panner + L/R Balance
+            // Sinusoidal 8D orbit panner and L/R balance
             if useSpatialPan {
                 if orbitEnabled {
                     orbitPhaseRad += orbitStep
@@ -482,7 +464,7 @@ public final class AccelerateDspKernel {
                 r *= outGain
             }
 
-            // 8. Transparent 64-sample (~1.3 ms) stereo-linked -0.1 dBFS lookahead brickwall limiter
+            // 64-sample stereo-linked -0.1 dBFS lookahead limiter
             if useLimiter {
                 let lookPeak = max(abs(l), abs(r))
                 let targetGain = lookPeak > ceiling ? (ceiling / lookPeak) : 1.0
@@ -510,11 +492,15 @@ public final class AccelerateDspKernel {
         ingestVisualizerSamplesLocked(left: left, right: right, count: count)
     }
 
-    public func isAudioCurrentlyActive() -> Bool {
+    public func lastActiveUptime() -> TimeInterval {
         lock.lock()
         let ts = lastActiveAudioTimestamp
         lock.unlock()
-        return (ProcessInfo.processInfo.systemUptime - ts) < 0.45
+        return ts
+    }
+
+    public func isAudioCurrentlyActive() -> Bool {
+        return (ProcessInfo.processInfo.systemUptime - lastActiveUptime()) < 0.45
     }
 
     @discardableResult
@@ -667,7 +653,7 @@ public final class AccelerateDspKernel {
         )
     }
 
-    /// Computes pink-noise-compensated 5-band PRE-EQ perceptual audio features for Smart Auto Preset switching.
+    /// Computes octave-normalized 5-band PRE-EQ perceptual audio features for Smart Auto Preset switching.
     public func snapshotPreEqFeatures() -> PreEqAudioFeatures {
         lock.lock()
         defer { lock.unlock() }
@@ -681,53 +667,62 @@ public final class AccelerateDspKernel {
             )
         }
 
+        // 2-pole cascaded LP (<105 Hz) cleanly isolates true sub-bass (20–105 Hz) with -39 dB/1kHz rejection.
+        let subCutoffAlpha = Float(1.0 - exp(-2.0 * Double.pi * 105.0 / sampleRate))
+        var lp1: Float = 0.0
+        var lp2: Float = 0.0
+        var subSumSq: Float = 0.0
+        let warmupSamples = 64
         for i in 0..<Self.fftLength {
             let idx = (preEqWriteIndex + i) & (Self.fftLength - 1)
-            fftWindowed[i] = preEqMonoRing[idx] * hannWindow[i]
+            let s = preEqMonoRing[idx]
+            lp1 += subCutoffAlpha * (s - lp1)
+            lp2 += subCutoffAlpha * (lp1 - lp2)
+            if i >= warmupSamples {
+                subSumSq += lp2 * lp2
+            }
+            fftWindowed[i] = s * hannWindow[i]
         }
+        let subRms = sqrtf(subSumSq / Float(Self.fftLength - warmupSamples))
+
         vDSP_DFT_Execute(dft, fftWindowed, fftImagZero, &fftOutReal, &fftOutImag)
 
         let half = Self.fftLength / 2
         let binHz = Float(sampleRate / Double(Self.fftLength))
 
-        var eSub: Float = 0, cSub: Float = 0
-        var eMid: Float = 0, cMid: Float = 0
-        var eVoc: Float = 0, cVoc: Float = 0
-        var ePre: Float = 0, cPre: Float = 0
-        var eAir: Float = 0, cAir: Float = 0
+        var pMid: Float = 0
+        var pVoc: Float = 0
+        var pPre: Float = 0
+        var pAir: Float = 0
         var weightedFreqSum: Float = 0
         var totalWeight: Float = 0
 
         for k in 1..<half {
             let freq = Float(k) * binHz
-            if freq < 28.0 || freq > 16000.0 { continue }
+            if freq > 16000.0 { continue }
             let mag = hypot(fftOutReal[k], fftOutImag[k]) / Float(Self.fftLength)
-            // Pink-noise perceptual compensation (+3 dB/octave = sqrt(f / 500)) so bass doesn't drown out vocals/highs
-            let pinkComp = sqrtf(freq / 500.0)
-            let pMag = mag * pinkComp
+            let power = mag * mag
 
-            weightedFreqSum += log2f(max(freq, 28.0) / 28.0) * pMag
-            totalWeight += pMag
+            weightedFreqSum += log2f(max(freq, 40.0) / 40.0) * power
+            totalWeight += power
 
-            if freq < 85.0 {
-                eSub += pMag; cSub += 1
-            } else if freq < 240.0 {
-                eMid += pMag; cMid += 1
-            } else if freq < 2400.0 {
-                eVoc += pMag; cVoc += 1
-            } else if freq < 6000.0 {
-                ePre += pMag; cPre += 1
-            } else {
-                eAir += pMag; cAir += 1
+            if freq >= 120.0 && freq < 310.0 {
+                pMid += power
+            } else if freq >= 310.0 && freq < 2400.0 {
+                pVoc += power
+            } else if freq >= 2400.0 && freq < 6000.0 {
+                pPre += power
+            } else if freq >= 6000.0 {
+                pAir += power
             }
         }
 
-        // Mean perceptual magnitude per band (normalized by band bin count so wide bands don't overpower narrow bands)
-        let bSub = cSub > 0 ? (eSub / cSub) * 0.72 : 0.0
-        let bMid = cMid > 0 ? (eMid / cMid) * 0.90 : 0.0
-        let bVoc = cVoc > 0 ? (eVoc / cVoc) * 1.35 : 0.0
-        let bPre = cPre > 0 ? (ePre / cPre) * 1.45 : 0.0
-        let bAir = cAir > 0 ? (eAir / cAir) * 1.55 : 0.0
+        // Calibrated perceptual band weights (balanced pink spectrum yields ~0.20 per band)
+        let bSub = subRms * 0.45
+        let bMid = sqrtf(max(pMid, 0.0)) * 0.72
+        let bVoc = sqrtf(max(pVoc, 0.0)) * 1.05
+        let bPre = sqrtf(max(pPre, 0.0)) * 2.20
+        let bAir = sqrtf(max(pAir, 0.0)) * 2.85
         let sumBands = bSub + bMid + bVoc + bPre + bAir
 
         guard sumBands > 0.00008 else {
@@ -737,8 +732,7 @@ public final class AccelerateDspKernel {
             )
         }
 
-        // Log-normalized spectral centroid in [0, 1] (log2(16000/28) ≈ 9.16 octaves)
-        let normCentroid = totalWeight > 0 ? min(max((weightedFreqSum / totalWeight) / 9.16, 0.0), 1.0) : 0.45
+        let normCentroid = totalWeight > 0 ? min(max((weightedFreqSum / totalWeight) / 8.64, 0.0), 1.0) : 0.45
         let normRms = min(max(preEqRmsEma * 3.8, 0.0), 1.0)
         let crestRaw = preEqRmsEma > 0.001 ? (preEqPeakEma / preEqRmsEma) : 1.0
         let normCrest = min(max((crestRaw - 1.4) / 4.2, 0.0), 1.0)

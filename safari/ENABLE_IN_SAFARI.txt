@@ -1,0 +1,18 @@
+Equiliser Pro v1.0.0 — Safari Extension & Studio (3-Step Enable Guide)
+========================================================================
+
+1. Enable Safari Developer Features:
+   Open Safari -> Settings -> Advanced -> check "Show features for web developers".
+
+2. Allow Unsigned Extensions:
+   Open Safari -> Settings -> Developer -> check "Allow unsigned extensions".
+   (To load the unpacked extension folder, use Safari's Develop / Xcode Safari Web Extension wrapper or point it to the `extension/` folder.)
+
+3. Enable Equiliser DSP & Grant Website Access:
+   Open Safari -> Settings -> Extensions -> enable "Equiliser DSP" -> click "Always Allow on Every Website".
+
+Standalone Studio:
+   Open `studio/index.html` directly in Safari for local audio/video file playback with full 64-bit WebAudio DSP.
+
+100% Local Privacy:
+   Zero microphone access, zero disk recording, and zero network requests. All DSP runs locally in browser RAM.

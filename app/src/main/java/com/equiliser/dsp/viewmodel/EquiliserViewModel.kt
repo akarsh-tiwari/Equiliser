@@ -18,6 +18,7 @@ import com.equiliser.dsp.audio.BiquadMath
 import com.equiliser.dsp.audio.DolbyConflictDetector
 import com.equiliser.dsp.model.ActiveSessionInfo
 import com.equiliser.dsp.model.AppBackgroundTheme
+import com.equiliser.dsp.model.AutoEqHeadphoneProfile
 import com.equiliser.dsp.model.ConnectedAudioOutput
 import com.equiliser.dsp.model.DolbyConflictStatus
 import com.equiliser.dsp.model.EdgeColorTheme
@@ -28,6 +29,7 @@ import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.model.VisualizerPalette
 import com.equiliser.dsp.model.VisualizerStyle
+import com.equiliser.dsp.preset.AutoEqDatabase
 import com.equiliser.dsp.preset.AutoEqParser
 import com.equiliser.dsp.preset.BuiltInPresets
 import com.equiliser.dsp.security.IntegrityReport
@@ -52,6 +54,7 @@ data class EquiliserUiState(
     val config: PersistedDspConfig = PersistedDspConfig(),
     val allPresets: List<EqPreset> = BuiltInPresets.ALL,
     val activePreset: EqPreset? = BuiltInPresets.ALL.first(),
+    val activeAutoEqProfile: AutoEqHeadphoneProfile? = null,
     val connectedOutput: ConnectedAudioOutput = ConnectedAudioOutput(),
     val activeSessions: List<ActiveSessionInfo> = emptyList(),
     val engineStatus: String = "DSP Ready",
@@ -108,35 +111,39 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         combine(_selectedBandIndex, _dolbyStatus, _permissions) { idx, dolby, perms ->
             Triple(idx, dolby, perms)
         }
-    ) { (rawCfg, adaptiveOffsets, adaptiveLabel), output, sessions, (statusMsg, callActive, previewPlaying), (selectedIdx, dolby, perms) ->
-        val cfg = if (rawCfg.autoGenrePresetMode) {
-            val liveStudioBands = PersistedDspConfig.defaultFlatBands().mapIndexed { idx, b ->
-                b.copy(gainDb = adaptiveOffsets.getOrElse(idx) { 0f }.coerceIn(-2.2f, 2.6f), enabled = true).clamped()
-            }
-            rawCfg.copy(
-                bands = liveStudioBands,
-                preampDb = 0f,
-                autoPreamp = true,
-                bassBoostPercent = 0f,
-                limiterEnabled = true
-            )
-        } else {
-            rawCfg
-        }
+    ) { (cfg, _, _), output, sessions, (statusMsg, callActive, previewPlaying), (selectedIdx, dolby, perms) ->
         val allPresets = BuiltInPresets.ALL + cfg.customPresets
         val activePreset = repo.findPreset(cfg.activePresetId, cfg.customPresets)
-        val maxBoost = BiquadMath.maxPositivePeakDb(cfg.bands, cfg.bassBoostPercent)
+        val resolvedAdaptiveLabel = if (cfg.autoGenrePresetMode) {
+            activePreset?.name ?: "Listening for audio…"
+        } else {
+            "Manual Preset"
+        }
+        val activeAutoEq = AutoEqDatabase.profileForId(cfg.autoEqProfileId)
+        val maxBoost = BiquadMath.maxPositivePeakDb(
+            bands = cfg.bands,
+            bassBoostPercent = cfg.bassBoostPercent,
+            autoEqProfileId = cfg.autoEqProfileId,
+            subBassPunchPercent = cfg.subBassPunchPercent,
+            fidelityEnhancerPercent = cfg.fidelityEnhancerPercent,
+            nightModeEnabled = cfg.nightModeEnabled
+        )
         val effPreamp = BiquadMath.effectivePreampDb(
             manualPreampDb = cfg.preampDb,
             autoPreamp = cfg.autoPreamp,
             bands = cfg.bands,
-            bassBoostPercent = cfg.bassBoostPercent
+            bassBoostPercent = cfg.bassBoostPercent,
+            autoEqProfileId = cfg.autoEqProfileId,
+            subBassPunchPercent = cfg.subBassPunchPercent,
+            fidelityEnhancerPercent = cfg.fidelityEnhancerPercent,
+            nightModeEnabled = cfg.nightModeEnabled
         )
         val netPeak = effPreamp + maxBoost
         EquiliserUiState(
             config = cfg,
             allPresets = allPresets,
             activePreset = activePreset,
+            activeAutoEqProfile = activeAutoEq,
             connectedOutput = output,
             activeSessions = sessions,
             engineStatus = statusMsg,
@@ -149,7 +156,7 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
             isClippingRisk = netPeak > 0.15f,
             isCallActive = callActive,
             isPreviewPlaying = previewPlaying,
-            adaptiveModeLabel = adaptiveLabel,
+            adaptiveModeLabel = resolvedAdaptiveLabel,
             integrityReport = app.integrityReport
         )
     }.stateIn(
@@ -250,7 +257,6 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // Custom Background Themes & Adaptive Accents
     fun setBackgroundTheme(theme: AppBackgroundTheme) {
         viewModelScope.launch {
             repo.updateConfig { it.copy(backgroundTheme = theme) }
@@ -333,7 +339,6 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // Visualizer Settings
     fun setVisualizerEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repo.updateConfig { it.copy(visualizerEnabled = enabled) }
@@ -364,7 +369,6 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // Reactive Screen Edge-Lighting Settings (Zero-Notification In-App Default + Optional Auto-Detaching Overlay)
     fun setEdgeLightingEnabled(context: Context, enabled: Boolean) {
         viewModelScope.launch {
             app.ensureSessionActive()
@@ -559,7 +563,6 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         super.onCleared()
     }
 
-    // EQ & Dynamics Controls
     fun setBandGain(index: Int, gainDb: Float) {
         _selectedBandIndex.value = index.coerceIn(0, 9)
         viewModelScope.launch {
@@ -620,6 +623,88 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setAutoEqProfile(profileId: String?) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            val out = app.deviceMonitor.currentOutput.value
+            val resolved = AutoEqDatabase.profileForId(profileId)
+            repo.updateConfig { current ->
+                repo.withSavedDeviceMemory(current.copy(autoEqProfileId = resolved?.id), out)
+            }
+            _bannerMessage.value = if (resolved != null) {
+                "AutoEQ Calibration: ${resolved.brand} ${resolved.model}"
+            } else {
+                "AutoEQ Headphone Calibration cleared"
+            }
+        }
+    }
+
+    fun setBinaural3dEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            val out = app.deviceMonitor.currentOutput.value
+            repo.updateConfig { current ->
+                repo.withSavedDeviceMemory(current.copy(binaural3dEnabled = enabled), out)
+            }
+            _bannerMessage.value = if (enabled) {
+                "3D Binaural Virtual Surround ON"
+            } else {
+                "3D Binaural Virtual Surround OFF"
+            }
+        }
+    }
+
+    fun setBinauralRoomSizePercent(percent: Float) {
+        viewModelScope.launch {
+            val out = app.deviceMonitor.currentOutput.value
+            repo.updateConfig { current ->
+                repo.withSavedDeviceMemory(current.copy(binauralRoomSizePercent = percent.coerceIn(0f, 100f)), out)
+            }
+        }
+    }
+
+    fun setBinauralSurroundIntensityPercent(percent: Float) {
+        viewModelScope.launch {
+            val out = app.deviceMonitor.currentOutput.value
+            repo.updateConfig { current ->
+                repo.withSavedDeviceMemory(current.copy(binauralSurroundIntensityPercent = percent.coerceIn(0f, 100f)), out)
+            }
+        }
+    }
+
+    fun setSubBassPunchPercent(percent: Float) {
+        viewModelScope.launch {
+            val out = app.deviceMonitor.currentOutput.value
+            repo.updateConfig { current ->
+                repo.withSavedDeviceMemory(current.copy(subBassPunchPercent = percent.coerceIn(0f, 100f)), out)
+            }
+        }
+    }
+
+    fun setFidelityEnhancerPercent(percent: Float) {
+        viewModelScope.launch {
+            val out = app.deviceMonitor.currentOutput.value
+            repo.updateConfig { current ->
+                repo.withSavedDeviceMemory(current.copy(fidelityEnhancerPercent = percent.coerceIn(0f, 100f)), out)
+            }
+        }
+    }
+
+    fun setNightModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            val out = app.deviceMonitor.currentOutput.value
+            repo.updateConfig { current ->
+                repo.withSavedDeviceMemory(current.copy(nightModeEnabled = enabled), out)
+            }
+            _bannerMessage.value = if (enabled) {
+                "Night Mode Dialogue Compressor ON (-24 dBFS 4:1 + makeup gain)"
+            } else {
+                "Night Mode OFF"
+            }
+        }
+    }
+
     fun setOrbit3dEnabled(enabled: Boolean) {
         viewModelScope.launch {
             app.ensureSessionActive()
@@ -666,29 +751,26 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             app.ensureSessionActive()
             app.autoPresetClassifier.reset()
-            val baseline = app.autoAdaptiveController.reset()
-            if (enabled) {
-                app.dspEngine.applyAdaptiveBandOffsets(
-                    offsetsDb = baseline.bandOffsetsDb,
-                    modeLabel = baseline.modeLabel,
-                    commitToDsp = true
-                )
-            } else {
-                app.dspEngine.clearAdaptiveBandOffsets()
-            }
+            app.dspEngine.clearAdaptiveBandOffsets()
             repo.updateConfig { it.copy(autoGenrePresetMode = enabled) }
             _bannerMessage.value = if (enabled) {
-                "Auto-Adaptive EQ ON — Studio Reference Baseline + smooth dynamic balancing"
+                "Smart Auto Preset ON — matching 8 genres in real time"
             } else {
-                "Auto-Adaptive EQ OFF — manual/preset profile active"
+                "Smart Auto Preset OFF — manual/preset profile active"
             }
+        }
+    }
+
+    fun completeOnboarding() {
+        viewModelScope.launch {
+            repo.setOnboardingCompleted(true)
         }
     }
 
     fun selectPreset(presetId: String) {
         viewModelScope.launch {
-            val profile = app.deviceMonitor.currentOutput.value.profile
-            repo.applyPreset(presetId, profile)
+            val out = app.deviceMonitor.currentOutput.value
+            repo.applyPreset(presetId, out)
             if (repo.configFlow.value.autoPreviewOnPresetTap &&
                 presetId != BuiltInPresets.CALL_VOICE_PRESET_ID
             ) {
@@ -700,8 +782,8 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveAsCustomPreset(name: String) {
         viewModelScope.launch {
-            val profile = app.deviceMonitor.currentOutput.value.profile
-            val created = repo.saveCustomPreset(name = name, currentOutputProfile = profile)
+            val out = app.deviceMonitor.currentOutput.value
+            val created = repo.saveCustomPreset(name = name, currentOutput = out)
             _bannerMessage.value = "Saved preset '${created.name}'"
         }
     }
@@ -715,8 +797,8 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun duplicatePreset(presetId: String) {
         viewModelScope.launch {
-            val profile = app.deviceMonitor.currentOutput.value.profile
-            repo.duplicatePreset(presetId, profile)
+            val out = app.deviceMonitor.currentOutput.value
+            repo.duplicatePreset(presetId, out)
             _bannerMessage.value = "Duplicated preset to Custom list"
         }
     }
@@ -740,7 +822,7 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
                 AutoEqParser.parseAutoEqText(rawText, nameHint)
             }
             parsed.onSuccess { preset ->
-                repo.addImportedPreset(preset, app.deviceMonitor.currentOutput.value.profile)
+                repo.addImportedPreset(preset, app.deviceMonitor.currentOutput.value)
                 _bannerMessage.value = "Imported AutoEQ preset '${preset.name}'"
             }.onFailure { err ->
                 _bannerMessage.value = "Import failed: ${err.message}"

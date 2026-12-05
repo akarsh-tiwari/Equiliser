@@ -61,22 +61,62 @@ fun FrequencyResponseGraph(
     stageMode: EqStageMode,
     selectedBandIndex: Int,
     onSelectBand: (Int) -> Unit,
+    autoEqProfileId: String? = null,
+    subBassPunchPercent: Float = 0f,
+    fidelityEnhancerPercent: Float = 0f,
+    nightModeEnabled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val sampleFreqs = remember {
         BiquadMath.logSpacedFrequencies(count = 144, minHz = 20f, maxHz = 20000f)
     }
 
-    val curveDb = remember(bands, bassBoostPercent) {
-        BiquadMath.evaluateCompositeResponse(sampleFreqs, bands, bassBoostPercent)
+    val autoEqCurveDb = remember(autoEqProfileId) {
+        if (autoEqProfileId == null) null
+        else BiquadMath.evaluateAutoEqResponse(sampleFreqs, autoEqProfileId)
     }
 
-    val bandCompositeDb = remember(bands, bassBoostPercent) {
-        BiquadMath.evaluateCompositeResponse(DspConstants.ISO_FREQUENCIES, bands, bassBoostPercent)
+    val curveDb = remember(
+        bands,
+        bassBoostPercent,
+        autoEqProfileId,
+        subBassPunchPercent,
+        fidelityEnhancerPercent,
+        nightModeEnabled
+    ) {
+        BiquadMath.evaluateCompositeResponse(
+            sampleFrequencies = sampleFreqs,
+            bands = bands,
+            bassBoostPercent = bassBoostPercent,
+            autoEqProfileId = autoEqProfileId,
+            subBassPunchPercent = subBassPunchPercent,
+            fidelityEnhancerPercent = fidelityEnhancerPercent,
+            nightModeEnabled = nightModeEnabled
+        )
+    }
+
+    val bandCompositeDb = remember(
+        bands,
+        bassBoostPercent,
+        autoEqProfileId,
+        subBassPunchPercent,
+        fidelityEnhancerPercent,
+        nightModeEnabled
+    ) {
+        BiquadMath.evaluateCompositeResponse(
+            sampleFrequencies = DspConstants.ISO_FREQUENCIES,
+            bands = bands,
+            bassBoostPercent = bassBoostPercent,
+            autoEqProfileId = autoEqProfileId,
+            subBassPunchPercent = subBassPunchPercent,
+            fidelityEnhancerPercent = fidelityEnhancerPercent,
+            nightModeEnabled = nightModeEnabled
+        )
     }
 
     val curvePath = remember { Path() }
     val fillPath = remember { Path() }
+    val autoEqPath = remember { Path() }
     val textMeasurer = rememberTextMeasurer()
     val tokens = LocalEquiliserTokens.current
     val accentPrimary = tokens.accentPrimary
@@ -125,10 +165,15 @@ fun FrequencyResponseGraph(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = when (stageMode) {
-                            EqStageMode.DUAL_PRE_POST -> "PRE32 + POST64"
-                            EqStageMode.POST_EQ_ONLY -> "POST64 LINEAR"
-                            EqStageMode.PRE_EQ_ONLY -> "PRE32 DYNAMIC"
+                        text = buildString {
+                            append(
+                                when (stageMode) {
+                                    EqStageMode.DUAL_PRE_POST -> "PRE32 + POST64"
+                                    EqStageMode.POST_EQ_ONLY -> "POST64 LINEAR"
+                                    EqStageMode.PRE_EQ_ONLY -> "PRE32 DYNAMIC"
+                                }
+                            )
+                            if (autoEqProfileId != null) append(" • AUTOEQ")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = accentPrimary.copy(alpha = 0.9f)
@@ -208,7 +253,6 @@ fun FrequencyResponseGraph(
                         fontFamily = FontFamily.Monospace
                     )
 
-                    // Horizontal dB grid lines (+12, +6, 0, -6, -12)
                     val dbGrid = floatArrayOf(12f, 6f, 0f, -6f, -12f)
                     for (db in dbGrid) {
                         val y = dbToY(db)
@@ -229,7 +273,6 @@ fun FrequencyResponseGraph(
                         }
                     }
 
-                    // Vertical ISO frequency grid lines
                     DspConstants.ISO_FREQUENCIES.forEachIndexed { idx, hz ->
                         val x = hzToX(hz)
                         val isSelected = idx == selectedBandIndex
@@ -252,7 +295,6 @@ fun FrequencyResponseGraph(
                         }
                     }
 
-                    // Optional Auto-Preamp ceiling reference dashed line
                     if (dspEnabled && abs(effectivePreampDb) >= 0.3f) {
                         val preY = dbToY(effectivePreampDb)
                         drawLine(
@@ -264,7 +306,24 @@ fun FrequencyResponseGraph(
                         )
                     }
 
-                    // Smooth Catmull-Rom -> Cubic Bezier Spline Path
+                    // Dashed series AutoEQ headphone calibration trace when active
+                    if (dspEnabled && autoEqCurveDb != null && autoEqCurveDb.isNotEmpty()) {
+                        autoEqPath.reset()
+                        for (i in sampleFreqs.indices) {
+                            val x = hzToX(sampleFreqs[i])
+                            val y = dbToY(autoEqCurveDb[i])
+                            if (i == 0) autoEqPath.moveTo(x, y) else autoEqPath.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = autoEqPath,
+                            color = AccentAmber.copy(alpha = 0.55f),
+                            style = Stroke(
+                                width = 1.3.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                            )
+                        )
+                    }
+
                     val pts = Array(sampleFreqs.size) { i ->
                         Offset(hzToX(sampleFreqs[i]), dbToY(curveDb[i]))
                     }
@@ -336,7 +395,6 @@ fun FrequencyResponseGraph(
                         )
                     }
 
-                    // Band anchor nodes
                     DspConstants.ISO_FREQUENCIES.forEachIndexed { idx, hz ->
                         val nodeX = hzToX(hz)
                         val nodeY = dbToY(bandCompositeDb[idx])

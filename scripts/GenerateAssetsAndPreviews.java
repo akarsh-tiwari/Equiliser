@@ -35,7 +35,7 @@ public class GenerateAssetsAndPreviews {
     }
 
     private static void loadFonts() throws Exception {
-        String base = "/data/user/0/ai.antigem/files/usr/share/fonts/TTF/";
+        String base = "/usr/share/fonts/truetype/dejavu/";
         File r = new File(base + "DejaVuSans.ttf");
         File b = new File(base + "DejaVuSans-Bold.ttf");
         File m = new File(base + "DejaVuSansMono.ttf");

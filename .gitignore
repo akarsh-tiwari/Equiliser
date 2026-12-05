@@ -10,7 +10,7 @@ local.properties
 release-keystore.jks
 keystore.properties
 .DS_Store
-.gravitas/
+DerivedData/
 macos/.build/
 macos/.swiftpm/
 EquiliserMac/.build/
@@ -19,4 +19,6 @@ EquiliserMac/build/
 dist/
 windows/node_modules/
 windows/dist/
+windows/dist-app/
 windows/build/
+safari/node_modules/

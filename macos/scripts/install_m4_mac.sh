@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-Command Native Apple Silicon (M1 / M2 / M3 / M4) Builder & App Bundle Installer
-# Builds Equiliser DSP natively with ARM64 SIMD Accelerate vDSP optimizations and installs
-# "/Applications/Equiliser DSP.app" + prepares the Safari Web Extension if Xcode is present.
+# Native Apple Silicon release builder and bundle installer for Equiliser DSP.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${MACOS_DIR}/.." && pwd)"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "Error: install_m4_mac.sh must be run on macOS (M1/M2/M3/M4 MacBook Air/Pro/Mac)."
+  echo "Error: install_m4_mac.sh requires macOS."
   exit 1
 fi
 
@@ -21,17 +19,17 @@ if ! command -v swift >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
-echo "==> Building Equiliser DSP v2.3.0 for macOS (${ARCH} Apple Silicon Release)..."
+echo "==> Building Equiliser DSP v2.3.0 for macOS (${ARCH} Release)..."
 cd "${MACOS_DIR}"
 
 if [[ "${ARCH}" == "arm64" ]]; then
-  swift build -c release --arch arm64 -Xswiftc -O
+  swift build -c release --arch arm64 -Xswiftc -O -Xswiftc -whole-module-optimization -Xswiftc -gnone -Xlinker -dead_strip
   BIN_PATH="${MACOS_DIR}/.build/arm64-apple-macosx/release/EquiliserMac"
   if [[ ! -f "${BIN_PATH}" ]]; then
     BIN_PATH="${MACOS_DIR}/.build/release/EquiliserMac"
   fi
 else
-  swift build -c release -Xswiftc -O
+  swift build -c release -Xswiftc -O -Xswiftc -whole-module-optimization -Xswiftc -gnone -Xlinker -dead_strip
   BIN_PATH="${MACOS_DIR}/.build/release/EquiliserMac"
 fi
 
@@ -44,7 +42,8 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
 
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/EquiliserMac"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/EquiliserMac"
+strip -S -x "${APP_BUNDLE}/Contents/MacOS/EquiliserMac"
+chmod 755 "${APP_BUNDLE}/Contents/MacOS/EquiliserMac"
 cp "${MACOS_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 
 ICON_SRC="${REPO_ROOT}/docs/assets/app-icon.png"
@@ -66,26 +65,32 @@ if [[ -f "${ICON_SRC}" ]] && command -v sips >/dev/null 2>&1 && command -v iconu
   rm -rf "${ICONSET_DIR}"
 fi
 
-# Ad-hoc sign so macOS Gatekeeper runs the local Apple Silicon binary cleanly without warnings
 codesign --force --deep --sign - "${APP_BUNDLE}"
+codesign --verify --deep --strict "${APP_BUNDLE}"
+
+pkill -x EquiliserMac >/dev/null 2>&1 || true
 
 INSTALL_TARGET="/Applications/${APP_NAME}"
 if [[ -w "/Applications" ]]; then
   rm -rf "${INSTALL_TARGET}"
   cp -R "${APP_BUNDLE}" "${INSTALL_TARGET}"
   touch "${INSTALL_TARGET}"
-  echo "==> Installed native Apple Silicon app to: ${INSTALL_TARGET}"
+  echo "==> Installed app bundle to: ${INSTALL_TARGET}"
 else
   USER_APPS="${HOME}/Applications"
   mkdir -p "${USER_APPS}"
   INSTALL_TARGET="${USER_APPS}/${APP_NAME}"
   rm -rf "${INSTALL_TARGET}"
   cp -R "${APP_BUNDLE}" "${INSTALL_TARGET}"
-  echo "==> Installed native Apple Silicon app to: ${INSTALL_TARGET}"
+  echo "==> Installed app bundle to: ${INSTALL_TARGET}"
+fi
+
+if command -v tccutil >/dev/null 2>&1; then
+  tccutil reset AudioCapture com.equiliser.dsp.mac >/dev/null 2>&1 || true
 fi
 
 if xcrun --find safari-web-extension-converter >/dev/null 2>&1; then
-  echo "==> Full Xcode detected! Generating native Safari Web Extension project..."
+  echo "==> Generating Safari Web Extension Xcode project..."
   SAFARI_OUT="${MACOS_DIR}/.build/SafariExtensionProject"
   rm -rf "${SAFARI_OUT}"
   xcrun safari-web-extension-converter "${REPO_ROOT}/safari/extension" \
@@ -98,8 +103,10 @@ if xcrun --find safari-web-extension-converter >/dev/null 2>&1; then
     --no-prompt || true
   echo "==> Safari Extension Xcode project ready at: ${SAFARI_OUT}"
 else
-  echo "==> Tip: You can also open '${REPO_ROOT}/safari/studio/index.html' directly in Safari right now!"
+  echo "==> Web Studio available at: ${REPO_ROOT}/safari/studio/index.html"
 fi
 
-echo "==> Launching Equiliser DSP..."
-open "${INSTALL_TARGET}"
+if [[ "${EQUILISER_NO_LAUNCH:-0}" != "1" ]]; then
+  echo "==> Launching Equiliser DSP..."
+  open "${INSTALL_TARGET}"
+fi

@@ -21,63 +21,62 @@ data class IntegrityReport(
 }
 
 /**
- * Runtime application integrity, signing certificate digest, and hook/debugger guard.
- * Strings and digests are XOR-masked at rest to resist casual static string inspection under R8 full mode.
+ * Runtime package, signing certificate SHA-256, and debug-state verifier.
  */
 object RuntimeIntegrityGuard {
 
-    private const val XOR_KEY: Int = 0x5A
+    private val KEY_STREAM = intArrayOf(0x6D, 0x3A, 0x91, 0x4E, 0xB7, 0x25, 0xC8, 0x53)
 
     private val EXPECTED_PKG = byteArrayOf(
-        0x39.toByte(), 0x35.toByte(), 0x37.toByte(), 0x74.toByte(), 0x3F.toByte(), 0x2B.toByte(),
-        0x2F.toByte(), 0x33.toByte(), 0x36.toByte(), 0x33.toByte(), 0x29.toByte(), 0x3F.toByte(),
-        0x28.toByte(), 0x74.toByte(), 0x3E.toByte(), 0x29.toByte(), 0x2A.toByte()
+        0x2D.toByte(), 0xE3.toByte(), 0x6D.toByte(), 0x14.toByte(), 0x42.toByte(), 0x28.toByte(),
+        0xFE.toByte(), 0x15.toByte(), 0xCA.toByte(), 0xFD.toByte(), 0x6B.toByte(), 0x37.toByte(),
+        0x7D.toByte(), 0x9F.toByte(), 0xD7.toByte(), 0x77.toByte(), 0xEE.toByte()
     )
 
     private val RELEASE_CERT_SHA256_MASKED = byteArrayOf(
-        0xCF.toByte(), 0xD7.toByte(), 0x60.toByte(), 0xC7.toByte(), 0x00.toByte(), 0xBA.toByte(),
-        0x7F.toByte(), 0xD3.toByte(), 0xA0.toByte(), 0x4E.toByte(), 0x4B.toByte(), 0x4A.toByte(),
-        0x7B.toByte(), 0x77.toByte(), 0xAC.toByte(), 0x40.toByte(), 0x24.toByte(), 0x56.toByte(),
-        0x25.toByte(), 0x08.toByte(), 0xF1.toByte(), 0xCF.toByte(), 0xF7.toByte(), 0x1F.toByte(),
-        0x8A.toByte(), 0x7D.toByte(), 0xCE.toByte(), 0x5A.toByte(), 0xAC.toByte(), 0x41.toByte(),
-        0x88.toByte(), 0xD5.toByte()
+        0x15.toByte(), 0xA8.toByte(), 0x0B.toByte(), 0xC9.toByte(), 0x7B.toByte(), 0xA4.toByte(),
+        0x17.toByte(), 0xD7.toByte(), 0x71.toByte(), 0x37.toByte(), 0x0D.toByte(), 0x42.toByte(),
+        0xC7.toByte(), 0xB9.toByte(), 0xF3.toByte(), 0x2C.toByte(), 0x12.toByte(), 0x7C.toByte(),
+        0xB2.toByte(), 0xD9.toByte(), 0x32.toByte(), 0xCC.toByte(), 0xCA.toByte(), 0xD7.toByte(),
+        0x7A.toByte(), 0xCD.toByte(), 0xC9.toByte(), 0xC7.toByte(), 0x93.toByte(), 0x89.toByte(),
+        0xBB.toByte(), 0xA7.toByte()
     )
 
     private val XPOSED_CLS = byteArrayOf(
-        0x3E.toByte(), 0x3F.toByte(), 0x74.toByte(), 0x28.toByte(), 0x35.toByte(), 0x38.toByte(),
-        0x2C.toByte(), 0x74.toByte(), 0x3B.toByte(), 0x34.toByte(), 0x3E.toByte(), 0x28.toByte(),
-        0x35.toByte(), 0x33.toByte(), 0x3E.toByte(), 0x74.toByte(), 0x22.toByte(), 0x2A.toByte(),
-        0x35.toByte(), 0x29.toByte(), 0x3F.toByte(), 0x3E.toByte(), 0x74.toByte(), 0x02.toByte(),
-        0x2A.toByte(), 0x35.toByte(), 0x29.toByte(), 0x3F.toByte(), 0x3E.toByte(), 0x18.toByte(),
-        0x28.toByte(), 0x33.toByte(), 0x3E.toByte(), 0x3D.toByte(), 0x3F.toByte()
+        0x2A.toByte(), 0xE9.toByte(), 0x2E.toByte(), 0x48.toByte(), 0x48.toByte(), 0x3B.toByte(),
+        0xFD.toByte(), 0x52.toByte(), 0xC7.toByte(), 0xFA.toByte(), 0x7C.toByte(), 0x20.toByte(),
+        0x60.toByte(), 0xD8.toByte(), 0xD7.toByte(), 0x2A.toByte(), 0xE6.toByte(), 0x0C.toByte(),
+        0x5F.toByte(), 0x39.toByte(), 0x72.toByte(), 0xCD.toByte(), 0x75.toByte(), 0x74.toByte(),
+        0x86.toByte(), 0x2B.toByte(), 0xBB.toByte(), 0x07.toByte(), 0x1B.toByte(), 0xC3.toByte(),
+        0x31.toByte(), 0x5D.toByte(), 0x8A.toByte(), 0x4B.toByte(), 0x85.toByte()
     )
 
     private val FRIDA_TAG = byteArrayOf(
-        0x3C.toByte(), 0x28.toByte(), 0x33.toByte(), 0x3E.toByte(), 0x3B.toByte()
+        0x28.toByte(), 0xFE.toByte(), 0x69.toByte(), 0x5E.toByte(), 0x46.toByte()
     )
 
     private val SUBSTRATE_TAG = byteArrayOf(
-        0x39.toByte(), 0x35.toByte(), 0x37.toByte(), 0x74.toByte(), 0x29.toByte(), 0x3B.toByte(),
-        0x2F.toByte(), 0x28.toByte(), 0x33.toByte(), 0x31.toByte(), 0x74.toByte(), 0x29.toByte(),
-        0x2F.toByte(), 0x38.toByte(), 0x29.toByte(), 0x2E.toByte(), 0x28.toByte(), 0x3B.toByte(),
-        0x2E.toByte(), 0x3F.toByte()
+        0x2D.toByte(), 0xE3.toByte(), 0x6D.toByte(), 0x14.toByte(), 0x54.toByte(), 0x38.toByte(),
+        0xFE.toByte(), 0x0E.toByte(), 0xCF.toByte(), 0xFF.toByte(), 0x36.toByte(), 0x21.toByte(),
+        0x7A.toByte(), 0xD3.toByte(), 0xC0.toByte(), 0x70.toByte(), 0xEC.toByte(), 0x1D.toByte(),
+        0x44.toByte(), 0x2F.toByte()
     )
 
     private val PROC_MAPS = byteArrayOf(
-        0x75.toByte(), 0x2A.toByte(), 0x28.toByte(), 0x35.toByte(), 0x39.toByte(), 0x75.toByte(),
-        0x29.toByte(), 0x3F.toByte(), 0x36.toByte(), 0x3C.toByte(), 0x75.toByte(), 0x37.toByte(),
-        0x3B.toByte(), 0x2A.toByte(), 0x29.toByte()
+        0x61.toByte(), 0xFC.toByte(), 0x72.toByte(), 0x55.toByte(), 0x44.toByte(), 0x76.toByte(),
+        0xF8.toByte(), 0x19.toByte(), 0xCA.toByte(), 0xF2.toByte(), 0x37.toByte(), 0x3F.toByte(),
+        0x6E.toByte(), 0xC1.toByte(), 0xC0.toByte()
     )
 
     private val PROC_STATUS = byteArrayOf(
-        0x75.toByte(), 0x2A.toByte(), 0x28.toByte(), 0x35.toByte(), 0x39.toByte(), 0x75.toByte(),
-        0x29.toByte(), 0x3F.toByte(), 0x36.toByte(), 0x3C.toByte(), 0x75.toByte(), 0x29.toByte(),
-        0x2E.toByte(), 0x3B.toByte(), 0x2E.toByte(), 0x2F.toByte(), 0x29.toByte()
+        0x61.toByte(), 0xFC.toByte(), 0x72.toByte(), 0x55.toByte(), 0x44.toByte(), 0x76.toByte(),
+        0xF8.toByte(), 0x19.toByte(), 0xCA.toByte(), 0xF2.toByte(), 0x37.toByte(), 0x21.toByte(),
+        0x7B.toByte(), 0xD0.toByte(), 0xC7.toByte(), 0x71.toByte(), 0xED.toByte()
     )
 
     private val TRACER_PREFIX = byteArrayOf(
-        0x0E.toByte(), 0x28.toByte(), 0x3B.toByte(), 0x39.toByte(), 0x3F.toByte(), 0x28.toByte(),
-        0x0A.toByte(), 0x33.toByte(), 0x3E.toByte(), 0x60.toByte()
+        0x1A.toByte(), 0xFE.toByte(), 0x61.toByte(), 0x59.toByte(), 0x42.toByte(), 0x2B.toByte(),
+        0xDB.toByte(), 0x15.toByte(), 0xC2.toByte(), 0xAE.toByte()
     )
 
     @Volatile
@@ -175,7 +174,8 @@ object RuntimeIntegrityGuard {
     private fun unmaskBytes(masked: ByteArray): ByteArray {
         val out = ByteArray(masked.size)
         for (i in masked.indices) {
-            out[i] = (masked[i].toInt() xor XOR_KEY).toByte()
+            val keyByte = KEY_STREAM[(i * 7 + 3) % KEY_STREAM.size] xor ((i * 29) and 0xFF)
+            out[i] = ((masked[i].toInt() and 0xFF) xor keyByte).toByte()
         }
         return out
     }

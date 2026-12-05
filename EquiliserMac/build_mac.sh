@@ -14,7 +14,7 @@ DMG_OUT="$BUILD_ROOT/Equiliser-Pro-v1.0.0-macOS-M4.dmg"
 
 echo "Building Equiliser Pro Menu Bar companion for Apple Silicon (arm64)..."
 cd "$SCRIPT_DIR"
-swift build -c release --arch arm64
+swift build -c release --arch arm64 -Xswiftc -O -Xswiftc -whole-module-optimization -Xswiftc -gnone -Xlinker -dead_strip
 
 BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/$EXEC_NAME"
 if [[ ! -f "$BIN_PATH" ]]; then
@@ -26,7 +26,8 @@ rm -rf "$APP_BUNDLE" "$DMG_STAGING" "$DMG_OUT"
 mkdir -p "$MACOS_DIR" "$RES_DIR" "$DMG_STAGING"
 
 cp "$BIN_PATH" "$MACOS_DIR/$EXEC_NAME"
-chmod +x "$MACOS_DIR/$EXEC_NAME"
+strip -S -x "$MACOS_DIR/$EXEC_NAME"
+chmod 755 "$MACOS_DIR/$EXEC_NAME"
 cp "$SCRIPT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
 ICON_SRC="$(cd "$SCRIPT_DIR/.." && pwd)/docs/assets/app-icon.png"
@@ -50,6 +51,7 @@ fi
 
 if command -v codesign >/dev/null 2>&1; then
     codesign --force --deep --sign - "$APP_BUNDLE"
+    codesign --verify --deep --strict "$APP_BUNDLE"
 fi
 
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"

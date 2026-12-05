@@ -44,6 +44,7 @@ public struct MacPaletteColors {
 public struct MacFrequencyResponseGraphView: View {
     public let bands: [EqBandConfig]
     public let bassBoostPercent: Double
+    public let autoEqProfileId: String?
     public let effectivePreampDb: Double
     public let netPeakDb: Double
     public let limiterEnabled: Bool
@@ -55,6 +56,7 @@ public struct MacFrequencyResponseGraphView: View {
     public init(
         bands: [EqBandConfig],
         bassBoostPercent: Double,
+        autoEqProfileId: String? = nil,
         effectivePreampDb: Double,
         netPeakDb: Double,
         limiterEnabled: Bool,
@@ -65,6 +67,7 @@ public struct MacFrequencyResponseGraphView: View {
     ) {
         self.bands = bands
         self.bassBoostPercent = bassBoostPercent
+        self.autoEqProfileId = autoEqProfileId
         self.effectivePreampDb = effectivePreampDb
         self.netPeakDb = netPeakDb
         self.limiterEnabled = limiterEnabled
@@ -78,7 +81,8 @@ public struct MacFrequencyResponseGraphView: View {
         let curve = BiquadTransferMath.compositeResponseCurve(
             bands: bands,
             bassBoostPercent: bassBoostPercent,
-            pointCount: 160
+            pointCount: 160,
+            autoEqProfileId: autoEqProfileId
         )
 
         VStack(alignment: .leading, spacing: 8) {
@@ -400,10 +404,7 @@ public struct MacEdgeGlowBorderView: View {
             : 0.0
         let lineW = CGFloat(max(2.0, config.edgeThicknessDp * (0.9 + drive * 0.95)))
 
-        // Zero-.blur() Canvas rendering eliminates full-screen 17MP Metal blur textures,
-        // slashing GPU/Battery usage from ~80% down to ~1-3% while looking sharper!
         Canvas { ctx, size in
-            // Guard against transient/zero-sized layouts so nothing ever draws at (0,0) corner
             guard visibleOpacity > 0.015, size.width > 40, size.height > 40 else { return }
 
             let inset = max(lineW * 0.85, 3.0)
@@ -418,7 +419,6 @@ public struct MacEdgeGlowBorderView: View {
             let phaseNorm = (rawPhase.truncatingRemainder(dividingBy: 1.0) + 1.0).truncatingRemainder(dividingBy: 1.0)
 
             if config.edgeColorTheme == .VOICE_FLOW_LINE {
-                // Dynamic 4-sided Voice & Audio-Reactive Flowing Light Runners!
                 let baseHue = (phaseNorm + vocal * 0.42 + high * 0.25).truncatingRemainder(dividingBy: 1.0)
                 let hue1 = baseHue
                 let hue2 = (baseHue + 0.22 + bass * 0.14).truncatingRemainder(dividingBy: 1.0)
@@ -449,8 +449,7 @@ public struct MacEdgeGlowBorderView: View {
                     style: StrokeStyle(lineWidth: max(1.5, lineW * 0.55), lineCap: .butt, lineJoin: .round)
                 )
 
-                // 4 chasing light lines — enforce minimum segment length (>= 0.012) before stroking
-                // with rounded caps so zero-length wrap fragments never render as a stray corner dot!
+                // Enforce minimum segment length (>= 0.012) to avoid zero-length rounded-cap dots at wrap boundaries
                 let runnerLen = min(max(0.11 + vocal * 0.11 + bass * 0.09, 0.10), 0.22)
                 let minSegLen = 0.012
                 let haloStyle = StrokeStyle(lineWidth: lineW * 2.0, lineCap: .round, lineJoin: .round)
@@ -508,7 +507,6 @@ public struct MacEdgeGlowBorderView: View {
             let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
             let angle = Angle.radians(Double(frame.phaseRad))
 
-            // Outer translucent neon halo (replaces expensive full-screen Gaussian .blur())
             ctx.stroke(
                 perimeterPath,
                 with: .conicGradient(
@@ -519,7 +517,6 @@ public struct MacEdgeGlowBorderView: View {
                 style: StrokeStyle(lineWidth: lineW * 2.15, lineCap: .round, lineJoin: .round)
             )
 
-            // Crisp vivid neon core
             ctx.stroke(
                 perimeterPath,
                 with: .conicGradient(

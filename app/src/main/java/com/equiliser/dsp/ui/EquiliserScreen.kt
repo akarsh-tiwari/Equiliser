@@ -61,6 +61,7 @@ import com.equiliser.dsp.model.OutputDeviceProfile
 import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.overlay.EdgeLightingOverlayView
+import com.equiliser.dsp.ui.components.AutoEqCatalogSheet
 import com.equiliser.dsp.ui.components.BackgroundThemeCard
 import com.equiliser.dsp.ui.components.DynamicsAndSpatialSection
 import com.equiliser.dsp.ui.components.EdgeGlowCustomizerSheet
@@ -72,6 +73,7 @@ import com.equiliser.dsp.ui.components.OverlayPermissionRationaleDialog
 import com.equiliser.dsp.ui.components.PasteAutoEqDialog
 import com.equiliser.dsp.ui.components.PresetManagerSheet
 import com.equiliser.dsp.ui.components.PrivacyAndSecuritySheet
+import com.equiliser.dsp.ui.components.QuickGuideDialog
 import com.equiliser.dsp.ui.components.RecordAudioRationaleDialog
 import com.equiliser.dsp.ui.components.SaveOrRenamePresetDialog
 import com.equiliser.dsp.ui.theme.AccentAmber
@@ -98,13 +100,25 @@ fun EquiliserScreen(
     val tokens = LocalEquiliserTokens.current
 
     var showPresetSheet by remember { mutableStateOf(false) }
+    var showAutoEqSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<EqPreset?>(null) }
     var showPasteAutoEqDialog by remember { mutableStateOf(false) }
     var showEdgeCustomizerSheet by remember { mutableStateOf(false) }
     var showPrivacySheet by remember { mutableStateOf(false) }
+    var showQuickGuide by remember { mutableStateOf(false) }
+    var autoOpenedOnboarding by remember { mutableStateOf(false) }
     var showRecordAudioRationale by remember { mutableStateOf(false) }
     var showOverlayRationale by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.config.hasCompletedOnboarding) {
+        if (!state.config.hasCompletedOnboarding && !autoOpenedOnboarding) {
+            showQuickGuide = true
+            autoOpenedOnboarding = true
+        } else if (state.config.hasCompletedOnboarding && autoOpenedOnboarding) {
+            showQuickGuide = false
+        }
+    }
 
     LaunchedEffect(bannerMessage) {
         if (!bannerMessage.isNullOrBlank()) {
@@ -132,7 +146,6 @@ fun EquiliserScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Header + Silent Zero-Notif Status + Sound/Security Actions + Master DSP Power Switch
                 HeaderBar(
                     dspEnabled = state.config.dspEnabled,
                     permanentBackgroundMode = state.config.permanentBackgroundMode,
@@ -149,13 +162,16 @@ fun EquiliserScreen(
                         viewModel.playUiTap(view)
                         showPrivacySheet = true
                     },
+                    onOpenQuickGuide = {
+                        viewModel.playUiTap(view)
+                        showQuickGuide = true
+                    },
                     onToggleDsp = {
                         viewModel.playUiTap(view)
                         viewModel.setDspEnabled(!state.config.dspEnabled)
                     }
                 )
 
-                // 2. Dolby Atmos Conflict Alert Card (Dismissible + 1-Tap Sound/Dolby Settings)
                 if (state.dolbyStatus.isDetected && !state.config.dolbyAlertDismissed) {
                     DolbyConflictCard(
                         label = state.dolbyStatus.label,
@@ -165,10 +181,10 @@ fun EquiliserScreen(
                     )
                 }
 
-                // 3. 18 Pro Audiophile Preset Selector + Studio Auto-Adaptive Mode + 2.5s Studio Preview + Output Auto-Switch
                 PresetAndOutputCard(
                     allPresets = state.allPresets,
                     activePreset = state.activePreset,
+                    activeAutoEqLabel = state.activeAutoEqProfile?.let { "${it.brand} ${it.model}" },
                     isModified = state.config.isModifiedFromPreset,
                     autoGenrePresetMode = state.config.autoGenrePresetMode,
                     adaptiveModeLabel = state.adaptiveModeLabel,
@@ -203,6 +219,10 @@ fun EquiliserScreen(
                         viewModel.playUiTap(view)
                         showPresetSheet = true
                     },
+                    onOpenAutoEq = {
+                        viewModel.playUiTap(view)
+                        showAutoEqSheet = true
+                    },
                     onQuickSave = {
                         viewModel.playUiTap(view)
                         showSaveDialog = true
@@ -213,7 +233,6 @@ fun EquiliserScreen(
                     }
                 )
 
-                // 3b. Custom Background Themes & Adaptive Color Picker
                 BackgroundThemeCard(
                     activeTheme = state.config.backgroundTheme,
                     customBgPrimaryArgb = state.config.customBackgroundPrimaryArgb,
@@ -230,7 +249,6 @@ fun EquiliserScreen(
                     onCustomAccentChange = { viewModel.setCustomThemeAccent(it) }
                 )
 
-                // 4. Multi-Style Live Audio Visualizer (5 Core Modes + 3 Extra, Sensitivity, Speed & Palettes)
                 LiveVisualizerCard(
                     frameFlow = viewModel.visualizerFrame,
                     enabled = state.config.visualizerEnabled,
@@ -253,7 +271,6 @@ fun EquiliserScreen(
                     onUiTap = { viewModel.playUiTap(it) }
                 )
 
-                // 5. Reactive pOLED Screen Edge Glow + Full Edge-Glow Customizer Sheet
                 EdgeLightingCard(
                     enabled = state.config.edgeLightingEnabled,
                     overlayOverOtherApps = state.config.edgeOverlayOverOtherApps,
@@ -293,7 +310,6 @@ fun EquiliserScreen(
                     onUiTap = { viewModel.playUiTap(it) }
                 )
 
-                // 6. Interactive Real-Time Bezier Frequency Response Graph
                 FrequencyResponseGraph(
                     bands = state.config.bands,
                     bassBoostPercent = state.config.bassBoostPercent,
@@ -303,10 +319,13 @@ fun EquiliserScreen(
                     dspEnabled = state.config.dspEnabled,
                     stageMode = state.config.stageMode,
                     selectedBandIndex = state.selectedBandIndex,
-                    onSelectBand = { viewModel.selectBand(it) }
+                    onSelectBand = { viewModel.selectBand(it) },
+                    autoEqProfileId = state.config.autoEqProfileId,
+                    subBassPunchPercent = state.config.subBassPunchPercent,
+                    fidelityEnhancerPercent = state.config.fidelityEnhancerPercent,
+                    nightModeEnabled = state.config.nightModeEnabled
                 )
 
-                // 7. 10-Band Parametric + Graphic Equalizer Faders & Stage Routing
                 EqualizerBandsSection(
                     bands = state.config.bands,
                     selectedBandIndex = state.selectedBandIndex,
@@ -319,7 +338,6 @@ fun EquiliserScreen(
                     onResetFlat = { viewModel.resetAllBandsFlat() }
                 )
 
-                // 8. Anti-Clipping Preamp, 4-Band MBC, Limiter, Bass Shelf, Stereo Widener, Call DSP & Background Lifecycle
                 DynamicsAndSpatialSection(
                     preampDb = state.config.preampDb,
                     effectivePreampDb = state.effectivePreampDb,
@@ -328,6 +346,13 @@ fun EquiliserScreen(
                     mbcEnabled = state.config.mbcEnabled,
                     bassBoostPercent = state.config.bassBoostPercent,
                     virtualizerPercent = state.config.virtualizerPercent,
+                    activeAutoEqProfile = state.activeAutoEqProfile,
+                    binaural3dEnabled = state.config.binaural3dEnabled,
+                    binauralRoomSizePercent = state.config.binauralRoomSizePercent,
+                    binauralSurroundIntensityPercent = state.config.binauralSurroundIntensityPercent,
+                    subBassPunchPercent = state.config.subBassPunchPercent,
+                    fidelityEnhancerPercent = state.config.fidelityEnhancerPercent,
+                    nightModeEnabled = state.config.nightModeEnabled,
                     orbit3dEnabled = state.config.orbit3dEnabled,
                     orbit3dSpeedHz = state.config.orbit3dSpeedHz,
                     orbit3dDepthPercent = state.config.orbit3dDepthPercent,
@@ -340,6 +365,14 @@ fun EquiliserScreen(
                     isBatteryUnrestricted = state.permissions.isBatteryUnrestricted,
                     activeSessions = state.activeSessions,
                     engineStatus = state.engineStatus,
+                    onOpenAutoEqPicker = { showAutoEqSheet = true },
+                    onClearAutoEq = { viewModel.setAutoEqProfile(null) },
+                    onBinaural3dEnabledChange = { viewModel.setBinaural3dEnabled(it) },
+                    onBinauralRoomSizeChange = { viewModel.setBinauralRoomSizePercent(it) },
+                    onBinauralSurroundIntensityChange = { viewModel.setBinauralSurroundIntensityPercent(it) },
+                    onSubBassPunchChange = { viewModel.setSubBassPunchPercent(it) },
+                    onFidelityEnhancerChange = { viewModel.setFidelityEnhancerPercent(it) },
+                    onNightModeChange = { viewModel.setNightModeEnabled(it) },
                     onPreampChange = { viewModel.setPreampDb(it) },
                     onAutoPreampChange = { viewModel.setAutoPreamp(it) },
                     onLimiterChange = { viewModel.setLimiterEnabled(it) },
@@ -362,7 +395,6 @@ fun EquiliserScreen(
             }
         }
 
-        // Zero-Notification In-App Reactive Edge Glow (no SYSTEM_ALERT_WINDOW needed!)
         if (state.config.edgeLightingEnabled) {
             InAppEdgeGlowOverlay(
                 config = state.config,
@@ -381,6 +413,10 @@ fun EquiliserScreen(
             onRenamePreset = { preset -> renameTarget = preset },
             onDuplicatePreset = { id -> viewModel.duplicatePreset(id) },
             onDeletePreset = { id -> viewModel.deletePreset(id) },
+            onOpenAutoEqCatalog = {
+                showPresetSheet = false
+                showAutoEqSheet = true
+            },
             onPickAutoEqFile = {
                 showPresetSheet = false
                 onPickAutoEqTxt()
@@ -401,8 +437,16 @@ fun EquiliserScreen(
         )
     }
 
+    if (showAutoEqSheet) {
+        AutoEqCatalogSheet(
+            activeProfileId = state.config.autoEqProfileId,
+            onDismiss = { showAutoEqSheet = false },
+            onSelectProfile = { viewModel.setAutoEqProfile(it) }
+        )
+    }
+
     if (showSaveDialog) {
-        val baseName = state.activePreset?.name?.let { "$it Custom" } ?: "My Moto G82 Curve"
+        val baseName = state.activePreset?.name?.let { "$it Custom" } ?: "Custom Studio Curve"
         SaveOrRenamePresetDialog(
             title = "Save Custom Preset",
             initialName = baseName,
@@ -473,6 +517,18 @@ fun EquiliserScreen(
         )
     }
 
+    if (showQuickGuide) {
+        QuickGuideDialog(
+            onGotIt = {
+                viewModel.playUiTap(view)
+                showQuickGuide = false
+                if (!state.config.hasCompletedOnboarding) {
+                    viewModel.completeOnboarding()
+                }
+            }
+        )
+    }
+
     if (showRecordAudioRationale) {
         RecordAudioRationaleDialog(
             onDismiss = { showRecordAudioRationale = false },
@@ -525,6 +581,7 @@ private fun HeaderBar(
     outputDeviceName: String,
     onToggleUiSounds: () -> Unit,
     onOpenPrivacySheet: () -> Unit,
+    onOpenQuickGuide: () -> Unit,
     onToggleDsp: () -> Unit
 ) {
     val tokens = LocalEquiliserTokens.current
@@ -588,8 +645,26 @@ private fun HeaderBar(
                     text = outputDeviceName,
                     style = MaterialTheme.typography.labelMedium,
                     color = tokens.textSecondary,
-                    maxLines = 1
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onOpenQuickGuide),
+                    color = tokens.accentPrimary.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "? Quick Guide",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.accentPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
 
@@ -670,7 +745,6 @@ private fun DolbyConflictCard(
     onOpenDolbySettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val tokens = LocalEquiliserTokens.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = Color(0xFF141005),
@@ -704,7 +778,7 @@ private fun DolbyConflictCard(
                 ) {
                     Icon(
                         imageVector = AppIcons.Close,
-                        contentDescription = "Dismiss Dolby warning",
+                        contentDescription = "Dismiss warning",
                         tint = Color(0xFFD5C4A1),
                         modifier = Modifier.size(16.dp)
                     )
@@ -733,7 +807,7 @@ private fun DolbyConflictCard(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Open Dolby / Sound Settings",
+                    text = "Open System Sound Settings",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -747,6 +821,7 @@ private fun DolbyConflictCard(
 private fun PresetAndOutputCard(
     allPresets: List<EqPreset>,
     activePreset: EqPreset?,
+    activeAutoEqLabel: String?,
     isModified: Boolean,
     autoGenrePresetMode: Boolean,
     adaptiveModeLabel: String,
@@ -759,6 +834,7 @@ private fun PresetAndOutputCard(
     onTriggerOrStopPreview: () -> Unit,
     onToggleAutoPreview: (Boolean) -> Unit,
     onOpenManager: () -> Unit,
+    onOpenAutoEq: () -> Unit,
     onQuickSave: () -> Unit,
     onToggleAutoDevice: (Boolean) -> Unit
 ) {
@@ -782,7 +858,7 @@ private fun PresetAndOutputCard(
                 ) {
                     Text(
                         text = if (autoGenrePresetMode) {
-                            "AUTO-ADAPTIVE • STUDIO BASELINE + DYNAMIC BALANCE"
+                            "SMART AUTO PRESET • 8-GENRE LIVE MATCH"
                         } else {
                             "PRO AUDIOPHILE PRESETS (${allPresets.size})"
                         },
@@ -791,7 +867,7 @@ private fun PresetAndOutputCard(
                     )
                     val baseTitle = activePreset?.name ?: "Custom Profile"
                     val title = when {
-                        autoGenrePresetMode -> adaptiveModeLabel
+                        autoGenrePresetMode -> baseTitle
                         isModified -> "$baseTitle • Edited"
                         else -> baseTitle
                     }
@@ -801,16 +877,16 @@ private fun PresetAndOutputCard(
                         color = tokens.accentPrimary,
                         fontWeight = FontWeight.Bold
                     )
-                    val subtitleText = if (autoGenrePresetMode) {
-                        "Preserves maker's mix • smooth live vocal/bass balancing + -0.1 dBFS limiter"
-                    } else {
-                        activePreset?.subtitle
+                    val subtitleText = when {
+                        activeAutoEqLabel != null -> "AutoEQ: $activeAutoEqLabel"
+                        autoGenrePresetMode -> activePreset?.subtitle ?: "Listening to spectral balance • 2-tick dwell + sticky lock"
+                        else -> activePreset?.subtitle
                     }
                     subtitleText?.takeIf { it.isNotBlank() }?.let { sub ->
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.labelSmall,
-                            color = tokens.textSecondary,
+                            color = if (activeAutoEqLabel != null) AccentAmber else tokens.textSecondary,
                             maxLines = 1
                         )
                     }
@@ -822,17 +898,47 @@ private fun PresetAndOutputCard(
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenAutoEq),
+                        color = if (activeAutoEqLabel != null) AccentAmber.copy(alpha = 0.16f) else tokens.elevatedSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeAutoEqLabel != null) AccentAmber.copy(alpha = 0.7f) else tokens.borderSubtle
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                AppIcons.Headphones,
+                                contentDescription = null,
+                                tint = if (activeAutoEqLabel != null) AccentAmber else tokens.accentSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                "AutoEQ",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (activeAutoEqLabel != null) AccentAmber else tokens.accentSecondary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onQuickSave),
                         color = tokens.elevatedSurface,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, tokens.borderSubtle)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(AppIcons.Add, contentDescription = null, tint = tokens.accentSecondary, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
+                            Spacer(Modifier.width(2.dp))
                             Text("Save", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
                         }
                     }
@@ -845,8 +951,8 @@ private fun PresetAndOutputCard(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.6f))
                     ) {
-                        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                            Text("All / AutoEQ", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
+                        Box(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
+                            Text("Presets", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
                         }
                     }
                 }
@@ -854,7 +960,6 @@ private fun PresetAndOutputCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Quick Horizontal Preset Selector Strip (starts with Smart Auto Mode chip)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -866,7 +971,7 @@ private fun PresetAndOutputCard(
                     onClick = { onToggleAutoGenreMode(!autoGenrePresetMode) },
                     label = {
                         Text(
-                            text = "✨ Auto-Adaptive",
+                            text = "Smart Auto-Adaptive",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -886,7 +991,7 @@ private fun PresetAndOutputCard(
                 )
 
                 allPresets.forEach { preset ->
-                    val selected = !autoGenrePresetMode && preset.id == activePreset?.id
+                    val selected = preset.id == activePreset?.id
                     FilterChip(
                         selected = selected,
                         onClick = { onSelectPreset(preset.id) },
@@ -914,7 +1019,6 @@ private fun PresetAndOutputCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 2.5s Studio Audio Preview + Auto-Preview Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -974,7 +1078,6 @@ private fun PresetAndOutputCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Smart Auto Mode (Song / Audio Adaptive Preset Selection) Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -988,7 +1091,7 @@ private fun PresetAndOutputCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Analyzes live bass, vocals & highs to pick the best preset automatically",
+                        text = "Analyzes de-biased pre-EQ spectrum to balance bass, vocals & highs",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary
                     )
@@ -1008,14 +1111,13 @@ private fun PresetAndOutputCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Per-Output-Device Auto Preset Memory Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Auto-Switch Preset by Output ($outputDeviceName)",
+                    text = "Auto-Switch Profile by Output ($outputDeviceName)",
                     style = MaterialTheme.typography.labelSmall,
                     color = tokens.textSecondary,
                     modifier = Modifier.weight(1f)

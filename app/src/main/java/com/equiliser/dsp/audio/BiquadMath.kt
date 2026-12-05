@@ -3,9 +3,11 @@ package com.equiliser.dsp.audio
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.EqStageMode
+import com.equiliser.dsp.preset.AutoEqDatabase
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
@@ -14,11 +16,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Precision RBJ Audio-EQ-Cookbook biquad transfer-function evaluator for:
- * 1. 10-band Parametric Peaking EQ (center frequency, gain dB, Q-factor 0.5..4.0)
- * 2. Sub-Bass Low-Shelf Filter (< 90 Hz clean sub-bass boost)
- * 3. Log-spaced DynamicsProcessing Pre-EQ (32-band) & Post-EQ (64-band) synthesis
- * 4. Anti-clipping Auto-Preamp peak ceiling calculation
+ * RBJ Audio-EQ-Cookbook biquad transfer-function evaluator for parametric EQ,
+ * series AutoEQ headphone calibration, harmonic/sub-bass contours, DynamicsProcessing
+ * Pre/Post band synthesis, and anti-clipping headroom calculation.
  */
 object BiquadMath {
 
@@ -57,7 +57,7 @@ object BiquadMath {
         if (abs(gainDb) < 0.01) return null
         val a = 10.0.pow(gainDb / 40.0)
         val w0 = 2.0 * PI * freqHz.coerceIn(20.0, 20000.0) / SAMPLE_RATE
-        val q = qFactor.coerceIn(0.5, 4.0)
+        val q = qFactor.coerceIn(0.4, 6.0)
         val alpha = sin(w0) / (2.0 * q)
 
         return BiquadCoeffs(
@@ -89,23 +89,35 @@ object BiquadMath {
         )
     }
 
-    /**
-     * Generates log-spaced frequency points between [minHz] and [maxHz].
-     */
+    private fun highShelfCoeffs(freqHz: Double, gainDb: Double, slope: Double): BiquadCoeffs? {
+        if (abs(gainDb) < 0.01) return null
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * freqHz.coerceIn(200.0, 20000.0) / SAMPLE_RATE
+        val cosW0 = cos(w0)
+        val sinW0 = sin(w0)
+        val alpha = (sinW0 / 2.0) * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+
+        return BiquadCoeffs(
+            b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha),
+            b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0),
+            b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha),
+            a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha,
+            a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0),
+            a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
+        )
+    }
+
     fun logSpacedFrequencies(count: Int, minHz: Float = 20f, maxHz: Float = 20000f): FloatArray {
         if (count <= 1) return floatArrayOf(maxHz)
         val lnMin = ln(minHz.toDouble())
         val lnMax = ln(maxHz.toDouble())
         return FloatArray(count) { idx ->
             val t = idx.toDouble() / (count - 1).toDouble()
-            kotlin.math.exp(lnMin + t * (lnMax - lnMin)).toFloat()
+            exp(lnMin + t * (lnMax - lnMin)).toFloat()
         }
     }
 
-    /**
-     * Generates upper cutoff frequencies for DynamicsProcessing EqBands so each band center
-     * sits geometrically in the middle of its passband, ending at 20,000 Hz.
-     */
     fun dynamicsCutoffFrequencies(bandCount: Int): Pair<FloatArray, FloatArray> {
         val lnMin = ln(22.0)
         val lnMax = ln(20000.0)
@@ -115,21 +127,93 @@ object BiquadMath {
         for (i in 0 until bandCount) {
             val centerLn = lnMin + (i + 0.5) * step
             val upperCutoffLn = lnMin + (i + 1.0) * step
-            centers[i] = kotlin.math.exp(centerLn).toFloat()
-            cutoffs[i] = if (i == bandCount - 1) 20000f else kotlin.math.exp(upperCutoffLn).toFloat()
+            centers[i] = exp(centerLn).toFloat()
+            cutoffs[i] = if (i == bandCount - 1) 20000f else exp(upperCutoffLn).toFloat()
         }
         return centers to cutoffs
     }
 
-    /**
-     * Evaluates composite EQ + Sub-Bass Low-Shelf magnitude response (in dB) across [sampleFrequencies].
-     */
+    private fun collectAutoEqFilters(autoEqProfileId: String?, target: MutableList<BiquadCoeffs>) {
+        val profile = AutoEqDatabase.profileForId(autoEqProfileId) ?: return
+        DspConstants.ISO_FREQUENCIES.forEachIndexed { idx, hz ->
+            val gain = profile.bandGainsDb.getOrElse(idx) { 0f }.toDouble()
+            peakingCoeffs(hz.toDouble(), gain, DspConstants.DEFAULT_Q_FACTOR.toDouble())?.let {
+                target.add(it)
+            }
+        }
+    }
+
+    private fun collectPreStageContourFilters(
+        bassBoostPercent: Float,
+        subBassPunchPercent: Float,
+        nightModeEnabled: Boolean,
+        target: MutableList<BiquadCoeffs>
+    ) {
+        val shelfGainDb = (bassBoostPercent.coerceIn(0f, 100f) / 100.0) * MAX_BASS_SHELF_DB
+        lowShelfCoeffs(SUB_BASS_SHELF_FREQ_HZ, shelfGainDb, SUB_BASS_SHELF_SLOPE)?.let {
+            target.add(it)
+        }
+
+        val punchNorm = (subBassPunchPercent.coerceIn(0f, 100f) / 100.0)
+        if (punchNorm > 0.01) {
+            peakingCoeffs(58.0, punchNorm * 4.6, 1.15)?.let { target.add(it) }
+            peakingCoeffs(116.0, punchNorm * 2.2, 1.35)?.let { target.add(it) }
+            peakingCoeffs(220.0, -punchNorm * 1.4, 1.60)?.let { target.add(it) }
+        }
+
+        if (nightModeEnabled) {
+            lowShelfCoeffs(95.0, -3.5, 0.80)?.let { target.add(it) }
+        }
+    }
+
+    private fun collectPostStageContourFilters(
+        fidelityEnhancerPercent: Float,
+        nightModeEnabled: Boolean,
+        target: MutableList<BiquadCoeffs>
+    ) {
+        val fidelityNorm = (fidelityEnhancerPercent.coerceIn(0f, 100f) / 100.0)
+        if (fidelityNorm > 0.01) {
+            peakingCoeffs(4200.0, fidelityNorm * 2.6, 1.10)?.let { target.add(it) }
+            highShelfCoeffs(9500.0, fidelityNorm * 4.2, 0.85)?.let { target.add(it) }
+        }
+
+        if (nightModeEnabled) {
+            peakingCoeffs(2400.0, 2.2, 0.85)?.let { target.add(it) }
+        }
+    }
+
+    private fun evaluateFilters(sampleFrequencies: FloatArray, filters: List<BiquadCoeffs>): FloatArray {
+        if (filters.isEmpty()) return FloatArray(sampleFrequencies.size) { 0f }
+        return FloatArray(sampleFrequencies.size) { idx ->
+            val f = sampleFrequencies[idx].toDouble()
+            var sumDb = 0.0
+            for (filter in filters) {
+                sumDb += filter.magnitudeDbAt(f)
+            }
+            sumDb.toFloat().coerceIn(-24f, 24f)
+        }
+    }
+
+    fun evaluateAutoEqResponse(
+        sampleFrequencies: FloatArray,
+        autoEqProfileId: String?
+    ): FloatArray {
+        val filters = ArrayList<BiquadCoeffs>(10)
+        collectAutoEqFilters(autoEqProfileId, filters)
+        return evaluateFilters(sampleFrequencies, filters)
+    }
+
     fun evaluateCompositeResponse(
         sampleFrequencies: FloatArray,
         bands: List<EqBandConfig>,
-        bassBoostPercent: Float
+        bassBoostPercent: Float,
+        autoEqProfileId: String? = null,
+        subBassPunchPercent: Float = 0f,
+        fidelityEnhancerPercent: Float = 0f,
+        nightModeEnabled: Boolean = false
     ): FloatArray {
-        val activeFilters = ArrayList<BiquadCoeffs>(bands.size + 1)
+        val activeFilters = ArrayList<BiquadCoeffs>(bands.size + 18)
+        collectAutoEqFilters(autoEqProfileId, activeFilters)
         for (band in bands) {
             if (!band.enabled) continue
             peakingCoeffs(
@@ -138,28 +222,11 @@ object BiquadMath {
                 qFactor = band.qFactor.toDouble()
             )?.let { activeFilters.add(it) }
         }
-        val shelfGainDb = (bassBoostPercent.coerceIn(0f, 100f) / 100.0) * MAX_BASS_SHELF_DB
-        lowShelfCoeffs(SUB_BASS_SHELF_FREQ_HZ, shelfGainDb, SUB_BASS_SHELF_SLOPE)?.let {
-            activeFilters.add(it)
-        }
-
-        if (activeFilters.isEmpty()) {
-            return FloatArray(sampleFrequencies.size) { 0f }
-        }
-
-        return FloatArray(sampleFrequencies.size) { idx ->
-            val f = sampleFrequencies[idx].toDouble()
-            var sumDb = 0.0
-            for (filter in activeFilters) {
-                sumDb += filter.magnitudeDbAt(f)
-            }
-            sumDb.toFloat().coerceIn(-24f, 24f)
-        }
+        collectPreStageContourFilters(bassBoostPercent, subBassPunchPercent, nightModeEnabled, activeFilters)
+        collectPostStageContourFilters(fidelityEnhancerPercent, nightModeEnabled, activeFilters)
+        return evaluateFilters(sampleFrequencies, activeFilters)
     }
 
-    /**
-     * Evaluates ONLY the 10-band parametric EQ response (without sub-bass shelf).
-     */
     private fun evaluateParametricOnly(
         sampleFrequencies: FloatArray,
         bands: List<EqBandConfig>
@@ -173,61 +240,52 @@ object BiquadMath {
                 qFactor = band.qFactor.toDouble()
             )?.let { activeFilters.add(it) }
         }
-        if (activeFilters.isEmpty()) return FloatArray(sampleFrequencies.size) { 0f }
-
-        return FloatArray(sampleFrequencies.size) { idx ->
-            val f = sampleFrequencies[idx].toDouble()
-            var sumDb = 0.0
-            for (filter in activeFilters) {
-                sumDb += filter.magnitudeDbAt(f)
-            }
-            sumDb.toFloat().coerceIn(-24f, 24f)
-        }
+        return evaluateFilters(sampleFrequencies, activeFilters)
     }
 
-    private fun evaluateBassShelfOnly(
-        sampleFrequencies: FloatArray,
-        bassBoostPercent: Float
-    ): FloatArray {
-        val shelfGainDb = (bassBoostPercent.coerceIn(0f, 100f) / 100.0) * MAX_BASS_SHELF_DB
-        val filter = lowShelfCoeffs(SUB_BASS_SHELF_FREQ_HZ, shelfGainDb, SUB_BASS_SHELF_SLOPE)
-            ?: return FloatArray(sampleFrequencies.size) { 0f }
-        return FloatArray(sampleFrequencies.size) { idx ->
-            filter.magnitudeDbAt(sampleFrequencies[idx].toDouble()).toFloat()
-        }
-    }
-
-    /**
-     * Synthesizes exact per-band gains for DynamicsProcessing Pre-EQ (32 bands) and Post-EQ (64 bands).
-     */
     fun synthesizeStageGains(
         preCenters: FloatArray,
         postCenters: FloatArray,
         bands: List<EqBandConfig>,
         bassBoostPercent: Float,
-        stageMode: EqStageMode
+        stageMode: EqStageMode,
+        autoEqProfileId: String? = null,
+        subBassPunchPercent: Float = 0f,
+        fidelityEnhancerPercent: Float = 0f,
+        nightModeEnabled: Boolean = false
     ): Pair<FloatArray, FloatArray> {
-        val preShelf = evaluateBassShelfOnly(preCenters, bassBoostPercent)
+        val preFixedFilters = ArrayList<BiquadCoeffs>(16)
+        collectAutoEqFilters(autoEqProfileId, preFixedFilters)
+        collectPreStageContourFilters(bassBoostPercent, subBassPunchPercent, nightModeEnabled, preFixedFilters)
+        val preFixed = evaluateFilters(preCenters, preFixedFilters)
+
+        val postFixedFilters = ArrayList<BiquadCoeffs>(4)
+        collectPostStageContourFilters(fidelityEnhancerPercent, nightModeEnabled, postFixedFilters)
+        val postFixed = evaluateFilters(postCenters, postFixedFilters)
+
         return when (stageMode) {
             EqStageMode.POST_EQ_ONLY -> {
                 val postParametric = evaluateParametricOnly(postCenters, bands)
-                preShelf to postParametric
+                val postOut = FloatArray(postCenters.size) { i ->
+                    (postFixed[i] + postParametric[i]).coerceIn(-24f, 24f)
+                }
+                preFixed to postOut
             }
             EqStageMode.PRE_EQ_ONLY -> {
                 val preParametric = evaluateParametricOnly(preCenters, bands)
                 val combinedPre = FloatArray(preCenters.size) { i ->
-                    (preShelf[i] + preParametric[i]).coerceIn(-24f, 24f)
+                    (preFixed[i] + preParametric[i]).coerceIn(-24f, 24f)
                 }
-                combinedPre to FloatArray(postCenters.size) { 0f }
+                combinedPre to postFixed
             }
             EqStageMode.DUAL_PRE_POST -> {
                 val preParametric = evaluateParametricOnly(preCenters, bands)
                 val postParametric = evaluateParametricOnly(postCenters, bands)
                 val preOut = FloatArray(preCenters.size) { i ->
-                    (preShelf[i] + preParametric[i] * 0.35f).coerceIn(-24f, 24f)
+                    (preFixed[i] + preParametric[i] * 0.35f).coerceIn(-24f, 24f)
                 }
                 val postOut = FloatArray(postCenters.size) { i ->
-                    (postParametric[i] * 0.65f).coerceIn(-24f, 24f)
+                    (postFixed[i] + postParametric[i] * 0.65f).coerceIn(-24f, 24f)
                 }
                 preOut to postOut
             }
@@ -238,19 +296,31 @@ object BiquadMath {
         logSpacedFrequencies(count = 160, minHz = 20f, maxHz = 20000f)
     }
 
-    /**
-     * Finds the maximum positive gain (in dB) across 20 Hz - 20 kHz so Auto-Preamp can lower
-     * input gain by that exact ceiling and eliminate digital inter-band clipping.
-     */
-    fun maxPositivePeakDb(bands: List<EqBandConfig>, bassBoostPercent: Float): Float {
-        val response = evaluateCompositeResponse(peakScanGrid, bands, bassBoostPercent)
+    fun maxPositivePeakDb(
+        bands: List<EqBandConfig>,
+        bassBoostPercent: Float,
+        autoEqProfileId: String? = null,
+        subBassPunchPercent: Float = 0f,
+        fidelityEnhancerPercent: Float = 0f,
+        nightModeEnabled: Boolean = false
+    ): Float {
+        val response = evaluateCompositeResponse(
+            sampleFrequencies = peakScanGrid,
+            bands = bands,
+            bassBoostPercent = bassBoostPercent,
+            autoEqProfileId = autoEqProfileId,
+            subBassPunchPercent = subBassPunchPercent,
+            fidelityEnhancerPercent = fidelityEnhancerPercent,
+            nightModeEnabled = nightModeEnabled
+        )
         var maxBoost = 0f
         for (v in response) {
             maxBoost = max(maxBoost, v)
         }
-        // Also ensure individual band slider boost is accounted for as a lower bound
-        for (b in bands) {
-            if (b.enabled) maxBoost = max(maxBoost, b.gainDb)
+        if (autoEqProfileId == null) {
+            for (b in bands) {
+                if (b.enabled) maxBoost = max(maxBoost, b.gainDb)
+            }
         }
         return maxBoost
     }
@@ -259,11 +329,25 @@ object BiquadMath {
         manualPreampDb: Float,
         autoPreamp: Boolean,
         bands: List<EqBandConfig>,
-        bassBoostPercent: Float
+        bassBoostPercent: Float,
+        autoEqProfileId: String? = null,
+        subBassPunchPercent: Float = 0f,
+        fidelityEnhancerPercent: Float = 0f,
+        nightModeEnabled: Boolean = false
     ): Float {
         val clampedManual = manualPreampDb.coerceIn(DspConstants.MIN_PREAMP_DB, DspConstants.MAX_PREAMP_DB)
-        if (!autoPreamp) return clampedManual
-        val autoCut = maxPositivePeakDb(bands, bassBoostPercent)
+        val autoEqPreamp = AutoEqDatabase.profileForId(autoEqProfileId)?.preampDb ?: 0f
+        if (!autoPreamp) {
+            return (clampedManual + autoEqPreamp).coerceIn(-24f, 15f)
+        }
+        val autoCut = maxPositivePeakDb(
+            bands = bands,
+            bassBoostPercent = bassBoostPercent,
+            autoEqProfileId = autoEqProfileId,
+            subBassPunchPercent = subBassPunchPercent,
+            fidelityEnhancerPercent = fidelityEnhancerPercent,
+            nightModeEnabled = nightModeEnabled
+        )
         return (clampedManual - autoCut - 0.2f).coerceIn(-24f, 15f)
     }
 }

@@ -36,7 +36,7 @@ object BuiltInPresets {
 
     // 10 ISO Bands: 31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz
     val ALL: List<EqPreset> = listOf(
-        // 1. Harman Over-Ear 2018 Reference
+        // Harman Over-Ear 2018 Reference
         EqPreset(
             id = "harman_over_ear_2018",
             name = "Harman Over-Ear 2018 Reference",
@@ -55,7 +55,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 2. Harman IE (In-Ear / TWS Master)
+        // Harman IE (In-Ear / TWS Master)
         EqPreset(
             id = "harman_ie_tws",
             name = "Harman IE (In-Ear / TWS Master)",
@@ -74,7 +74,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // 3. Crinacle IEF Neutral + Sub-Bass Boost
+        // Crinacle IEF Neutral + Sub-Bass Boost
         EqPreset(
             id = "crinacle_ief_sub",
             name = "Crinacle IEF Neutral + Sub-Bass Boost",
@@ -93,7 +93,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 4. Sony WH-1000XM5 Warm Signature
+        // Sony WH-1000XM5 Warm Signature
         EqPreset(
             id = "sony_xm5_warm",
             name = "Sony WH-1000XM5 Warm Signature",
@@ -112,7 +112,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 5. Apple AirPods Pro 2 Adaptive Curve
+        // Apple AirPods Pro 2 Adaptive Curve
         EqPreset(
             id = "airpods_pro_2_adaptive",
             name = "Apple AirPods Pro 2 Adaptive Curve",
@@ -131,7 +131,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // 6. Sennheiser HD600 / HD800S Soundstage
+        // Sennheiser HD600 / HD800S Soundstage
         EqPreset(
             id = "sennheiser_hd600_800s",
             name = "Sennheiser HD600 / HD800S Soundstage",
@@ -150,7 +150,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // 7. Dolby Atmos Cinema Pro (Replacement)
+        // Dolby Atmos Cinema Pro (Replacement)
         EqPreset(
             id = "dolby_cinema_pro",
             name = "Dolby Atmos Cinema Pro (Replacement)",
@@ -169,7 +169,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 8. Pure Sub-Bass Cannon (Clean 808s)
+        // Pure Sub-Bass Cannon (Clean 808s)
         EqPreset(
             id = "sub_bass_cannon_808",
             name = "Pure Sub-Bass Cannon (Clean 808s)",
@@ -188,7 +188,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 9. Punchy Club & EDM Festival
+        // Punchy Club & EDM Festival
         EqPreset(
             id = "punchy_club_edm",
             name = "Punchy Club & EDM Festival",
@@ -207,7 +207,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 10. Bollywood & Hindi Vocals Master
+        // Bollywood & Hindi Vocals Master
         EqPreset(
             id = "bollywood_hindi_vocals",
             name = "Bollywood & Hindi Vocals Master",
@@ -226,7 +226,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 11. Acoustic, Ghazal & Unplugged
+        // Acoustic, Ghazal & Unplugged
         EqPreset(
             id = "acoustic_ghazal_unplugged",
             name = "Acoustic, Ghazal & Unplugged",
@@ -245,7 +245,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // 12. Lo-Fi Chill & Late Night (Fletcher-Munson)
+        // Lo-Fi Chill & Late Night (Fletcher-Munson)
         EqPreset(
             id = "lofi_chill_fletcher",
             name = "Lo-Fi Chill & Late Night (Fletcher-Munson)",
@@ -264,7 +264,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 13. Podcast & Clear Speech
+        // Podcast & Clear Speech
         EqPreset(
             id = "podcast_clear_speech",
             name = "Podcast & Clear Speech",
@@ -283,7 +283,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // 14. Competitive Gaming (Footsteps & Directional)
+        // Competitive Gaming (Footsteps & Directional)
         EqPreset(
             id = "competitive_gaming_fps",
             name = "Competitive Gaming (Footsteps & Directional)",
@@ -302,7 +302,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // 15. Rock & Metal Clarity
+        // Rock & Metal Clarity
         EqPreset(
             id = "rock_metal_clarity",
             name = "Rock & Metal Clarity",
@@ -321,7 +321,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 16. Studio Flat Reference (0.0 dB)
+        // Studio Flat Reference (0.0 dB)
         EqPreset(
             id = "studio_flat",
             name = "Studio Flat Reference (0.0 dB)",
@@ -339,7 +339,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // 17. Apple MacBook Air M4 (4-Speaker Studio Reference — Cross-Platform Sync)
+        // Apple MacBook Air M4 (4-Speaker Studio Reference — Cross-Platform Sync)
         EqPreset(
             id = "m4_air_speakers_master",
             name = "MacBook Air M4 (4-Speaker Studio)",
@@ -358,7 +358,7 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // 18. Call Clarity & Voice Boost (Automatic during Cellular / VoIP calls)
+        // Call Clarity & Voice Boost (Automatic during Cellular / VoIP calls)
         EqPreset(
             id = "call_voice_clarity",
             name = "Call Clarity & Voice Boost",

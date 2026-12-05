@@ -28,7 +28,7 @@ public enum MacBuiltInPresets {
     ]
 
     public static let all: [EqPreset] = [
-        // 1. Apple MacBook Air M4 (4-Speaker Studio Reference)
+        // Apple MacBook Air M4 (4-Speaker Studio Reference)
         EqPreset(
             id: "m4_air_speakers_master",
             name: "MacBook Air M4 (4-Speaker Studio)",
@@ -47,7 +47,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 2. Harman Over-Ear 2018 Reference
+        // Harman Over-Ear 2018 Reference
         EqPreset(
             id: "harman_over_ear_2018",
             name: "Harman Over-Ear 2018 Reference",
@@ -63,7 +63,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 3. Harman IE (In-Ear / TWS Master)
+        // Harman IE (In-Ear / TWS Master)
         EqPreset(
             id: "harman_ie_tws",
             name: "Harman IE (In-Ear / TWS Master)",
@@ -79,7 +79,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // 4. Crinacle IEF Neutral + Sub-Bass Boost
+        // Crinacle IEF Neutral + Sub-Bass Boost
         EqPreset(
             id: "crinacle_ief_sub",
             name: "Crinacle IEF Neutral + Sub-Bass Boost",
@@ -95,7 +95,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 5. Sony WH-1000XM5 Warm Signature
+        // Sony WH-1000XM5 Warm Signature
         EqPreset(
             id: "sony_xm5_warm",
             name: "Sony WH-1000XM5 Warm Signature",
@@ -111,7 +111,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 6. Apple AirPods Pro 2 Adaptive Curve
+        // Apple AirPods Pro 2 Adaptive Curve
         EqPreset(
             id: "airpods_pro_2_adaptive",
             name: "Apple AirPods Pro 2 Adaptive Curve",
@@ -127,7 +127,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // 7. Sennheiser HD600 / HD800S Soundstage
+        // Sennheiser HD600 / HD800S Soundstage
         EqPreset(
             id: "sennheiser_hd600_800s",
             name: "Sennheiser HD600 / HD800S Soundstage",
@@ -143,7 +143,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // 8. Dolby Atmos Cinema Pro
+        // Dolby Atmos Cinema Pro
         EqPreset(
             id: "dolby_cinema_pro",
             name: "Dolby Atmos Cinema Pro (Spatial)",
@@ -159,7 +159,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 9. Pure Sub-Bass Cannon (Clean 808s)
+        // Pure Sub-Bass Cannon (Clean 808s)
         EqPreset(
             id: "sub_bass_cannon_808",
             name: "Pure Sub-Bass Cannon (Clean 808s)",
@@ -175,7 +175,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 10. Punchy Club & EDM Festival
+        // Punchy Club & EDM Festival
         EqPreset(
             id: "punchy_club_edm",
             name: "Punchy Club & EDM Festival",
@@ -191,7 +191,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 11. Bollywood & Hindi Vocals Master
+        // Bollywood & Hindi Vocals Master
         EqPreset(
             id: "bollywood_hindi_vocals",
             name: "Bollywood & Hindi Vocals Master",
@@ -207,7 +207,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 12. Acoustic, Ghazal & Unplugged
+        // Acoustic, Ghazal & Unplugged
         EqPreset(
             id: "acoustic_ghazal_unplugged",
             name: "Acoustic, Ghazal & Unplugged",
@@ -223,7 +223,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // 13. Lo-Fi Chill & Late Night (Fletcher-Munson)
+        // Lo-Fi Chill & Late Night (Fletcher-Munson)
         EqPreset(
             id: "lofi_chill_fletcher",
             name: "Lo-Fi Chill & Late Night (Fletcher-Munson)",
@@ -240,7 +240,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 14. Podcast & Clear Speech
+        // Podcast & Clear Speech
         EqPreset(
             id: "podcast_clear_speech",
             name: "Podcast & Clear Speech",
@@ -257,7 +257,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // 15. Competitive Gaming (Footsteps & Directional)
+        // Competitive Gaming (Footsteps & Directional)
         EqPreset(
             id: "competitive_gaming_fps",
             name: "Competitive Gaming (Footsteps & Directional)",
@@ -273,7 +273,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // 16. Rock & Metal Clarity
+        // Rock & Metal Clarity
         EqPreset(
             id: "rock_metal_clarity",
             name: "Rock & Metal Clarity",
@@ -289,7 +289,7 @@ public enum MacBuiltInPresets {
             stageMode: .DUAL_PRE_POST
         ),
 
-        // 17. Studio Flat Reference (0.0 dB)
+        // Studio Flat Reference (0.0 dB)
         EqPreset(
             id: "studio_flat",
             name: "Studio Flat Reference (0.0 dB)",
@@ -302,7 +302,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // 18. Call Clarity & Voice Boost (Automatic during Cellular / VoIP calls)
+        // Call Clarity & Voice Boost (Automatic during Cellular / VoIP calls)
         EqPreset(
             id: "call_voice_clarity",
             name: "Call Clarity & Voice Boost",

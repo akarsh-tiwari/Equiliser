@@ -2,8 +2,11 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const require = createRequire(import.meta.url);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const baseUrl = typeof import.meta !== "undefined" && import.meta.url
+  ? import.meta.url
+  : `file://${__filename}`;
+const require = createRequire(baseUrl);
+const baseDir = typeof __dirname !== "undefined" ? __dirname : path.dirname(fileURLToPath(baseUrl));
 
 let nativeAddon = null;
 let loadError = null;
@@ -11,7 +14,7 @@ let loadError = null;
 function tryLoadNative() {
   if (nativeAddon || loadError) return nativeAddon;
   const candidates = [
-    path.resolve(__dirname, "../../build/Release/wasapi_dsp.node"),
+    path.resolve(baseDir, "../../build/Release/wasapi_dsp.node"),
     path.resolve(process.resourcesPath || "", "app.asar.unpacked/build/Release/wasapi_dsp.node")
   ];
   for (const candidate of candidates) {
@@ -41,7 +44,6 @@ export class WasapiBridge {
         const list = this.addon.listDevices();
         if (Array.isArray(list) && list.length > 0) return list;
       } catch {
-        // fall through to default stub
       }
     }
     return [
@@ -72,7 +74,6 @@ export class WasapiBridge {
     try {
       this.addon.stopCapture();
     } catch {
-      // ignore on shutdown
     }
     this.capturing = false;
     return true;
@@ -87,12 +88,20 @@ export class WasapiBridge {
     }
   }
 
+  processAudioBlock(interleavedFloat32, sampleRate = 48000) {
+    if (!this.addon || typeof this.addon.processAudioBlock !== "function") return false;
+    try {
+      return Boolean(this.addon.processAudioBlock(interleavedFloat32, sampleRate));
+    } catch {
+      return false;
+    }
+  }
+
   getSpectrumFrame() {
     if (this.addon) {
       try {
         return this.addon.getSpectrumFrame();
       } catch {
-        // fall through
       }
     }
     return {
@@ -113,7 +122,6 @@ export class WasapiBridge {
         const sessions = this.addon.listAppSessions();
         if (Array.isArray(sessions)) return sessions;
       } catch {
-        // fall through
       }
     }
     return [];
@@ -125,7 +133,7 @@ export class WasapiBridge {
         return Boolean(
           this.addon.setAppSessionVolume(
             Number(pid) || 0,
-            Math.max(0, Math.min(2, Number(volume) || 0)),
+            Math.max(0, Math.min(1, Number(volume) || 0)),
             Boolean(muted)
           )
         );

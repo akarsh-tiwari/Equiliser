@@ -2,20 +2,27 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
   BUILT_IN_PRESETS,
+  AUTOEQ_HEADPHONE_PROFILES,
   BACKGROUND_THEMES,
   ISO_FREQUENCIES,
   defaultConfig,
+  sanitizeConfig,
+  searchAutoEqProfiles,
   resolveThemePalette,
   compositeResponseCurve,
   effectivePreampDb,
   parseAutoEqText,
   exportGraphicEqText,
   createBackupPayload,
-  mergeBackupPayload
+  mergeBackupPayload,
+  extractPreEqFeaturesFromPcm,
+  classifyAudioRatiosToPresetId,
+  SmartAutoPresetTracker
 } from "../shared/dsp_core.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +43,46 @@ test("18 Built-in Presets include M4 MacBook Air Studio & Call Clarity within [-
       assert.ok(b.qFactor >= 0.5 && b.qFactor <= 4.0);
     });
   }
+});
+
+test("32 AutoEQ Headphone Calibration profiles apply in series with headroom compensation", () => {
+  assert.equal(AUTOEQ_HEADPHONE_PROFILES.length, 32);
+  const sony = searchAutoEqProfiles("Sony XM5");
+  assert.ok(sony.length >= 2);
+
+  const flat = BUILT_IN_PRESETS.find((p) => p.id === "studio_flat");
+  const curveWithAutoEq = compositeResponseCurve(flat.bands, 0, 120, 48000, "sennheiser_hd600");
+  const maxAutoDb = Math.max(...curveWithAutoEq.map((pt) => pt.gainDb));
+  assert.ok(maxAutoDb > 4.0);
+
+  const preDb = effectivePreampDb(0, true, flat.bands, 0, "sennheiser_hd600");
+  assert.ok(preDb + maxAutoDb <= 0.05);
+});
+
+test("Sanitize config preserves spatial, harmonic, 8D orbit, Night Mode, and site memory fields", () => {
+  const cfg = sanitizeConfig({
+    orbit3dEnabled: true,
+    orbit3dSpeedHz: 0.28,
+    orbit3dDepthPercent: 75,
+    stereoBalance: -25,
+    binaural3dEnabled: true,
+    binauralRoomSizePercent: 55,
+    binauralSurroundIntensityPercent: 70,
+    subBassPunchPercent: 45,
+    fidelityEnhancerPercent: 35,
+    nightModeEnabled: true,
+    autoEqProfileId: "apple_airpods_pro_2",
+    siteProfileMemory: { "music.apple.com": { activePresetId: "harman_over_ear_2018" } }
+  });
+  assert.equal(cfg.orbit3dEnabled, true);
+  assert.equal(cfg.orbit3dSpeedHz, 0.28);
+  assert.equal(cfg.stereoBalance, -25);
+  assert.equal(cfg.binaural3dEnabled, true);
+  assert.equal(cfg.subBassPunchPercent, 45);
+  assert.equal(cfg.fidelityEnhancerPercent, 35);
+  assert.equal(cfg.nightModeEnabled, true);
+  assert.equal(cfg.autoEqProfileId, "apple_airpods_pro_2");
+  assert.equal(cfg.siteProfileMemory["music.apple.com"].activePresetId, "harman_over_ear_2018");
 });
 
 test("RBJ Biquad response & Auto-Preamp headroom keep net output peak <= 0.0 dBFS", () => {
@@ -121,13 +168,95 @@ test("6 Custom Background Themes & adaptive palette resolution work across dark,
   assert.equal(customSolid.accent, "#ff2e93");
 });
 
-test("Safari Extension Manifest V3 and assets are valid and self-contained", () => {
+test("Safari Extension Manifest V3 and obfuscated bundles are valid with zero source maps", () => {
   const extDir = path.join(repoRoot, "safari/extension");
   const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.version, "2.3.0");
   assert.ok(manifest.browser_specific_settings?.safari?.strict_min_version);
-  for (const relFile of ["background.js", "content_dsp.js", "popup.html", "popup.css", "popup.js", "dsp_core.mjs"]) {
-    assert.ok(fs.existsSync(path.join(extDir, relFile)), `Missing Safari extension file: ${relFile}`);
+
+  const jsFiles = ["background.js", "content_dsp.js", "popup.js", "dsp_core.mjs"];
+  for (const relFile of [...jsFiles, "popup.html", "popup.css"]) {
+    const full = path.join(extDir, relFile);
+    assert.ok(fs.existsSync(full), `Missing Safari extension file: ${relFile}`);
+  }
+  for (const jf of jsFiles) {
+    const full = path.join(extDir, jf);
+    execFileSync(process.execPath, ["--check", full], { stdio: "pipe" });
+    const src = fs.readFileSync(full, "utf8");
+    assert.ok(!src.includes("sourceMappingURL"), `Unexpected sourceMappingURL in ${jf}`);
+  }
+  const mapEntries = fs.readdirSync(extDir).filter((n) => n.endsWith(".map"));
+  assert.equal(mapEntries.length, 0);
+});
+
+test("Pre-EQ 5-band feature extractor (<105 Hz 2-pole LP) & 8-genre Smart Auto classifier", () => {
+  // Silence returns inactive
+  const silence = new Float32Array(1024);
+  const silentFeat = extractPreEqFeaturesFromPcm(silence, 48000);
+  assert.equal(silentFeat.isActive, false);
+
+  // Pure 55 Hz sine wave should isolate into sub-bass (<105 Hz)
+  const subPcm = new Float32Array(1024);
+  for (let i = 0; i < 1024; i++) {
+    subPcm[i] = 0.25 * Math.sin((2 * Math.PI * 55 * i) / 48000);
+  }
+  const subFeat = extractPreEqFeaturesFromPcm(subPcm, 48000);
+  assert.equal(subFeat.isActive, true);
+  assert.ok(subFeat.sub > 0.75, `Expected sub > 0.75, got ${subFeat.sub}`);
+
+  // Pure 1000 Hz sine wave should isolate into vocal band (310-2400 Hz)
+  const vocPcm = new Float32Array(1024);
+  for (let i = 0; i < 1024; i++) {
+    vocPcm[i] = 0.2 * Math.sin((2 * Math.PI * 1000 * i) / 48000);
+  }
+  const vocFeat = extractPreEqFeaturesFromPcm(vocPcm, 48000);
+  assert.equal(vocFeat.isActive, true);
+  assert.ok(vocFeat.vocal > 0.85, `Expected vocal > 0.85, got ${vocFeat.vocal}`);
+
+  // Verify all 8 genre prototypes classify to themselves
+  const expectedGenres = [
+    ["sub_bass_cannon_808",       { sub: 0.46, midBass: 0.24, vocal: 0.12, presence: 0.10, air: 0.08, rms: 0.55, crest: 0.55 }],
+    ["punchy_club_edm",           { sub: 0.32, midBass: 0.20, vocal: 0.14, presence: 0.16, air: 0.18, rms: 0.60, crest: 0.50 }],
+    ["rock_metal_clarity",        { sub: 0.10, midBass: 0.22, vocal: 0.20, presence: 0.30, air: 0.18, rms: 0.62, crest: 0.48 }],
+    ["podcast_clear_speech",      { sub: 0.05, midBass: 0.14, vocal: 0.54, presence: 0.22, air: 0.05, rms: 0.35, crest: 0.32 }],
+    ["acoustic_ghazal_unplugged", { sub: 0.06, midBass: 0.15, vocal: 0.26, presence: 0.24, air: 0.29, rms: 0.34, crest: 0.30 }],
+    ["bollywood_hindi_vocals",    { sub: 0.12, midBass: 0.18, vocal: 0.30, presence: 0.27, air: 0.13, rms: 0.48, crest: 0.35 }],
+    ["lofi_chill_fletcher",       { sub: 0.20, midBass: 0.34, vocal: 0.28, presence: 0.12, air: 0.06, rms: 0.22, crest: 0.24 }],
+    ["dolby_cinema_pro",          { sub: 0.22, midBass: 0.18, vocal: 0.22, presence: 0.19, air: 0.19, rms: 0.45, crest: 0.42 }]
+  ];
+  for (const [id, vec] of expectedGenres) {
+    assert.equal(classifyAudioRatiosToPresetId(vec), id);
+  }
+
+  // SmartAutoPresetTracker: 1 tick from standby, 2 ticks mid-playback
+  const tracker = new SmartAutoPresetTracker();
+  const edmVec = { isActive: true, sub: 0.32, midBass: 0.20, vocal: 0.14, presence: 0.16, air: 0.18, rms: 0.60, crest: 0.50 };
+  assert.equal(tracker.evaluate(edmVec, "m4_air_speakers_master"), "punchy_club_edm");
+
+  // Mid-playback switch requires 2 confirming ticks (never switches on tick1)
+  const podVec = { isActive: true, sub: 0.05, midBass: 0.14, vocal: 0.54, presence: 0.22, air: 0.05, rms: 0.35, crest: 0.32 };
+  const tick1 = tracker.evaluate(podVec, "punchy_club_edm");
+  const ticks = [
+    tracker.evaluate(podVec, "punchy_club_edm"),
+    tracker.evaluate(podVec, "punchy_club_edm"),
+    tracker.evaluate(podVec, "punchy_club_edm")
+  ];
+  assert.equal(tick1, null);
+  assert.ok(ticks.includes("podcast_clear_speech"), `Expected podcast_clear_speech in ${JSON.stringify(ticks)}`);
+});
+
+test("First-launch Quick Guide & hasCompletedOnboarding persistence in popup and studio", () => {
+  const def = defaultConfig();
+  assert.equal(def.hasCompletedOnboarding, false);
+  assert.equal(sanitizeConfig({ hasCompletedOnboarding: true }).hasCompletedOnboarding, true);
+  assert.equal(sanitizeConfig({}).hasCompletedOnboarding, false);
+
+  const popupHtml = fs.readFileSync(path.join(repoRoot, "safari/extension/popup.html"), "utf8");
+  const studioHtml = fs.readFileSync(path.join(repoRoot, "safari/studio/index.html"), "utf8");
+  for (const html of [popupHtml, studioHtml]) {
+    assert.ok(html.includes("quickGuideBtn"), "Missing ? Quick Guide button");
+    assert.ok(html.includes("quickGuideModal"), "Missing Quick Guide modal");
+    assert.ok(html.includes("100% Local Privacy"), "Missing privacy guarantee in Quick Guide");
   }
 });
