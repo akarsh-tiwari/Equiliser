@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     defaults:
       run:
         working-directory: windows
@@ -25,11 +25,11 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Setup MSVC for native WASAPI addon
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Install dependencies & compile native addon
-        run: npm install --no-audit --no-fund
+      - name: Install latest node-gyp & dependencies
+        run: |
+          npm install -g node-gyp@latest
+          npm config set node_gyp "$(npm root -g)/node-gyp/bin/node-gyp.js"
+          npm install --no-audit --no-fund
 
       - name: Run unit tests
         run: npm test
