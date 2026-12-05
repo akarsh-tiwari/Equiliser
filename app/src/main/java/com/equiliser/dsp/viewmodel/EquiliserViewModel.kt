@@ -211,11 +211,32 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDspEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            app.ensureSessionActive()
             repo.updateConfig { it.copy(dspEnabled = enabled) }
             val cfg = repo.configFlow.value
-            EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
+            if (enabled) {
+                app.ensureSessionActive()
+                EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
+            } else {
+                EquiliserDspService.clearAllNotifications(app)
+                app.stopService(android.content.Intent(app, EquiliserDspService::class.java))
+            }
         }
+    }
+
+    fun isMediaStreamMuted(): Boolean {
+        val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+        return am.isStreamMute(android.media.AudioManager.STREAM_MUSIC)
+    }
+
+    fun toggleMediaMute(): Boolean {
+        val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+        val currentlyMuted = am.isStreamMute(android.media.AudioManager.STREAM_MUSIC)
+        am.adjustStreamVolume(
+            android.media.AudioManager.STREAM_MUSIC,
+            if (currentlyMuted) android.media.AudioManager.ADJUST_UNMUTE else android.media.AudioManager.ADJUST_MUTE,
+            android.media.AudioManager.FLAG_SHOW_UI
+        )
+        return !currentlyMuted
     }
 
     fun setAttachGlobalMix(enabled: Boolean) {

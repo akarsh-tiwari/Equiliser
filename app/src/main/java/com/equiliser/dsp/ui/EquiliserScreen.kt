@@ -146,17 +146,17 @@ fun EquiliserScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                var isMediaMuted by remember { mutableStateOf(viewModel.isMediaStreamMuted()) }
                 HeaderBar(
                     dspEnabled = state.config.dspEnabled,
                     permanentBackgroundMode = state.config.permanentBackgroundMode,
                     isCallActive = state.isCallActive && state.config.callClarityEnabled,
-                    uiSoundsEnabled = state.config.uiSoundsEnabled,
+                    uiSoundsEnabled = !isMediaMuted,
                     outputProfile = state.connectedOutput.profile,
                     outputDeviceName = state.connectedOutput.deviceName,
                     onToggleUiSounds = {
-                        val next = !state.config.uiSoundsEnabled
-                        viewModel.setUiSoundsEnabled(next)
-                        if (next) viewModel.playUiTap(view)
+                        isMediaMuted = viewModel.toggleMediaMute()
+                        if (!isMediaMuted) viewModel.playUiTap(view)
                     },
                     onOpenPrivacySheet = {
                         viewModel.playUiTap(view)
