@@ -1,0 +1,53 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: windows/package-lock.json
+
+      - name: Setup Python & MSVC for native WASAPI addon
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install dependencies & compile native addon
+        run: npm ci
+
+      - name: Run tests & production bundle
+        run: |
+          npm run build:prod
+          npm test
+
+      - name: Build Windows Setup & Portable EXE
+        run: npx electron-builder --win nsis portable --x64
+
+      - name: Upload Windows EXE to GitHub Release v1.0.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Equiliser Pro v1.0.0
+          files: |
+            windows/dist/*.exe
+            releases/Equiliser-Pro-v1.0.0-macOS.dmg
+            releases/Equiliser-Pro-v1.0.0-Android-Signed.apk
+            releases/Equiliser-Pro-v1.0.0-Safari-Extension.zip
