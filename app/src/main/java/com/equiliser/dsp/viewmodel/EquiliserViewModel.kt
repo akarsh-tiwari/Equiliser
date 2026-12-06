@@ -181,16 +181,24 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshEnvironment(context: Context) {
-        app.ensureSessionActive()
+        val cfg = repo.configFlow.value
         app.deviceMonitor.refresh()
         _dolbyStatus.value = DolbyConflictDetector.inspect(context)
         _permissions.value = inspectPermissions(context)
-        app.visualizerEngine.refreshCaptureSession()
-        val cfg = repo.configFlow.value
-        if (!cfg.permanentBackgroundMode) {
+        if (cfg.dspEnabled) {
+            app.ensureSessionActive()
+            app.visualizerEngine.refreshCaptureSession()
+            if (!cfg.permanentBackgroundMode) {
+                EquiliserDspService.clearAllNotifications(context)
+            }
+            EquiliserDspService.ensureRunning(context, cfg.permanentBackgroundMode)
+        } else {
+            app.uiSoundController.stopPreview(app.dspEngine)
+            app.dspEngine.bypassAndReleaseAllImmediate()
+            app.visualizerEngine.onConfigChanged(cfg)
             EquiliserDspService.clearAllNotifications(context)
+            context.stopService(Intent(context, EquiliserDspService::class.java))
         }
-        EquiliserDspService.ensureRunning(context, cfg.permanentBackgroundMode)
     }
 
     fun setUiForegroundVisible(visible: Boolean) {
@@ -211,14 +219,24 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDspEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            repo.updateConfig { it.copy(dspEnabled = enabled) }
-            val cfg = repo.configFlow.value
-            if (enabled) {
-                app.ensureSessionActive()
-                EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
-            } else {
+            if (!enabled) {
+                app.uiSoundController.stopPreview(app.dspEngine)
+                app.dspEngine.bypassAndReleaseAllImmediate()
+                repo.updateConfig { it.copy(dspEnabled = false) }
+                val offCfg = repo.configFlow.value
+                app.visualizerEngine.onConfigChanged(offCfg)
                 EquiliserDspService.clearAllNotifications(app)
-                app.stopService(android.content.Intent(app, EquiliserDspService::class.java))
+                app.stopService(Intent(app, EquiliserDspService::class.java))
+                _bannerMessage.value = "Power OFF — All EQ, Sound Effects, Visualizer & Edge Glow Stopped"
+            } else {
+                repo.updateConfig { it.copy(dspEnabled = true) }
+                app.ensureSessionActive()
+                val cfg = repo.configFlow.value
+                app.dspEngine.applyConfig(cfg)
+                app.visualizerEngine.onConfigChanged(cfg)
+                EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
+                val presetName = repo.findPreset(cfg.activePresetId, cfg.customPresets)?.name ?: cfg.activePresetId
+                _bannerMessage.value = "Power ON — $presetName"
             }
         }
     }
@@ -790,12 +808,21 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectPreset(presetId: String) {
         viewModelScope.launch {
+            app.uiSoundController.stopPreview(app.dspEngine)
             val out = app.deviceMonitor.currentOutput.value
             repo.applyPreset(presetId, out)
-            if (repo.configFlow.value.autoPreviewOnPresetTap &&
+            app.ensureSessionActive()
+            val cfg = repo.configFlow.value
+            app.dspEngine.applyConfig(cfg)
+            app.visualizerEngine.onConfigChanged(cfg)
+            EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
+
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            val musicAlreadyPlaying = runCatching { am?.isMusicActive == true }.getOrDefault(false)
+            if (cfg.autoPreviewOnPresetTap &&
+                !musicAlreadyPlaying &&
                 presetId != BuiltInPresets.CALL_VOICE_PRESET_ID
             ) {
-                app.ensureSessionActive()
                 app.uiSoundController.triggerPreview(app.dspEngine)
             }
         }

@@ -251,7 +251,7 @@ fun EquiliserScreen(
 
                 LiveVisualizerCard(
                     frameFlow = viewModel.visualizerFrame,
-                    enabled = state.config.visualizerEnabled,
+                    enabled = state.config.dspEnabled && state.config.visualizerEnabled,
                     style = state.config.visualizerStyle,
                     palette = state.config.visualizerPalette,
                     sensitivity = state.config.visualizerSensitivity,
@@ -395,7 +395,7 @@ fun EquiliserScreen(
             }
         }
 
-        if (state.config.edgeLightingEnabled) {
+        if (state.config.dspEnabled && state.config.edgeLightingEnabled) {
             InAppEdgeGlowOverlay(
                 config = state.config,
                 frameFlow = viewModel.visualizerFrame

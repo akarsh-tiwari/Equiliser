@@ -43,6 +43,7 @@ class EquiliserRepository(private val appContext: Context) {
     private val prettyGson: Gson = GsonBuilder().setPrettyPrinting().create()
 
     private object Keys {
+        val ENCRYPTED_CONFIG_V5 = stringPreferencesKey("encrypted_dsp_config_v5")
         val ENCRYPTED_CONFIG_V4 = stringPreferencesKey("encrypted_dsp_config_v4")
         val CONFIG_V3_JSON = stringPreferencesKey("persisted_dsp_config_v3")
         val CONFIG_JSON = stringPreferencesKey("persisted_dsp_config_v2")
@@ -61,11 +62,18 @@ class EquiliserRepository(private val appContext: Context) {
             autoPreamp = harman.autoPreamp,
             bassBoostPercent = harman.bassBoostPercent,
             virtualizerPercent = harman.virtualizerPercent,
+            binaural3dEnabled = harman.binaural3dEnabled,
+            binauralRoomSizePercent = harman.binauralRoomSizePercent,
+            binauralSurroundIntensityPercent = harman.binauralSurroundIntensityPercent,
+            subBassPunchPercent = harman.subBassPunchPercent,
+            fidelityEnhancerPercent = harman.fidelityEnhancerPercent,
+            nightModeEnabled = harman.nightModeEnabled,
             limiterEnabled = harman.limiterEnabled,
             mbcEnabled = true,
             stageMode = harman.stageMode,
             permanentBackgroundMode = true,
             ultraLowBatteryMode = true,
+            autoPreviewOnPresetTap = false,
             stealthNotificationMode = true,
             backgroundTheme = AppBackgroundTheme.AMOLED_PITCH_BLACK,
             customBackgroundPrimaryArgb = 0xFF0A101DL,
@@ -91,21 +99,23 @@ class EquiliserRepository(private val appContext: Context) {
 
     val configFlow: StateFlow<PersistedDspConfig> = appContext.equiliserDataStore.data
         .map { prefs ->
+            val v5Decrypted = EncryptedPreferenceVault.decrypt(prefs[Keys.ENCRYPTED_CONFIG_V5])
             val v4Decrypted = EncryptedPreferenceVault.decrypt(prefs[Keys.ENCRYPTED_CONFIG_V4])
             val v3Raw = prefs[Keys.CONFIG_V3_JSON]
-            val raw = v4Decrypted ?: v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
+            val raw = v5Decrypted ?: v4Decrypted ?: v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
             if (raw.isNullOrBlank()) {
                 defaultInitialConfig()
             } else {
                 runCatching {
                     val parsed = sanitizeConfig(gson.fromJson(raw, PersistedDspConfig::class.java))
-                    if (v4Decrypted == null && v3Raw == null) {
-                        parsed.copy(
+                    when {
+                        v5Decrypted != null -> parsed
+                        v4Decrypted != null || v3Raw != null -> parsed.copy(autoPreviewOnPresetTap = false)
+                        else -> parsed.copy(
                             permanentBackgroundMode = true,
-                            ultraLowBatteryMode = true
+                            ultraLowBatteryMode = true,
+                            autoPreviewOnPresetTap = false
                         )
-                    } else {
-                        parsed
                     }
                 }.getOrElse { defaultInitialConfig() }
             }
@@ -235,24 +245,30 @@ class EquiliserRepository(private val appContext: Context) {
 
     suspend fun updateConfig(transform: (PersistedDspConfig) -> PersistedDspConfig) {
         appContext.equiliserDataStore.edit { prefs ->
+            val v5Decrypted = EncryptedPreferenceVault.decrypt(prefs[Keys.ENCRYPTED_CONFIG_V5])
             val v4Decrypted = EncryptedPreferenceVault.decrypt(prefs[Keys.ENCRYPTED_CONFIG_V4])
             val v3Raw = prefs[Keys.CONFIG_V3_JSON]
-            val currentRaw = v4Decrypted ?: v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
+            val currentRaw = v5Decrypted ?: v4Decrypted ?: v3Raw ?: prefs[Keys.CONFIG_JSON] ?: prefs[Keys.LEGACY_CONFIG_JSON]
             val current = if (currentRaw.isNullOrBlank()) {
                 defaultInitialConfig()
             } else {
                 runCatching {
                     val parsed = sanitizeConfig(gson.fromJson(currentRaw, PersistedDspConfig::class.java))
-                    if (v4Decrypted == null && v3Raw == null) {
-                        parsed.copy(permanentBackgroundMode = true, ultraLowBatteryMode = true)
-                    } else {
-                        parsed
+                    when {
+                        v5Decrypted != null -> parsed
+                        v4Decrypted != null || v3Raw != null -> parsed.copy(autoPreviewOnPresetTap = false)
+                        else -> parsed.copy(
+                            permanentBackgroundMode = true,
+                            ultraLowBatteryMode = true,
+                            autoPreviewOnPresetTap = false
+                        )
                     }
                 }.getOrElse { defaultInitialConfig() }
             }
             val updated = sanitizeConfig(transform(current))
             val encoded = gson.toJson(updated)
-            prefs[Keys.ENCRYPTED_CONFIG_V4] = EncryptedPreferenceVault.encrypt(encoded)
+            prefs[Keys.ENCRYPTED_CONFIG_V5] = EncryptedPreferenceVault.encrypt(encoded)
+            prefs.remove(Keys.ENCRYPTED_CONFIG_V4)
             prefs.remove(Keys.CONFIG_V3_JSON)
             prefs.remove(Keys.CONFIG_JSON)
             prefs.remove(Keys.LEGACY_CONFIG_JSON)
@@ -266,43 +282,29 @@ class EquiliserRepository(private val appContext: Context) {
     suspend fun applyPreset(presetId: String, currentOutput: ConnectedAudioOutput?) {
         updateConfig { current ->
             val preset = findPreset(presetId, current.customPresets) ?: return@updateConfig current
-            val next = if (!preset.isBuiltIn) {
-                current.copy(
-                    activePresetId = preset.id,
-                    autoGenrePresetMode = false,
-                    isModifiedFromPreset = false,
-                    bands = preset.bands.map { it.clamped() },
-                    preampDb = preset.preampDb,
-                    autoPreamp = preset.autoPreamp,
-                    bassBoostPercent = preset.bassBoostPercent,
-                    virtualizerPercent = preset.virtualizerPercent,
-                    orbit3dEnabled = preset.orbit3dEnabled,
-                    orbit3dSpeedHz = preset.orbit3dSpeedHz,
-                    orbit3dDepthPercent = preset.orbit3dDepthPercent,
-                    stereoBalance = preset.stereoBalance,
-                    binaural3dEnabled = preset.binaural3dEnabled,
-                    binauralRoomSizePercent = preset.binauralRoomSizePercent,
-                    binauralSurroundIntensityPercent = preset.binauralSurroundIntensityPercent,
-                    subBassPunchPercent = preset.subBassPunchPercent,
-                    fidelityEnhancerPercent = preset.fidelityEnhancerPercent,
-                    nightModeEnabled = preset.nightModeEnabled,
-                    limiterEnabled = preset.limiterEnabled,
-                    stageMode = preset.stageMode
-                )
-            } else {
-                current.copy(
-                    activePresetId = preset.id,
-                    autoGenrePresetMode = false,
-                    isModifiedFromPreset = false,
-                    bands = preset.bands.map { it.clamped() },
-                    preampDb = preset.preampDb,
-                    autoPreamp = preset.autoPreamp,
-                    bassBoostPercent = preset.bassBoostPercent,
-                    virtualizerPercent = preset.virtualizerPercent,
-                    limiterEnabled = preset.limiterEnabled,
-                    stageMode = preset.stageMode
-                )
-            }
+            val next = current.copy(
+                dspEnabled = true,
+                activePresetId = preset.id,
+                autoGenrePresetMode = false,
+                isModifiedFromPreset = false,
+                bands = preset.bands.map { it.clamped() },
+                preampDb = preset.preampDb,
+                autoPreamp = preset.autoPreamp,
+                bassBoostPercent = preset.bassBoostPercent,
+                virtualizerPercent = preset.virtualizerPercent,
+                orbit3dEnabled = preset.orbit3dEnabled,
+                orbit3dSpeedHz = preset.orbit3dSpeedHz,
+                orbit3dDepthPercent = preset.orbit3dDepthPercent,
+                stereoBalance = preset.stereoBalance,
+                binaural3dEnabled = preset.binaural3dEnabled,
+                binauralRoomSizePercent = preset.binauralRoomSizePercent,
+                binauralSurroundIntensityPercent = preset.binauralSurroundIntensityPercent,
+                subBassPunchPercent = preset.subBassPunchPercent,
+                fidelityEnhancerPercent = preset.fidelityEnhancerPercent,
+                nightModeEnabled = preset.nightModeEnabled,
+                limiterEnabled = preset.limiterEnabled,
+                stageMode = preset.stageMode
+            )
             withSavedDeviceMemory(next, currentOutput)
         }
     }
@@ -325,6 +327,12 @@ class EquiliserRepository(private val appContext: Context) {
                 autoPreamp = preset.autoPreamp,
                 bassBoostPercent = preset.bassBoostPercent,
                 virtualizerPercent = preset.virtualizerPercent,
+                binaural3dEnabled = preset.binaural3dEnabled,
+                binauralRoomSizePercent = preset.binauralRoomSizePercent,
+                binauralSurroundIntensityPercent = preset.binauralSurroundIntensityPercent,
+                subBassPunchPercent = preset.subBassPunchPercent,
+                fidelityEnhancerPercent = preset.fidelityEnhancerPercent,
+                nightModeEnabled = preset.nightModeEnabled,
                 limiterEnabled = preset.limiterEnabled,
                 stageMode = preset.stageMode
             )
@@ -369,12 +377,12 @@ class EquiliserRepository(private val appContext: Context) {
                 bassBoostPercent = preset.bassBoostPercent,
                 virtualizerPercent = preset.virtualizerPercent,
                 autoEqProfileId = resolvedAutoEq,
-                binaural3dEnabled = savedMemory?.binaural3dEnabled ?: current.binaural3dEnabled,
-                binauralRoomSizePercent = savedMemory?.binauralRoomSizePercent ?: current.binauralRoomSizePercent,
-                binauralSurroundIntensityPercent = savedMemory?.binauralSurroundIntensityPercent ?: current.binauralSurroundIntensityPercent,
-                subBassPunchPercent = savedMemory?.subBassPunchPercent ?: current.subBassPunchPercent,
-                fidelityEnhancerPercent = savedMemory?.fidelityEnhancerPercent ?: current.fidelityEnhancerPercent,
-                nightModeEnabled = savedMemory?.nightModeEnabled ?: current.nightModeEnabled,
+                binaural3dEnabled = savedMemory?.binaural3dEnabled ?: preset.binaural3dEnabled,
+                binauralRoomSizePercent = savedMemory?.binauralRoomSizePercent ?: preset.binauralRoomSizePercent,
+                binauralSurroundIntensityPercent = savedMemory?.binauralSurroundIntensityPercent ?: preset.binauralSurroundIntensityPercent,
+                subBassPunchPercent = savedMemory?.subBassPunchPercent ?: preset.subBassPunchPercent,
+                fidelityEnhancerPercent = savedMemory?.fidelityEnhancerPercent ?: preset.fidelityEnhancerPercent,
+                nightModeEnabled = savedMemory?.nightModeEnabled ?: preset.nightModeEnabled,
                 limiterEnabled = preset.limiterEnabled,
                 stageMode = preset.stageMode
             )

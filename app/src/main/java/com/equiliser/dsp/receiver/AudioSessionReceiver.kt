@@ -22,17 +22,19 @@ class AudioSessionReceiver : BroadcastReceiver() {
 
         when (action) {
             AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
-                if (!cfg.permanentBackgroundMode && !app.isSessionActive) {
-                    return
-                }
                 val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
                 val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
                 if (sessionId > 0) {
+                    // Always remember session ID so turning Power ON later attaches immediately,
+                    // but never wake service or enable DSP while dspEnabled is false.
+                    app.dspEngine.onAppAudioSessionOpened(sessionId, pkg)
+                    if (!cfg.dspEnabled || (!cfg.permanentBackgroundMode && !app.isSessionActive)) {
+                        return
+                    }
                     if (cfg.permanentBackgroundMode) {
                         app.ensureSessionActive()
                     }
-                    app.dspEngine.onAppAudioSessionOpened(sessionId, pkg)
-                    if (cfg.dspEnabled && cfg.permanentBackgroundMode) {
+                    if (cfg.permanentBackgroundMode) {
                         val svcIntent = Intent(context, EquiliserDspService::class.java).apply {
                             this.action = EquiliserDspService.ACTION_SESSION_OPENED
                             putExtra(EquiliserDspService.EXTRA_SESSION_ID, sessionId)

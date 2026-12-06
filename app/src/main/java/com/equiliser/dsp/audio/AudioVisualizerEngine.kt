@@ -179,7 +179,7 @@ class AudioVisualizerEngine(
     }
 
     private fun shouldRunVisualizer(cfg: PersistedDspConfig): Boolean {
-        if (sessionSuspended) return false
+        if (sessionSuspended || !cfg.dspEnabled) return false
         val nowMs = SystemClock.elapsedRealtime()
         val hasFreshPcm = (nowMs - lastRealSignalTimeMs) < 550L
         val musicActive = isPlaybackPlaying || hasFreshPcm || runCatching { audioManager.isMusicActive }.getOrDefault(false)

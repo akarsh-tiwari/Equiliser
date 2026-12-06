@@ -6,6 +6,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -67,24 +68,67 @@ class DspEngineManager(context: Context) {
         val postEqRight: DynamicsProcessing.Eq?,
         val fallbackEqualizer: Equalizer?,
         val fallbackLoudness: LoudnessEnhancer?,
-        val virtualizer: Virtualizer?
+        val virtualizer: Virtualizer?,
+        val bassBoost: BassBoost?
     ) {
+        var lastPreGains: FloatArray? = null
+        var lastPostGains: FloatArray? = null
+
         fun releaseSafe() {
             runCatching {
-                dynamics?.enabled = false
-                dynamics?.release()
+                dynamics?.let { dp ->
+                    runCatching { dp.setInputGainAllChannelsTo(0.0f) }
+                    runCatching {
+                        preEq?.isEnabled = false
+                        if (preEq != null) dp.setPreEqAllChannelsTo(preEq)
+                    }
+                    runCatching {
+                        mbc?.isEnabled = false
+                        if (mbc != null) dp.setMbcAllChannelsTo(mbc)
+                    }
+                    runCatching {
+                        postEqLeft?.isEnabled = false
+                        if (postEqLeft != null) dp.setPostEqAllChannelsTo(postEqLeft)
+                    }
+                    runCatching {
+                        dp.setLimiterAllChannelsTo(
+                            DynamicsProcessing.Limiter(true, false, 0, 2.0f, 60.0f, 1.0f, 0.0f, 0.0f)
+                        )
+                    }
+                    dp.enabled = false
+                    dp.release()
+                }
             }
             runCatching {
-                fallbackEqualizer?.enabled = false
-                fallbackEqualizer?.release()
+                fallbackEqualizer?.let { eq ->
+                    val n = eq.numberOfBands.toInt().coerceAtLeast(0)
+                    for (i in 0 until n) {
+                        runCatching { eq.setBandLevel(i.toShort(), 0) }
+                    }
+                    eq.enabled = false
+                    eq.release()
+                }
             }
             runCatching {
-                fallbackLoudness?.enabled = false
-                fallbackLoudness?.release()
+                fallbackLoudness?.let { le ->
+                    le.setTargetGain(0)
+                    le.enabled = false
+                    le.release()
+                }
             }
             runCatching {
-                virtualizer?.enabled = false
-                virtualizer?.release()
+                virtualizer?.let { virt ->
+                    if (virt.strengthSupported) virt.setStrength(0)
+                    virt.enabled = false
+                    virt.release()
+                }
+            }
+            runCatching {
+                bassBoost?.let { bb ->
+                    if (bb.strengthSupported) bb.setStrength(0)
+                    bb.enabled = false
+                    bb.release()
+                }
             }
         }
     }
@@ -277,6 +321,23 @@ class DspEngineManager(context: Context) {
         stopAndReleaseAllImmediate()
     }
 
+    fun bypassAndReleaseAllImmediate() {
+        latestConfig = latestConfig.copy(dspEnabled = false)
+        orbitJob?.cancel()
+        orbitJob = null
+        _stereoVolumesFlow.value = 1.0f to 1.0f
+        val snapshot = activeBundles.values.toList()
+        activeBundles.clear()
+        snapshot.forEach { it.releaseSafe() }
+        _activeSessions.value = emptyList()
+        _engineStatusMessage.value = "DSP Engine Bypassed"
+        dspScope.launch {
+            activeBundles.values.forEach { it.releaseSafe() }
+            activeBundles.clear()
+            publishSessionSnapshot()
+        }
+    }
+
     fun preferredVisualizerSessionId(): Int {
         return knownAppSessions.keys.maxOrNull() ?: GLOBAL_SESSION_ID
     }
@@ -310,12 +371,16 @@ class DspEngineManager(context: Context) {
             _adaptiveBandOffsetsFlow.value = FloatArray(10)
             _adaptiveModeLabelFlow.value = "Studio Reference Baseline"
         }
+        if (!config.dspEnabled) {
+            bypassAndReleaseAllImmediate()
+            return
+        }
         if (sessionSuspended) return
         dspScope.launch {
             if (sessionSuspended) return@launch
             reconcileSessionsInternal()
-            if (config.dspEnabled) {
-                applyParametersToAllBundles(config)
+            if (latestConfig.dspEnabled) {
+                applyParametersToAllBundles(latestConfig)
             }
             reconcileOrbitLoop()
             publishSessionSnapshot()
@@ -609,12 +674,12 @@ class DspEngineManager(context: Context) {
         val ratios = when {
             isCallVoice -> floatArrayOf(2.4f, 1.85f, 1.75f, 2.0f)
             nightActive -> floatArrayOf(4.2f, 3.8f, 4.0f, 3.6f)
-            else -> floatArrayOf(1.65f + punchNorm * 0.70f, 1.35f, 1.35f, 1.45f + fidelityNorm * 0.35f)
+            else -> floatArrayOf(1.25f + punchNorm * 0.35f, 1.18f, 1.18f, 1.22f + fidelityNorm * 0.22f)
         }
         val thresholdsDb = when {
             isCallVoice -> floatArrayOf(-18.0f, -16.5f, -16.0f, -17.0f)
             nightActive -> floatArrayOf(-24.0f, -24.0f, -24.0f, -23.0f)
-            else -> floatArrayOf(-13.5f - punchNorm * 3.5f, -15.0f, -15.0f, -14.0f - fidelityNorm * 2.0f)
+            else -> floatArrayOf(-8.5f - punchNorm * 2.0f, -9.5f, -9.5f, -8.5f - fidelityNorm * 1.5f)
         }
         val kneesDb = if (nightActive) {
             floatArrayOf(9.0f, 9.5f, 9.5f, 9.0f)
@@ -666,7 +731,7 @@ class DspEngineManager(context: Context) {
 
         val dpResult = runCatching {
             val dpConfig = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                 2,
                 true,
                 DspConstants.PRE_EQ_BAND_COUNT,
@@ -675,7 +740,9 @@ class DspEngineManager(context: Context) {
                 true,
                 DspConstants.POST_EQ_BAND_COUNT,
                 true
-            ).build()
+            )
+                .setPreferredFrameDuration(10.0f)
+                .build()
 
             val preEq = DynamicsProcessing.Eq(true, true, DspConstants.PRE_EQ_BAND_COUNT)
             for (i in 0 until DspConstants.PRE_EQ_BAND_COUNT) {
@@ -694,7 +761,8 @@ class DspEngineManager(context: Context) {
             val dynamics = DynamicsProcessing(EFFECT_PRIORITY, sessionId, dpConfig)
             dynamics.enabled = true
 
-            val virtualizer: Virtualizer? = null
+            val virtualizer = runCatching { Virtualizer(EFFECT_PRIORITY - 1, sessionId) }.getOrNull()
+            val bassBoost = runCatching { BassBoost(EFFECT_PRIORITY - 2, sessionId) }.getOrNull()
 
             SessionDspBundle(
                 sessionId = sessionId,
@@ -706,7 +774,8 @@ class DspEngineManager(context: Context) {
                 postEqRight = postEqRight,
                 fallbackEqualizer = null,
                 fallbackLoudness = null,
-                virtualizer = virtualizer
+                virtualizer = virtualizer,
+                bassBoost = bassBoost
             )
         }
 
@@ -732,6 +801,7 @@ class DspEngineManager(context: Context) {
                 LoudnessEnhancer(sessionId).apply { enabled = false }
             }.getOrNull()
             val virt = runCatching { Virtualizer(EFFECT_PRIORITY - 1, sessionId) }.getOrNull()
+            val bb = runCatching { BassBoost(EFFECT_PRIORITY - 2, sessionId) }.getOrNull()
             SessionDspBundle(
                 sessionId = sessionId,
                 packageName = packageName,
@@ -742,7 +812,8 @@ class DspEngineManager(context: Context) {
                 postEqRight = null,
                 fallbackEqualizer = eq,
                 fallbackLoudness = loudness,
-                virtualizer = virt
+                virtualizer = virt,
+                bassBoost = bb
             )
         }.getOrNull()
     }
@@ -809,11 +880,19 @@ class DspEngineManager(context: Context) {
         }
         val orbitVirt = if (config.orbit3dEnabled && !isCallVoice) 780 else 0
         val virtStrength = max(baseVirt, max(binauralVirt, orbitVirt)).toShort()
+        val bassStrength = if (isCallVoice) {
+            0.toShort()
+        } else {
+            ((config.bassBoostPercent.coerceIn(0f, 100f) * 5.8f) +
+                (config.subBassPunchPercent.coerceIn(0f, 100f) * 4.2f))
+                .roundToInt()
+                .coerceIn(0, 1000)
+                .toShort()
+        }
 
-        val playbackActive = _isAudioPlayingFlow.value ||
-            isCallVoice ||
-            runCatching { audioManager.isMusicActive }.getOrDefault(false)
-        val shouldProcessNow = config.dspEnabled && (!config.ultraLowBatteryMode || playbackActive)
+        // Keep attached AudioEffects enabled whenever dspEnabled is true so AudioFlinger never
+        // flushes overlap-add buffers mid-stream or drops EQ while switching apps.
+        val shouldProcessNow = config.dspEnabled
 
         return applySynthesizedToBundle(
             bundle = bundle,
@@ -825,6 +904,7 @@ class DspEngineManager(context: Context) {
             postGains = postGains,
             limiter = limiter,
             virtualizerStrength = virtStrength,
+            bassBoostStrength = bassStrength,
             isCallVoice = isCallVoice
         )
     }
@@ -839,17 +919,54 @@ class DspEngineManager(context: Context) {
         postGains: FloatArray,
         limiter: DynamicsProcessing.Limiter,
         virtualizerStrength: Short,
+        bassBoostStrength: Short,
         isCallVoice: Boolean
     ): Boolean {
         return runCatching {
             val dp = bundle.dynamics
             if (dp != null && bundle.preEq != null && bundle.postEqLeft != null && bundle.postEqRight != null) {
+                bundle.preEq.isEnabled = enabled
+                bundle.postEqLeft.isEnabled = enabled
+                bundle.postEqRight.isEnabled = enabled
                 if (dp.enabled != enabled) {
                     dp.enabled = enabled
                 }
                 val (leftOffDb, rightOffDb, pan) = computeChannelSpatialOffsets(runtimeConfig, orbitPhaseRad, isCallVoice)
                 dp.setInputGainbyChannel(0, effectivePreampDb + leftOffDb)
                 dp.setInputGainbyChannel(1, effectivePreampDb + rightOffDb)
+
+                // Smooth 2-step micro-interpolation on large preset jumps to prevent HAL zipper buzz
+                val prevPre = bundle.lastPreGains
+                val prevPost = bundle.lastPostGains
+                var maxDelta = 0f
+                if (prevPre != null && prevPre.size == preGains.size) {
+                    for (i in preGains.indices) {
+                        maxDelta = max(maxDelta, abs(preGains[i] - prevPre[i]))
+                    }
+                }
+                if (prevPost != null && prevPost.size == postGains.size) {
+                    for (i in postGains.indices) {
+                        maxDelta = max(maxDelta, abs(postGains[i] - prevPost[i]))
+                    }
+                }
+                if (maxDelta > 3.5f && prevPre != null && prevPost != null) {
+                    for (i in preGains.indices) {
+                        val mid = 0.5f * (prevPre[i] + preGains[i])
+                        bundle.preEq.setBand(i, DynamicsProcessing.EqBand(true, preCutoffs[i], mid))
+                    }
+                    dp.setPreEqAllChannelsTo(bundle.preEq)
+                    val midPost = FloatArray(postGains.size) { i -> 0.5f * (prevPost[i] + postGains[i]) }
+                    applySpatialPostEqChannels(
+                        dp = dp,
+                        postEqLeft = bundle.postEqLeft,
+                        postEqRight = bundle.postEqRight,
+                        basePostGains = midPost,
+                        config = runtimeConfig,
+                        pan = pan,
+                        frontBack = cos(orbitPhaseRad).toFloat(),
+                        isCallVoice = isCallVoice
+                    )
+                }
 
                 for (i in preGains.indices) {
                     bundle.preEq.setBand(i, DynamicsProcessing.EqBand(true, preCutoffs[i], preGains[i]))
@@ -868,6 +985,8 @@ class DspEngineManager(context: Context) {
                     isCallVoice = isCallVoice
                 )
                 dp.setLimiterAllChannelsTo(limiter)
+                bundle.lastPreGains = preGains.copyOf()
+                bundle.lastPostGains = postGains.copyOf()
             } else if (bundle.fallbackEqualizer != null) {
                 val eq = bundle.fallbackEqualizer
                 if (eq.enabled != enabled) {
@@ -928,6 +1047,18 @@ class DspEngineManager(context: Context) {
                         if (virt.strengthSupported) {
                             virt.setStrength(virtualizerStrength)
                         }
+                    }
+                }
+            }
+
+            bundle.bassBoost?.let { bb ->
+                runCatching {
+                    val useBass = enabled && bassBoostStrength > 0
+                    if (bb.enabled != useBass) {
+                        bb.enabled = useBass
+                    }
+                    if (useBass && bb.strengthSupported) {
+                        bb.setStrength(bassBoostStrength)
                     }
                 }
             }

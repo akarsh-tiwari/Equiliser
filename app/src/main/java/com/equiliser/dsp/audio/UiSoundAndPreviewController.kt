@@ -74,7 +74,7 @@ class UiSoundAndPreviewController(context: Context) {
         }
 
         val started = runCatching {
-            mp.isLooping = true
+            mp.isLooping = false
             mp.setVolume(lastLeftVol, lastRightVol)
             mp.start()
             true

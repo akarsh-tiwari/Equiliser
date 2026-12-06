@@ -72,7 +72,7 @@ class EquiliserApp : Application() {
         }
 
         val initialCfg = repository.configFlow.value
-        if (initialCfg.permanentBackgroundMode) {
+        if (initialCfg.permanentBackgroundMode && initialCfg.dspEnabled) {
             ensureSessionActive()
         }
 
@@ -80,6 +80,12 @@ class EquiliserApp : Application() {
             repository.configFlow.collect { cfg ->
                 if (!cfg.autoGenrePresetMode) {
                     autoPresetClassifier.reset()
+                }
+                if (!cfg.dspEnabled) {
+                    uiSoundController.stopPreview(dspEngine)
+                    dspEngine.bypassAndReleaseAllImmediate()
+                    visualizerEngine.onConfigChanged(cfg)
+                    return@collect
                 }
                 if (cfg.permanentBackgroundMode && !isSessionActive) {
                     ensureSessionActive()

@@ -348,6 +348,9 @@ object BiquadMath {
             fidelityEnhancerPercent = fidelityEnhancerPercent,
             nightModeEnabled = nightModeEnabled
         )
-        return (clampedManual - autoCut - 0.2f).coerceIn(-24f, 15f)
+        // DynamicsProcessing runs in 32-bit float internally with soft-knee MBC + lookahead brickwall Limiter,
+        // so apply a gentle perceptual headroom trim instead of crushing overall loudness by -10 to -12 dB.
+        val gentleTrim = kotlin.math.min(3.0f, max(0f, autoCut - 3.2f) * 0.28f)
+        return (clampedManual - gentleTrim).coerceIn(-24f, 15f)
     }
 }

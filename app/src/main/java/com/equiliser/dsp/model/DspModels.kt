@@ -329,7 +329,7 @@ data class PersistedDspConfig(
     @SerializedName("ultraLowBatteryMode") val ultraLowBatteryMode: Boolean = true,
     @SerializedName("callClarityEnabled") val callClarityEnabled: Boolean = false,
     @SerializedName("uiSoundsEnabled") val uiSoundsEnabled: Boolean = true,
-    @SerializedName("autoPreviewOnPresetTap") val autoPreviewOnPresetTap: Boolean = true,
+    @SerializedName("autoPreviewOnPresetTap") val autoPreviewOnPresetTap: Boolean = false,
     @SerializedName("stealthNotificationMode") val stealthNotificationMode: Boolean = true,
     @SerializedName("backgroundTheme") val backgroundTheme: AppBackgroundTheme = AppBackgroundTheme.AMOLED_PITCH_BLACK,
     @SerializedName("customBackgroundPrimaryArgb") val customBackgroundPrimaryArgb: Long = 0xFF0A101DL,

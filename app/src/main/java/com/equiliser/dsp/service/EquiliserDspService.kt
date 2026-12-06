@@ -160,13 +160,19 @@ class EquiliserDspService : Service() {
         edgeOverlayController = EdgeLightingOverlayController(this)
 
         val initialCfg = app.repository.configFlow.value
-        if (initialCfg.permanentBackgroundMode) {
+        if (initialCfg.permanentBackgroundMode && initialCfg.dspEnabled) {
             app.ensureSessionActive()
         }
 
         configSyncJob = serviceScope.launch {
             app.repository.configFlow.collect { cfg ->
-                if (cfg.permanentBackgroundMode) {
+                if (!cfg.dspEnabled) {
+                    if (::edgeOverlayController.isInitialized) {
+                        edgeOverlayController.detach()
+                    }
+                    demoteForegroundAndClearNotifications()
+                    stopSelf()
+                } else if (cfg.permanentBackgroundMode) {
                     app.ensureSessionActive()
                 } else {
                     demoteForegroundAndClearNotifications()
@@ -210,7 +216,10 @@ class EquiliserDspService : Service() {
             promoteForeground(buildStealthNotification())
         }
 
-        if (!app.isSessionActive && !cfg.permanentBackgroundMode) {
+        if (!cfg.dspEnabled || (!app.isSessionActive && !cfg.permanentBackgroundMode)) {
+            if (::edgeOverlayController.isInitialized) {
+                edgeOverlayController.detach()
+            }
             demoteForegroundAndClearNotifications()
             stopSelf()
             return START_NOT_STICKY

@@ -37,6 +37,7 @@ class EdgeLightingOverlayController(context: Context) {
         // Immediately removeViewImmediate on screen off, pause, UI foreground, or Recents swipe so
         // zero GPU/battery is used and Android's "displayed over other apps" banner never lingers.
         val shouldAttach = sessionActive &&
+            config.dspEnabled &&
             screenInteractive &&
             config.edgeLightingEnabled &&
             config.edgeOverlayOverOtherApps &&

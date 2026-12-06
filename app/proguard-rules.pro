@@ -34,3 +34,4 @@
 -keep class com.equiliser.dsp.MainActivity { public <init>(); }
 -keep class com.equiliser.dsp.service.EquiliserDspService { public <init>(); }
 -keep class com.equiliser.dsp.receiver.AudioSessionReceiver { public <init>(); }
+-keep class com.equiliser.dsp.viewmodel.EquiliserViewModel { public <init>(android.app.Application); }
