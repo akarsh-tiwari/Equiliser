@@ -1,12 +1,24 @@
 package com.equiliser.dsp.audio
 
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import com.equiliser.dsp.model.EqBandConfig
+import com.equiliser.dsp.model.OutputDeviceProfile
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.preset.AutoEqDatabase
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sqrt
+
+data class PlaybackContextSnapshot(
+    val dominantUsage: Int = AudioAttributes.USAGE_MEDIA,
+    val dominantContentType: Int = AudioAttributes.CONTENT_TYPE_UNKNOWN,
+    val mediaGenreHint: String? = null,
+    val activePackageHint: String? = null,
+    val rawOutputDeviceType: Int = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+    val outputProfile: OutputDeviceProfile = OutputDeviceProfile.SPEAKER
+)
 
 /**
  * De-biased 8-genre Euclidean prototype-distance classifier for Smart Auto Preset Mode.
@@ -31,6 +43,7 @@ class SmartAutoPresetClassifier(
     private var candidateVotes: Int = 0
     private var lastEvalTimeMs: Long = 0L
     private var lastSwitchTimeMs: Long = 0L
+    private var lastContextKey: String? = null
 
     @Synchronized
     fun reset() {
@@ -40,6 +53,71 @@ class SmartAutoPresetClassifier(
         candidateVotes = 0
         lastEvalTimeMs = 0L
         lastSwitchTimeMs = 0L
+        lastContextKey = null
+    }
+
+    /**
+     * Evaluates non-FFT playback metadata (`AudioPlaybackConfiguration` usage/contentType,
+     * `MediaSession` genre hints, foreground package hints, and connected output device type).
+     * Returns `Pair(targetPresetIdOrNullToHold, displayModeLabel)` when context forces or hints a profile,
+     * or `null` to let real-time FFT spectral classification drive genre matching.
+     */
+    @Synchronized
+    fun evaluateContextDirect(
+        ctx: PlaybackContextSnapshot,
+        currentPresetId: String,
+        nowMs: Long
+    ): Pair<String?, String>? {
+        val outTag = outputLabel(ctx)
+        val pkg = ctx.activePackageHint?.lowercase().orEmpty()
+        val usage = ctx.dominantUsage
+        val contentType = ctx.dominantContentType
+
+        // Hold current preset during transient UI clicks / navigation prompts
+        if (usage == AudioAttributes.USAGE_ASSISTANCE_SONIFICATION ||
+            usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        ) {
+            return null to "Smart Auto • Holding (System Sound • $outTag)"
+        }
+
+        if (usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+            usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+        ) {
+            return "podcast_clear_speech" to "Smart Auto • Voice Call ($outTag)"
+        }
+
+        val isGamePkg = pkg.contains("pubg") || pkg.contains("tencent.ig") ||
+            pkg.contains("callofduty") || pkg.contains("freefire") ||
+            pkg.contains("genshin") || pkg.contains("bgmi") || pkg.contains("roblox")
+        if (usage == AudioAttributes.USAGE_GAME || isGamePkg) {
+            return "competitive_gaming_fps" to "Smart Auto • Gaming ($outTag)"
+        }
+
+        if (contentType == AudioAttributes.CONTENT_TYPE_SPEECH) {
+            return "podcast_clear_speech" to "Smart Auto • Speech / Dialogue ($outTag)"
+        }
+
+        val isVideoPkg = pkg.contains("youtube") && !pkg.contains("music") ||
+            pkg.contains("netflix") || pkg.contains("avod") ||
+            pkg.contains("hotstar") || pkg.contains("vlc") || pkg.contains("mxtech")
+        if (contentType == AudioAttributes.CONTENT_TYPE_MOVIE || isVideoPkg) {
+            return "dolby_cinema_pro" to "Smart Auto • Video / Cinema ($outTag)"
+        }
+
+        val genreHint = ctx.mediaGenreHint?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (genreHint != null) {
+            val mapped = mapGenreHintToPreset(genreHint)
+            if (mapped != null) {
+                val contextKey = "GENRE:$mapped:$outTag"
+                if (contextKey != lastContextKey || (nowMs - lastSwitchTimeMs) >= minSwitchIntervalMs) {
+                    lastContextKey = contextKey
+                    lastSwitchTimeMs = nowMs
+                    return mapped to "Smart Auto • Metadata ($outTag)"
+                }
+            }
+        }
+
+        return null
     }
 
     @Synchronized
@@ -277,6 +355,50 @@ class SmartAutoPresetClassifier(
                 count++
             }
             return if (count > 0) sum / count else 0f
+        }
+
+        private fun outputLabel(ctx: PlaybackContextSnapshot): String {
+            return when {
+                ctx.rawOutputDeviceType == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    ctx.rawOutputDeviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    ctx.outputProfile == OutputDeviceProfile.BLUETOOTH -> "Bluetooth"
+                ctx.outputProfile == OutputDeviceProfile.WIRED_HEADPHONES -> "Wired / DAC"
+                else -> "Speaker"
+            }
+        }
+
+        private fun mapGenreHintToPreset(genre: String): String? {
+            return when {
+                genre.contains("hip") || genre.contains("rap") || genre.contains("trap") -> "hip_hop_808_boom"
+                genre.contains("bass") || genre.contains("phonk") || genre.contains("dubstep") -> "sub_bass_cannon_808"
+                genre.contains("edm") || genre.contains("dance") || genre.contains("electro") || genre.contains("house") || genre.contains("techno") -> "punchy_club_edm"
+                genre.contains("rock") || genre.contains("metal") || genre.contains("punk") -> "rock_metal_clarity"
+                genre.contains("podcast") || genre.contains("speech") || genre.contains("talk") || genre.contains("audiobook") -> "podcast_clear_speech"
+                genre.contains("classical") || genre.contains("orchestra") || genre.contains("symphon") -> "classical_orchestral_hall"
+                genre.contains("acoustic") || genre.contains("ghazal") || genre.contains("jazz") -> "acoustic_ghazal_unplugged"
+                genre.contains("bollywood") || genre.contains("hindi") || genre.contains("indian") -> "bollywood_hindi_vocals"
+                genre.contains("pop") -> "pop_modern_radio"
+                genre.contains("lofi") || genre.contains("lo-fi") || genre.contains("ambient") || genre.contains("chill") -> "lofi_chill_fletcher"
+                genre.contains("soundtrack") || genre.contains("cinema") || genre.contains("score") -> "dolby_cinema_pro"
+                else -> null
+            }
+        }
+
+        /**
+         * Output-aware acoustic compensation applied when Smart Auto Mode is active:
+         * protects tiny phone speakers from 31 Hz excursion rattle, tightens wireless A2DP mid-bass,
+         * and preserves bit-neutral response on wired/USB DAC outputs.
+         */
+        fun computeOutputDeviceBandTrimDb(rawOutputDeviceType: Int, outputProfile: OutputDeviceProfile): FloatArray {
+            return when {
+                outputProfile == OutputDeviceProfile.SPEAKER || rawOutputDeviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ->
+                    floatArrayOf(-3.2f, -1.4f, 0.6f, 0.4f, 0.2f, 0.8f, 1.4f, 1.2f, 0.4f, 0.0f)
+                outputProfile == OutputDeviceProfile.BLUETOOTH ||
+                    rawOutputDeviceType == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    rawOutputDeviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ->
+                    floatArrayOf(0.6f, 0.4f, -0.5f, -0.6f, 0.0f, 0.3f, 0.5f, 0.4f, -0.3f, 0.6f)
+                else -> FloatArray(10)
+            }
         }
     }
 }

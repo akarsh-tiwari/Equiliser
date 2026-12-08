@@ -51,9 +51,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.equiliser.dsp.R
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.model.VisualizerPalette
 import com.equiliser.dsp.model.VisualizerStyle
@@ -161,7 +163,7 @@ fun LiveVisualizerCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Column {
                         Text(
-                            text = "LIVE MULTI-MODE VISUALIZER",
+                            text = stringResource(R.string.header_live_visualizer),
                             style = MaterialTheme.typography.labelMedium,
                             color = tokens.textPrimary,
                             fontWeight = FontWeight.Bold

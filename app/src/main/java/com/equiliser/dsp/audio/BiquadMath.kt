@@ -137,7 +137,8 @@ object BiquadMath {
         val profile = AutoEqDatabase.profileForId(autoEqProfileId) ?: return
         DspConstants.ISO_FREQUENCIES.forEachIndexed { idx, hz ->
             val gain = profile.bandGainsDb.getOrElse(idx) { 0f }.toDouble()
-            peakingCoeffs(hz.toDouble(), gain, DspConstants.DEFAULT_Q_FACTOR.toDouble())?.let {
+            val q = profile.bandQs.getOrElse(idx) { DspConstants.DEFAULT_Q_FACTOR }.toDouble()
+            peakingCoeffs(hz.toDouble(), gain, q)?.let {
                 target.add(it)
             }
         }
@@ -169,6 +170,8 @@ object BiquadMath {
     private fun collectPostStageContourFilters(
         fidelityEnhancerPercent: Float,
         nightModeEnabled: Boolean,
+        karaokeVocalRemoverEnabled: Boolean = false,
+        karaokeStrengthPercent: Float = 85f,
         target: MutableList<BiquadCoeffs>
     ) {
         val fidelityNorm = (fidelityEnhancerPercent.coerceIn(0f, 100f) / 100.0)
@@ -179,6 +182,16 @@ object BiquadMath {
 
         if (nightModeEnabled) {
             peakingCoeffs(2400.0, 2.2, 0.85)?.let { target.add(it) }
+        }
+
+        if (karaokeVocalRemoverEnabled) {
+            val kNorm = (karaokeStrengthPercent.coerceIn(10f, 100f) / 100.0)
+            // Center vocal fundamental & formant attenuation across 300 Hz - 3.5 kHz
+            peakingCoeffs(520.0, -8.5 * kNorm, 1.15)?.let { target.add(it) }
+            peakingCoeffs(1350.0, -11.5 * kNorm, 1.05)?.let { target.add(it) }
+            peakingCoeffs(2750.0, -8.0 * kNorm, 1.20)?.let { target.add(it) }
+            // Preserve backing instrument shimmer above vocal band
+            highShelfCoeffs(6500.0, 1.2 * kNorm, 0.85)?.let { target.add(it) }
         }
     }
 
@@ -210,9 +223,11 @@ object BiquadMath {
         autoEqProfileId: String? = null,
         subBassPunchPercent: Float = 0f,
         fidelityEnhancerPercent: Float = 0f,
-        nightModeEnabled: Boolean = false
+        nightModeEnabled: Boolean = false,
+        karaokeVocalRemoverEnabled: Boolean = false,
+        karaokeStrengthPercent: Float = 85f
     ): FloatArray {
-        val activeFilters = ArrayList<BiquadCoeffs>(bands.size + 18)
+        val activeFilters = ArrayList<BiquadCoeffs>(bands.size + 22)
         collectAutoEqFilters(autoEqProfileId, activeFilters)
         for (band in bands) {
             if (!band.enabled) continue
@@ -223,7 +238,13 @@ object BiquadMath {
             )?.let { activeFilters.add(it) }
         }
         collectPreStageContourFilters(bassBoostPercent, subBassPunchPercent, nightModeEnabled, activeFilters)
-        collectPostStageContourFilters(fidelityEnhancerPercent, nightModeEnabled, activeFilters)
+        collectPostStageContourFilters(
+            fidelityEnhancerPercent = fidelityEnhancerPercent,
+            nightModeEnabled = nightModeEnabled,
+            karaokeVocalRemoverEnabled = karaokeVocalRemoverEnabled,
+            karaokeStrengthPercent = karaokeStrengthPercent,
+            target = activeFilters
+        )
         return evaluateFilters(sampleFrequencies, activeFilters)
     }
 
@@ -252,15 +273,23 @@ object BiquadMath {
         autoEqProfileId: String? = null,
         subBassPunchPercent: Float = 0f,
         fidelityEnhancerPercent: Float = 0f,
-        nightModeEnabled: Boolean = false
+        nightModeEnabled: Boolean = false,
+        karaokeVocalRemoverEnabled: Boolean = false,
+        karaokeStrengthPercent: Float = 85f
     ): Pair<FloatArray, FloatArray> {
         val preFixedFilters = ArrayList<BiquadCoeffs>(16)
         collectAutoEqFilters(autoEqProfileId, preFixedFilters)
         collectPreStageContourFilters(bassBoostPercent, subBassPunchPercent, nightModeEnabled, preFixedFilters)
         val preFixed = evaluateFilters(preCenters, preFixedFilters)
 
-        val postFixedFilters = ArrayList<BiquadCoeffs>(4)
-        collectPostStageContourFilters(fidelityEnhancerPercent, nightModeEnabled, postFixedFilters)
+        val postFixedFilters = ArrayList<BiquadCoeffs>(8)
+        collectPostStageContourFilters(
+            fidelityEnhancerPercent = fidelityEnhancerPercent,
+            nightModeEnabled = nightModeEnabled,
+            karaokeVocalRemoverEnabled = karaokeVocalRemoverEnabled,
+            karaokeStrengthPercent = karaokeStrengthPercent,
+            target = postFixedFilters
+        )
         val postFixed = evaluateFilters(postCenters, postFixedFilters)
 
         return when (stageMode) {

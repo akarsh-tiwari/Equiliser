@@ -7,31 +7,46 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.equiliser.dsp.EquiliserApp
 import com.equiliser.dsp.audio.BiquadMath
+import com.equiliser.dsp.audio.BluetoothPresetController
 import com.equiliser.dsp.audio.DolbyConflictDetector
+import com.equiliser.dsp.audio.PerAppAudioDetector
+import com.equiliser.dsp.audio.SleepTimerState
+import com.equiliser.dsp.community.CommunityPresetItem
 import com.equiliser.dsp.model.ActiveSessionInfo
 import com.equiliser.dsp.model.AppBackgroundTheme
+import com.equiliser.dsp.model.AppEqProfile
 import com.equiliser.dsp.model.AutoEqHeadphoneProfile
+import com.equiliser.dsp.model.BluetoothDeviceBinding
 import com.equiliser.dsp.model.ConnectedAudioOutput
 import com.equiliser.dsp.model.DolbyConflictStatus
+import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.model.EdgeColorTheme
 import com.equiliser.dsp.model.EdgeTriggerMode
 import com.equiliser.dsp.model.EqPreset
 import com.equiliser.dsp.model.EqStageMode
+import com.equiliser.dsp.model.InstalledAppItem
+import com.equiliser.dsp.model.PairedBluetoothDeviceItem
 import com.equiliser.dsp.model.PersistedDspConfig
+import com.equiliser.dsp.model.QuickTileTapMode
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.model.VisualizerPalette
 import com.equiliser.dsp.model.VisualizerStyle
 import com.equiliser.dsp.preset.AutoEqDatabase
 import com.equiliser.dsp.preset.AutoEqParser
 import com.equiliser.dsp.preset.BuiltInPresets
+import com.equiliser.dsp.preset.IncomingImportPayload
+import com.equiliser.dsp.preset.PresetShareHelper
 import com.equiliser.dsp.security.IntegrityReport
 import com.equiliser.dsp.service.EquiliserDspService
 import kotlinx.coroutines.Dispatchers
@@ -43,11 +58,16 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 data class EnvironmentPermissions(
     val hasRecordAudio: Boolean = false,
     val canDrawOverlays: Boolean = false,
-    val isBatteryUnrestricted: Boolean = false
+    val isBatteryUnrestricted: Boolean = false,
+    val hasBluetoothConnect: Boolean = false,
+    val hasUsageStats: Boolean = false,
+    val hasReadPhoneState: Boolean = false,
+    val hasPostNotifications: Boolean = true
 )
 
 data class EquiliserUiState(
@@ -68,6 +88,12 @@ data class EquiliserUiState(
     val isCallActive: Boolean = false,
     val isPreviewPlaying: Boolean = false,
     val adaptiveModeLabel: String = "Studio Reference Baseline",
+    val activePerAppOverride: AppEqProfile? = null,
+    val isIdleAutoSuspended: Boolean = false,
+    val pairedBluetoothDevices: List<PairedBluetoothDeviceItem> = emptyList(),
+    val installedApps: List<InstalledAppItem> = emptyList(),
+    val pendingUnsafeVolumeBoostDb: Float? = null,
+    val sleepTimerState: SleepTimerState = SleepTimerState(),
     val integrityReport: IntegrityReport = IntegrityReport(
         validSignature = true,
         packageIntact = true,
@@ -75,6 +101,15 @@ data class EquiliserUiState(
         debuggerAttached = false,
         installerSource = null
     )
+)
+
+private data class AutomationUiSnapshot(
+    val perAppOverride: AppEqProfile?,
+    val isIdleSuspended: Boolean,
+    val pairedBtDevices: List<PairedBluetoothDeviceItem>,
+    val installedApps: List<InstalledAppItem>,
+    val pendingUnsafeBoostDb: Float?,
+    val sleepTimerState: SleepTimerState
 )
 
 class EquiliserViewModel(application: Application) : AndroidViewModel(application) {
@@ -85,11 +120,43 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedBandIndex = MutableStateFlow(0)
     private val _dolbyStatus = MutableStateFlow(DolbyConflictDetector.inspect(application))
     private val _permissions = MutableStateFlow(inspectPermissions(application))
+    private val _pairedBtDevices = MutableStateFlow<List<PairedBluetoothDeviceItem>>(emptyList())
+    private val _installedApps = MutableStateFlow<List<InstalledAppItem>>(emptyList())
+    private val _pendingUnsafeVolumeBoostDb = MutableStateFlow<Float?>(null)
+    private var highBoostWarningAcceptedThisSession = false
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
+    private val _communityPresets = MutableStateFlow<List<CommunityPresetItem>>(emptyList())
+    val communityPresets: StateFlow<List<CommunityPresetItem>> = _communityPresets.asStateFlow()
+
+    private val _communityLoading = MutableStateFlow(false)
+    val communityLoading: StateFlow<Boolean> = _communityLoading.asStateFlow()
+
+    private val _communityIsOnline = MutableStateFlow(false)
+    val communityIsOnline: StateFlow<Boolean> = _communityIsOnline.asStateFlow()
+
     val visualizerFrame: StateFlow<VisualizerFrame> = app.visualizerEngine.frameFlow
+
+    init {
+        loadCommunityPresets(forceRefresh = false)
+    }
+
+    private val automationFlow = combine(
+        combine(
+            app.dspEngine.activePerAppOverrideFlow,
+            app.dspEngine.isIdleAutoSuspendedFlow,
+            app.sleepTimerController.stateFlow
+        ) { perApp, idleSuspended, sleepTimer ->
+            Triple(perApp, idleSuspended, sleepTimer)
+        },
+        _pairedBtDevices,
+        _installedApps,
+        _pendingUnsafeVolumeBoostDb
+    ) { (perApp, idleSuspended, sleepTimer), btDevices, apps, pendingBoost ->
+        AutomationUiSnapshot(perApp, idleSuspended, btDevices, apps, pendingBoost, sleepTimer)
+    }
 
     val uiState: StateFlow<EquiliserUiState> = combine(
         combine(
@@ -99,8 +166,10 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         ) { cfg, adaptiveOffsets, adaptiveLabel ->
             Triple(cfg, adaptiveOffsets, adaptiveLabel)
         },
-        app.deviceMonitor.currentOutput,
-        app.dspEngine.activeSessions,
+        combine(
+            app.deviceMonitor.currentOutput,
+            app.dspEngine.activeSessions
+        ) { out, sessions -> out to sessions },
         combine(
             app.dspEngine.engineStatusMessage,
             app.dspEngine.isCallActiveFlow,
@@ -110,12 +179,13 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         },
         combine(_selectedBandIndex, _dolbyStatus, _permissions) { idx, dolby, perms ->
             Triple(idx, dolby, perms)
-        }
-    ) { (cfg, _, _), output, sessions, (statusMsg, callActive, previewPlaying), (selectedIdx, dolby, perms) ->
+        },
+        automationFlow
+    ) { (cfg, _, adaptiveLabel), (output, sessions), (statusMsg, callActive, previewPlaying), (selectedIdx, dolby, perms), autoSnap ->
         val allPresets = BuiltInPresets.ALL + cfg.customPresets
         val activePreset = repo.findPreset(cfg.activePresetId, cfg.customPresets)
         val resolvedAdaptiveLabel = if (cfg.autoGenrePresetMode) {
-            activePreset?.name ?: "Listening for audio…"
+            if (adaptiveLabel.startsWith("Smart Auto")) adaptiveLabel else activePreset?.name ?: "Listening for audio…"
         } else {
             "Manual Preset"
         }
@@ -138,7 +208,7 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
             fidelityEnhancerPercent = cfg.fidelityEnhancerPercent,
             nightModeEnabled = cfg.nightModeEnabled
         )
-        val netPeak = effPreamp + maxBoost
+        val netPeak = effPreamp + cfg.volumeBoostDb + maxBoost
         EquiliserUiState(
             config = cfg,
             allPresets = allPresets,
@@ -157,6 +227,12 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
             isCallActive = callActive,
             isPreviewPlaying = previewPlaying,
             adaptiveModeLabel = resolvedAdaptiveLabel,
+            activePerAppOverride = autoSnap.perAppOverride,
+            isIdleAutoSuspended = autoSnap.isIdleSuspended,
+            pairedBluetoothDevices = autoSnap.pairedBtDevices,
+            installedApps = autoSnap.installedApps,
+            pendingUnsafeVolumeBoostDb = autoSnap.pendingUnsafeBoostDb,
+            sleepTimerState = autoSnap.sleepTimerState,
             integrityReport = app.integrityReport
         )
     }.stateIn(
@@ -173,10 +249,28 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         val canOverlay = Settings.canDrawOverlays(context)
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryOk = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        val btOk = BluetoothPresetController.hasBluetoothConnectPermission(context)
+        val usageOk = PerAppAudioDetector.hasUsageStatsPermission(context)
+        val phoneOk = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
         return EnvironmentPermissions(
             hasRecordAudio = hasAudio,
             canDrawOverlays = canOverlay,
-            isBatteryUnrestricted = batteryOk
+            isBatteryUnrestricted = batteryOk,
+            hasBluetoothConnect = btOk,
+            hasUsageStats = usageOk,
+            hasReadPhoneState = phoneOk,
+            hasPostNotifications = notifOk
         )
     }
 
@@ -185,8 +279,10 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
         app.deviceMonitor.refresh()
         _dolbyStatus.value = DolbyConflictDetector.inspect(context)
         _permissions.value = inspectPermissions(context)
+        refreshPairedBluetoothDevices(context)
         if (cfg.dspEnabled) {
             app.ensureSessionActive()
+            app.dspEngine.startCallbacks()
             app.visualizerEngine.refreshCaptureSession()
             if (!cfg.permanentBackgroundMode) {
                 EquiliserDspService.clearAllNotifications(context)
@@ -219,22 +315,11 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDspEnabled(enabled: Boolean) {
         viewModelScope.launch {
+            app.setDspEnabledFromExternalControl(enabled)
             if (!enabled) {
-                app.uiSoundController.stopPreview(app.dspEngine)
-                app.dspEngine.bypassAndReleaseAllImmediate()
-                repo.updateConfig { it.copy(dspEnabled = false) }
-                val offCfg = repo.configFlow.value
-                app.visualizerEngine.onConfigChanged(offCfg)
-                EquiliserDspService.clearAllNotifications(app)
-                app.stopService(Intent(app, EquiliserDspService::class.java))
                 _bannerMessage.value = "Power OFF — All EQ, Sound Effects, Visualizer & Edge Glow Stopped"
             } else {
-                repo.updateConfig { it.copy(dspEnabled = true) }
-                app.ensureSessionActive()
                 val cfg = repo.configFlow.value
-                app.dspEngine.applyConfig(cfg)
-                app.visualizerEngine.onConfigChanged(cfg)
-                EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
                 val presetName = repo.findPreset(cfg.activePresetId, cfg.customPresets)?.name ?: cfg.activePresetId
                 _bannerMessage.value = "Power ON — $presetName"
             }
@@ -623,8 +708,15 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setPreampDb(preampDb: Float) {
+        val clamped = preampDb.coerceIn(DspConstants.MIN_PREAMP_DB, DspConstants.MAX_PREAMP_DB)
         viewModelScope.launch {
-            repo.updateConfig { it.copy(preampDb = preampDb, autoGenrePresetMode = false, isModifiedFromPreset = true) }
+            if (repo.configFlow.value.dspEnabled) {
+                app.ensureSessionActive()
+                app.dspEngine.wakeFromIdleIfNeeded()
+            }
+            repo.updateConfig {
+                it.copy(preampDb = clamped, autoGenrePresetMode = false, isModifiedFromPreset = true)
+            }
         }
     }
 
@@ -647,9 +739,14 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setBassBoostPercent(percent: Float) {
+        val clamped = percent.coerceIn(0f, 100f)
         viewModelScope.launch {
+            if (repo.configFlow.value.dspEnabled) {
+                app.ensureSessionActive()
+                app.dspEngine.wakeFromIdleIfNeeded()
+            }
             repo.updateConfig {
-                it.copy(bassBoostPercent = percent.coerceIn(0f, 100f), autoGenrePresetMode = false, isModifiedFromPreset = true)
+                it.copy(bassBoostPercent = clamped, autoGenrePresetMode = false, isModifiedFromPreset = true)
             }
         }
     }
@@ -829,10 +926,174 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun saveAsCustomPreset(name: String) {
+        saveCustomPresetFull(name = name, subtitle = "", pinAsFavorite = true)
+    }
+
+    fun saveCustomPresetFull(name: String, subtitle: String, pinAsFavorite: Boolean) {
         viewModelScope.launch {
             val out = app.deviceMonitor.currentOutput.value
-            val created = repo.saveCustomPreset(name = name, currentOutput = out)
-            _bannerMessage.value = "Saved preset '${created.name}'"
+            val created = repo.saveCustomPreset(
+                name = name,
+                subtitle = subtitle,
+                pinAsFavorite = pinAsFavorite,
+                currentOutput = out
+            )
+            _bannerMessage.value = if (pinAsFavorite) {
+                "Saved & pinned '${created.name}'"
+            } else {
+                "Saved preset '${created.name}'"
+            }
+        }
+    }
+
+    fun updateCustomPresetFull(
+        presetId: String,
+        newName: String,
+        newSubtitle: String,
+        overwriteWithCurrentDspState: Boolean,
+        pinAsFavorite: Boolean,
+        preampDb: Float,
+        bassBoostPercent: Float,
+        virtualizerPercent: Float
+    ) {
+        viewModelScope.launch {
+            val out = app.deviceMonitor.currentOutput.value
+            repo.updateCustomPreset(
+                presetId = presetId,
+                newName = newName,
+                newSubtitle = newSubtitle,
+                overwriteWithCurrentDspState = overwriteWithCurrentDspState,
+                pinAsFavorite = pinAsFavorite,
+                editedPreampDb = preampDb,
+                editedBassBoostPercent = bassBoostPercent,
+                editedVirtualizerPercent = virtualizerPercent,
+                currentOutput = out
+            )
+            _bannerMessage.value = "Updated custom preset '$newName'"
+        }
+    }
+
+    fun toggleFavoritePreset(presetId: String) {
+        viewModelScope.launch {
+            val nowPinned = repo.toggleFavoritePreset(presetId)
+            val name = repo.findPreset(presetId, repo.configFlow.value.customPresets)?.name ?: "Preset"
+            _bannerMessage.value = if (nowPinned) {
+                "Pinned '$name' to ★ Favorites (Widget & Quick Tile)"
+            } else {
+                "Removed '$name' from Favorites"
+            }
+        }
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        viewModelScope.launch {
+            val safeMin = minutes.coerceIn(1, 720)
+            if (!repo.configFlow.value.dspEnabled) {
+                app.setDspEnabledFromExternalControl(true)
+            }
+            app.sleepTimerController.startMinutes(safeMin)
+            _bannerMessage.value = "Sleep Timer set for ${safeMin}m (smooth 15s fade-out before DSP off)"
+        }
+    }
+
+    fun extendSleepTimerMinutes(extraMinutes: Int = 5) {
+        app.sleepTimerController.extendMinutes(extraMinutes)
+        _bannerMessage.value = "Extended Sleep Timer (+${extraMinutes}m)"
+    }
+
+    fun cancelSleepTimer() {
+        app.sleepTimerController.cancel()
+        _bannerMessage.value = "Sleep Timer cancelled"
+    }
+
+    fun setQuickTileTapMode(mode: QuickTileTapMode) {
+        viewModelScope.launch {
+            repo.setQuickTileTapMode(mode)
+            _bannerMessage.value = "Quick Settings Tile: ${mode.title}"
+        }
+    }
+
+    fun sharePresetAsEqProFile(context: Context, preset: EqPreset) {
+        PresetShareHelper.shareEqProFile(context, preset).onFailure { err ->
+            _bannerMessage.value = "Share failed: ${err.message}"
+        }
+    }
+
+    fun sharePresetAsDeepLinkText(context: Context, preset: EqPreset) {
+        PresetShareHelper.sharePresetDeepLinkText(context, preset).onFailure { err ->
+            _bannerMessage.value = "Share failed: ${err.message}"
+        }
+    }
+
+    fun shareFullBackupFile(context: Context) {
+        val json = repo.exportBackupJson()
+        PresetShareHelper.shareFullBackupFile(context, json).onFailure { err ->
+            _bannerMessage.value = "Backup share failed: ${err.message}"
+        }
+    }
+
+    fun importEqProOrCodeFromText(rawInput: String, nameHint: String = "Imported Preset") {
+        viewModelScope.launch {
+            val parsed = withContext(Dispatchers.Default) {
+                PresetShareHelper.parseIncomingPayload(rawInput, nameHint)
+            }
+            parsed.onSuccess { payload ->
+                when (payload) {
+                    is IncomingImportPayload.SinglePreset -> {
+                        repo.addImportedPreset(payload.preset, app.deviceMonitor.currentOutput.value)
+                        app.ensureSessionActive()
+                        val cfg = repo.configFlow.value
+                        app.dspEngine.applyConfig(cfg)
+                        app.visualizerEngine.onConfigChanged(cfg)
+                        EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
+                        _bannerMessage.value = "Imported & activated '${payload.preset.name}' (.eqpro)"
+                    }
+                    is IncomingImportPayload.FullBackup -> {
+                        repo.importBackupJson(payload.rawJson).onSuccess { summary ->
+                            _bannerMessage.value =
+                                "Restored ${summary.customPresetsCount} preset(s), ${summary.bluetoothBindingsCount} BT & ${summary.perAppRulesCount} app rule(s)"
+                        }.onFailure { err ->
+                            _bannerMessage.value = "Backup restore failed: ${err.message}"
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _bannerMessage.value = "Import failed: ${err.message}"
+            }
+        }
+    }
+
+    fun importEqProOrBackupFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    var displayName: String? = null
+                    runCatching {
+                        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0 && cursor.moveToFirst()) {
+                                displayName = cursor.getString(idx)
+                            }
+                        }
+                    }
+                    val fileName = (displayName ?: uri.lastPathSegment)
+                        ?.substringAfterLast('/')
+                        ?.substringAfterLast(':')
+                        ?.removeSuffix(".eqpro")
+                        ?.removeSuffix(".json")
+                        ?.removeSuffix(".txt")
+                        ?: "Imported Preset"
+                    val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                        it.readText()
+                    } ?: throw IllegalArgumentException("Unable to read selected file")
+                    fileName to content
+                }
+            }
+            readResult.onSuccess { (fileName, content) ->
+                importEqProOrCodeFromText(content, fileName)
+            }.onFailure { err ->
+                _bannerMessage.value = "Could not open file: ${err.message}"
+            }
         }
     }
 
@@ -929,10 +1190,20 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
             readResult.onSuccess { rawJson ->
-                repo.importBackupJson(rawJson).onSuccess { count ->
-                    _bannerMessage.value = "Restored backup ($count custom preset(s))"
-                }.onFailure { err ->
-                    _bannerMessage.value = "Invalid JSON backup: ${err.message}"
+                val detected = withContext(Dispatchers.Default) {
+                    PresetShareHelper.parseIncomingPayload(rawJson, "Imported Preset")
+                }
+                val singlePreset = (detected.getOrNull() as? IncomingImportPayload.SinglePreset)?.preset
+                if (singlePreset != null) {
+                    repo.addImportedPreset(singlePreset, app.deviceMonitor.currentOutput.value)
+                    _bannerMessage.value = "Imported .eqpro preset '${singlePreset.name}'"
+                } else {
+                    repo.importBackupJson(rawJson).onSuccess { summary ->
+                        _bannerMessage.value =
+                            "Restored ${summary.customPresetsCount} preset(s), ${summary.bluetoothBindingsCount} BT & ${summary.perAppRulesCount} app rule(s)"
+                    }.onFailure { err ->
+                        _bannerMessage.value = "Invalid JSON backup: ${err.message}"
+                    }
                 }
             }.onFailure { err ->
                 _bannerMessage.value = "Restore failed: ${err.message}"
@@ -951,5 +1222,261 @@ class EquiliserViewModel(application: Application) : AndroidViewModel(applicatio
             bands = st.config.bands
         )
         return AutoEqParser.exportGraphicEqText(tempPreset)
+    }
+
+    fun importAutoEqProfileAsPreset(profile: AutoEqHeadphoneProfile) {
+        viewModelScope.launch {
+            val preset = withContext(Dispatchers.Default) {
+                AutoEqParser.profileToEqPreset(profile)
+            }
+            repo.addImportedPreset(preset, app.deviceMonitor.currentOutput.value)
+            _bannerMessage.value = "Applied '${preset.name}' via AutoEQ Parametric Parser"
+        }
+    }
+
+    fun setVolumeBoostDb(targetDb: Float) {
+        val clamped = ((targetDb.coerceIn(0f, DspConstants.MAX_VOLUME_BOOST_DB) * 10f).roundToInt()) / 10f
+        if (clamped > DspConstants.SAFE_VOLUME_BOOST_THRESHOLD_DB && !highBoostWarningAcceptedThisSession) {
+            viewModelScope.launch {
+                repo.setVolumeBoostDb(DspConstants.SAFE_VOLUME_BOOST_THRESHOLD_DB)
+            }
+            _pendingUnsafeVolumeBoostDb.value = clamped
+            return
+        }
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            app.dspEngine.wakeFromIdleIfNeeded()
+            repo.setVolumeBoostDb(clamped)
+        }
+    }
+
+    fun confirmUnsafeVolumeBoost() {
+        val target = _pendingUnsafeVolumeBoostDb.value ?: DspConstants.SAFE_VOLUME_BOOST_THRESHOLD_DB
+        highBoostWarningAcceptedThisSession = true
+        _pendingUnsafeVolumeBoostDb.value = null
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            app.dspEngine.wakeFromIdleIfNeeded()
+            repo.setVolumeBoostDb(target.coerceIn(0f, DspConstants.MAX_VOLUME_BOOST_DB))
+            _bannerMessage.value = String.format(
+                java.util.Locale.US,
+                "Volume Booster set to +%.1f dB (Hardware Limiter -0.2 dBFS active)",
+                target
+            )
+        }
+    }
+
+    fun dismissUnsafeVolumeBoost() {
+        _pendingUnsafeVolumeBoostDb.value = null
+    }
+
+    fun setSmartIdleTimeoutMinutes(minutes: Int) {
+        viewModelScope.launch {
+            val enabled = minutes > 0
+            repo.setSmartIdleAutoOff(enabled = enabled, timeoutMinutes = minutes)
+            _bannerMessage.value = if (enabled) {
+                "Smart DSP Auto-Off set to ${minutes}m continuous silence"
+            } else {
+                "Smart DSP Auto-Off timer disabled (Always Armed)"
+            }
+        }
+    }
+
+    fun openAppDetailsSettings(context: Context) {
+        val pkgUri = Uri.parse("package:${context.packageName}")
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openUsageAccessSettings(context: Context) {
+        val pkgIntent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${context.packageName}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(pkgIntent) }.onFailure {
+            val fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
+    fun refreshPairedBluetoothDevices(context: Context) {
+        _pairedBtDevices.value = BluetoothPresetController.queryPairedDevices(
+            context = context,
+            currentOutput = app.deviceMonitor.currentOutput.value
+        )
+    }
+
+    fun setBluetoothAutoPresetEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setBluetoothAutoPresetEnabled(enabled)
+            _bannerMessage.value = if (enabled) {
+                "Bluetooth Device Auto-Preset ON"
+            } else {
+                "Bluetooth Device Auto-Preset OFF"
+            }
+        }
+    }
+
+    fun saveBluetoothBinding(
+        address: String,
+        deviceName: String,
+        presetId: String?,
+        autoEqProfileId: String?
+    ) {
+        viewModelScope.launch {
+            val binding = BluetoothDeviceBinding(
+                address = address,
+                deviceName = deviceName,
+                presetId = presetId,
+                autoEqProfileId = autoEqProfileId,
+                enabled = true
+            )
+            repo.upsertBluetoothBinding(binding)
+            val currentOut = app.deviceMonitor.currentOutput.value
+            val matchNow = BluetoothPresetController.findMatchingBinding(
+                listOf(binding),
+                currentOut.bluetoothAddress,
+                currentOut.rawProductName.ifBlank { currentOut.deviceName }
+            )
+            if (matchNow != null && repo.configFlow.value.bluetoothAutoPresetEnabled) {
+                repo.applyBluetoothAutoBinding(matchNow)
+            }
+            _bannerMessage.value = "Saved auto-preset rule for $deviceName"
+        }
+    }
+
+    fun deleteBluetoothBinding(addressOrNameKey: String) {
+        viewModelScope.launch {
+            repo.removeBluetoothBinding(addressOrNameKey)
+            _bannerMessage.value = "Removed Bluetooth auto-preset binding"
+        }
+    }
+
+    fun loadInstalledAppsAsync(context: Context) {
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                PerAppAudioDetector.queryInstalledApps(context)
+            }
+            _installedApps.value = list
+        }
+    }
+
+    fun setPerAppEqEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setPerAppEqEnabled(enabled)
+            _bannerMessage.value = if (enabled) {
+                "Per-App EQ Auto-Switching ON"
+            } else {
+                "Per-App EQ Auto-Switching OFF"
+            }
+        }
+    }
+
+    fun savePerAppProfile(packageName: String, appName: String, presetId: String) {
+        viewModelScope.launch {
+            repo.upsertPerAppProfile(
+                AppEqProfile(
+                    packageName = packageName,
+                    appName = appName,
+                    presetId = presetId,
+                    enabled = true
+                )
+            )
+            if (!repo.configFlow.value.perAppEqEnabled) {
+                repo.setPerAppEqEnabled(true)
+            }
+            _bannerMessage.value = "Bound $appName to EQ preset"
+        }
+    }
+
+    fun deletePerAppProfile(packageName: String) {
+        viewModelScope.launch {
+            repo.removePerAppProfile(packageName)
+            _bannerMessage.value = "Removed Per-App EQ rule"
+        }
+    }
+
+    fun setKaraokeVocalRemoverEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.ensureSessionActive()
+            repo.updateConfig { it.copy(karaokeVocalRemoverEnabled = enabled) }
+            _bannerMessage.value = if (enabled) {
+                "Karaoke / Vocal Remover ON (300 Hz – 3.5 kHz center vocal attenuation)"
+            } else {
+                "Karaoke / Vocal Remover OFF"
+            }
+        }
+    }
+
+    fun setKaraokeStrengthPercent(percent: Float) {
+        viewModelScope.launch {
+            repo.updateConfig {
+                it.copy(karaokeStrengthPercent = percent.coerceIn(10f, 100f))
+            }
+        }
+    }
+
+    fun setAppLanguageTag(languageTag: String) {
+        val locales = LocaleListCompat.forLanguageTags(languageTag)
+        AppCompatDelegate.setApplicationLocales(locales)
+    }
+
+    fun currentAppLanguageTag(): String {
+        val appLocales = AppCompatDelegate.getApplicationLocales()
+        val tag = if (!appLocales.isEmpty) {
+            appLocales.toLanguageTags()
+        } else {
+            java.util.Locale.getDefault().language
+        }
+        return if (tag.startsWith("hi", ignoreCase = true)) "hi" else "en"
+    }
+
+    fun loadCommunityPresets(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _communityLoading.value = true
+            val result = app.communityRepository.loadPresets(forceRefreshNetwork = forceRefresh)
+            _communityPresets.value = result.presets
+            _communityIsOnline.value = result.isFromLiveNetwork
+            _communityLoading.value = false
+            if (forceRefresh) {
+                _bannerMessage.value = if (result.isFromLiveNetwork) {
+                    "Community Presets refreshed from live hub"
+                } else {
+                    "Loaded ${result.presets.size} presets from offline cache"
+                }
+            }
+        }
+    }
+
+    fun toggleCommunityUpvote(presetId: String) {
+        _communityPresets.value = app.communityRepository.toggleUpvote(presetId, _communityPresets.value)
+    }
+
+    fun applyAndSaveCommunityPreset(item: CommunityPresetItem) {
+        viewModelScope.launch {
+            _communityPresets.value = app.communityRepository.incrementDownload(item.id, _communityPresets.value)
+            val eqPreset = app.communityRepository.toEqPreset(item)
+            repo.addImportedPreset(eqPreset, app.deviceMonitor.currentOutput.value)
+            app.ensureSessionActive()
+            val cfg = repo.configFlow.value
+            app.dspEngine.applyConfig(cfg)
+            app.visualizerEngine.onConfigChanged(cfg)
+            EquiliserDspService.ensureRunning(app, cfg.permanentBackgroundMode)
+            _bannerMessage.value = "Applied & saved '${item.name}' from Community Hub"
+        }
+    }
+
+    fun submitCurrentPresetToCommunity(context: Context, name: String, author: String) {
+        app.communityRepository.sharePresetSubmission(
+            context = context,
+            name = name,
+            author = author,
+            config = repo.configFlow.value
+        ).onFailure { err ->
+            _bannerMessage.value = "Submit share failed: ${err.message}"
+        }
     }
 }

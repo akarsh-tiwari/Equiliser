@@ -76,15 +76,25 @@ class AudioDeviceMonitor(
 
         val btDevice = outputs.firstOrNull { isBluetoothOutput(it.type) }
         if (btDevice != null) {
-            val productName = runCatching { btDevice.productName?.toString()?.trim() }.getOrNull()
-            val label = if (!productName.isNullOrBlank() && !productName.equals(Build.MODEL, ignoreCase = true)) {
+            val productName = runCatching { btDevice.productName?.toString()?.trim() }.getOrNull().orEmpty()
+            val btAddress = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    btDevice.address?.takeIf { it.isNotBlank() && it != "02:00:00:00:00:00" }
+                } else {
+                    null
+                }
+            }.getOrNull()
+            val label = if (productName.isNotBlank() && !productName.equals(Build.MODEL, ignoreCase = true)) {
                 "Bluetooth • $productName"
             } else {
                 "Bluetooth Earbuds / Audio"
             }
             return ConnectedAudioOutput(
                 profile = OutputDeviceProfile.BLUETOOTH,
-                deviceName = label
+                deviceName = label,
+                rawDeviceType = btDevice.type,
+                rawProductName = productName,
+                bluetoothAddress = btAddress
             )
         }
 
@@ -92,22 +102,28 @@ class AudioDeviceMonitor(
         if (wiredDevice != null) {
             val isUsb = wiredDevice.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
                 wiredDevice.type == AudioDeviceInfo.TYPE_USB_DEVICE
-            val productName = runCatching { wiredDevice.productName?.toString()?.trim() }.getOrNull()
+            val productName = runCatching { wiredDevice.productName?.toString()?.trim() }.getOrNull().orEmpty()
             val baseLabel = if (isUsb) "USB-C DAC / Headphones" else "Wired 3.5mm Headphones"
-            val label = if (isUsb && !productName.isNullOrBlank() && !productName.equals(Build.MODEL, ignoreCase = true)) {
+            val label = if (isUsb && productName.isNotBlank() && !productName.equals(Build.MODEL, ignoreCase = true)) {
                 "USB-C • $productName"
             } else {
                 baseLabel
             }
             return ConnectedAudioOutput(
                 profile = OutputDeviceProfile.WIRED_HEADPHONES,
-                deviceName = label
+                deviceName = label,
+                rawDeviceType = wiredDevice.type,
+                rawProductName = productName,
+                bluetoothAddress = null
             )
         }
 
         return ConnectedAudioOutput(
             profile = OutputDeviceProfile.SPEAKER,
-            deviceName = "Built-in Stereo Speaker"
+            deviceName = "Built-in Stereo Speaker",
+            rawDeviceType = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            rawProductName = "Built-in Stereo Speaker",
+            bluetoothAddress = null
         )
     }
 

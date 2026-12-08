@@ -37,6 +37,38 @@ object DspConstants {
 
     const val VISUALIZER_BIN_COUNT = 32
     const val VISUALIZER_WAVE_POINTS = 64
+
+    const val MAX_VOLUME_BOOST_DB = 12.0f
+    const val SAFE_VOLUME_BOOST_THRESHOLD_DB = 6.0f
+    const val DEFAULT_IDLE_TIMEOUT_MINUTES = 15
+    val IDLE_TIMEOUT_OPTIONS_MINUTES = listOf(0, 5, 15, 30, 60)
+    const val GAIN_RAMP_DURATION_MS = 150L
+    const val GAIN_RAMP_STEPS = 6
+
+    const val SLEEP_TIMER_FADE_SECONDS = 15
+    const val SLEEP_TIMER_FADE_MS = 15_000L
+    val SLEEP_TIMER_PRESET_MINUTES = listOf(15, 30, 60)
+
+    val DEFAULT_FAVORITE_PRESET_IDS = listOf(
+        "harman_over_ear_2018",
+        "bollywood_hindi_vocals",
+        "hip_hop_808_boom",
+        "competitive_gaming_fps"
+    )
+}
+
+enum class QuickTileTapMode(val title: String, val subtitle: String) {
+    @SerializedName("CYCLE_FAVORITES_AND_OFF")
+    CYCLE_FAVORITES_AND_OFF(
+        title = "Cycle Favorites + OFF",
+        subtitle = "Each tap steps through pinned favorite presets, then turns DSP OFF"
+    ),
+
+    @SerializedName("TOGGLE_ONLY")
+    TOGGLE_ONLY(
+        title = "Instant ON / OFF Toggle",
+        subtitle = "Single tap toggles Equiliser Pro ON or OFF on active preset"
+    )
 }
 
 enum class EqStageMode(val title: String, val subtitle: String) {
@@ -236,7 +268,35 @@ data class AutoEqHeadphoneProfile(
     @SerializedName("model") val model: String,
     @SerializedName("category") val category: String,
     @SerializedName("preampDb") val preampDb: Float,
-    @SerializedName("bandGainsDb") val bandGainsDb: List<Float>
+    @SerializedName("bandGainsDb") val bandGainsDb: List<Float>,
+    @SerializedName("bandQs") val bandQs: List<Float> = emptyList()
+)
+
+data class BluetoothDeviceBinding(
+    @SerializedName("address") val address: String,
+    @SerializedName("deviceName") val deviceName: String,
+    @SerializedName("presetId") val presetId: String? = null,
+    @SerializedName("autoEqProfileId") val autoEqProfileId: String? = null,
+    @SerializedName("enabled") val enabled: Boolean = true
+)
+
+data class AppEqProfile(
+    @SerializedName("packageName") val packageName: String,
+    @SerializedName("appName") val appName: String,
+    @SerializedName("presetId") val presetId: String,
+    @SerializedName("enabled") val enabled: Boolean = true
+)
+
+data class PairedBluetoothDeviceItem(
+    val address: String,
+    val name: String,
+    val isConnected: Boolean = false
+)
+
+data class InstalledAppItem(
+    val packageName: String,
+    val appName: String,
+    val isPopularMediaOrGame: Boolean = false
 )
 
 data class DeviceAudioMemory(
@@ -277,7 +337,10 @@ data class EqPreset(
 
 data class ConnectedAudioOutput(
     val profile: OutputDeviceProfile = OutputDeviceProfile.SPEAKER,
-    val deviceName: String = "Built-in Stereo Speaker"
+    val deviceName: String = "Built-in Stereo Speaker",
+    val rawDeviceType: Int = 2,
+    val rawProductName: String = "",
+    val bluetoothAddress: String? = null
 )
 
 data class ActiveSessionInfo(
@@ -327,7 +390,7 @@ data class PersistedDspConfig(
     @SerializedName("stageMode") val stageMode: EqStageMode = EqStageMode.DUAL_PRE_POST,
     @SerializedName("permanentBackgroundMode") val permanentBackgroundMode: Boolean = true,
     @SerializedName("ultraLowBatteryMode") val ultraLowBatteryMode: Boolean = true,
-    @SerializedName("callClarityEnabled") val callClarityEnabled: Boolean = false,
+    @SerializedName("callClarityEnabled") val callClarityEnabled: Boolean = true,
     @SerializedName("uiSoundsEnabled") val uiSoundsEnabled: Boolean = true,
     @SerializedName("autoPreviewOnPresetTap") val autoPreviewOnPresetTap: Boolean = false,
     @SerializedName("stealthNotificationMode") val stealthNotificationMode: Boolean = true,
@@ -373,8 +436,23 @@ data class PersistedDspConfig(
     @SerializedName("subBassPunchPercent") val subBassPunchPercent: Float = 0.0f,
     @SerializedName("fidelityEnhancerPercent") val fidelityEnhancerPercent: Float = 0.0f,
     @SerializedName("nightModeEnabled") val nightModeEnabled: Boolean = false,
+    @SerializedName("karaokeVocalRemoverEnabled") val karaokeVocalRemoverEnabled: Boolean = false,
+    @SerializedName("karaokeStrengthPercent") val karaokeStrengthPercent: Float = 85.0f,
     @SerializedName("autoEqProfileId") val autoEqProfileId: String? = null,
-    @SerializedName("hasCompletedOnboarding") val hasCompletedOnboarding: Boolean = false
+    @SerializedName("hasCompletedOnboarding") val hasCompletedOnboarding: Boolean = false,
+    @SerializedName("schemaVersion") val schemaVersion: Int = 6,
+    @SerializedName("volumeBoostDb") val volumeBoostDb: Float = 0.0f,
+    @SerializedName("smartIdleAutoOffEnabled") val smartIdleAutoOffEnabled: Boolean = true,
+    @SerializedName("smartIdleTimeoutMinutes") val smartIdleTimeoutMinutes: Int = DspConstants.DEFAULT_IDLE_TIMEOUT_MINUTES,
+    @SerializedName("bluetoothAutoPresetEnabled") val bluetoothAutoPresetEnabled: Boolean = true,
+    @SerializedName("bluetoothBindings") val bluetoothBindings: List<BluetoothDeviceBinding> = emptyList(),
+    @SerializedName("activeBoundBluetoothKey") val activeBoundBluetoothKey: String? = null,
+    @SerializedName("preBluetoothPresetId") val preBluetoothPresetId: String? = null,
+    @SerializedName("preBluetoothAutoEqId") val preBluetoothAutoEqId: String? = null,
+    @SerializedName("perAppEqEnabled") val perAppEqEnabled: Boolean = false,
+    @SerializedName("perAppProfiles") val perAppProfiles: List<AppEqProfile> = emptyList(),
+    @SerializedName("favoritePresetIds") val favoritePresetIds: List<String> = DspConstants.DEFAULT_FAVORITE_PRESET_IDS,
+    @SerializedName("quickTileTapMode") val quickTileTapMode: QuickTileTapMode = QuickTileTapMode.CYCLE_FAVORITES_AND_OFF
 ) {
     companion object {
         fun defaultFlatBands(): List<EqBandConfig> =
@@ -391,12 +469,28 @@ data class PersistedDspConfig(
 }
 
 data class EquiliserBackupPayload(
-    @SerializedName("version") val version: Int = 5,
+    @SerializedName("version") val version: Int = 7,
     @SerializedName("exportedAtEpochMs") val exportedAtEpochMs: Long = System.currentTimeMillis(),
     @SerializedName("activePresetId") val activePresetId: String,
     @SerializedName("autoDeviceSwitch") val autoDeviceSwitch: Boolean,
     @SerializedName("devicePresetMap") val devicePresetMap: Map<String, String>,
     @SerializedName("deviceProfileMemory") val deviceProfileMemory: Map<String, DeviceAudioMemory> = emptyMap(),
+    @SerializedName("favoritePresetIds") val favoritePresetIds: List<String> = emptyList(),
     @SerializedName("customPresets") val customPresets: List<EqPreset>,
-    @SerializedName("currentConfig") val currentConfig: PersistedDspConfig
+    @SerializedName("bluetoothBindings") val bluetoothBindings: List<BluetoothDeviceBinding> = emptyList(),
+    @SerializedName("perAppProfiles") val perAppProfiles: List<AppEqProfile> = emptyList(),
+    @SerializedName("currentConfig") val currentConfig: PersistedDspConfig? = null
+)
+
+data class EquiliserPresetSharePayload(
+    @SerializedName("format") val format: String = "equiliser_pro_preset",
+    @SerializedName("version") val version: Int = 1,
+    @SerializedName("exportedAtEpochMs") val exportedAtEpochMs: Long = System.currentTimeMillis(),
+    @SerializedName("preset") val preset: EqPreset
+)
+
+data class BackupRestoreSummary(
+    val customPresetsCount: Int,
+    val bluetoothBindingsCount: Int,
+    val perAppRulesCount: Int
 )

@@ -1,5 +1,11 @@
 package com.equiliser.dsp.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -19,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +38,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -38,14 +46,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.equiliser.dsp.R
 import com.equiliser.dsp.audio.BiquadMath
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.EqStageMode
+import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.ui.theme.AccentAmber
 import com.equiliser.dsp.ui.theme.AccentCoralRed
 import com.equiliser.dsp.ui.theme.AccentEmerald
 import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
+import com.equiliser.dsp.ui.theme.rememberReducedMotionEnabled
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
@@ -65,8 +78,60 @@ fun FrequencyResponseGraph(
     subBassPunchPercent: Float = 0f,
     fidelityEnhancerPercent: Float = 0f,
     nightModeEnabled: Boolean = false,
+    karaokeVocalRemoverEnabled: Boolean = false,
+    karaokeStrengthPercent: Float = 85f,
+    visualizerFrameFlow: StateFlow<VisualizerFrame>? = null,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    val bandAnimSpec = remember(reducedMotion) {
+        if (reducedMotion) {
+            snap<Float>()
+        } else {
+            spring<Float>(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        }
+    }
+    val contourAnimSpec = remember(reducedMotion) {
+        if (reducedMotion) snap<Float>() else tween<Float>(durationMillis = 260, easing = FastOutSlowInEasing)
+    }
+
+    // Smoothly animate each of the 10 EQ band gains so preset & slider transitions morph at 60/120 FPS
+    val animGain0 by animateFloatAsState(bands.getOrNull(0)?.gainDb ?: 0f, bandAnimSpec, label = "eq0")
+    val animGain1 by animateFloatAsState(bands.getOrNull(1)?.gainDb ?: 0f, bandAnimSpec, label = "eq1")
+    val animGain2 by animateFloatAsState(bands.getOrNull(2)?.gainDb ?: 0f, bandAnimSpec, label = "eq2")
+    val animGain3 by animateFloatAsState(bands.getOrNull(3)?.gainDb ?: 0f, bandAnimSpec, label = "eq3")
+    val animGain4 by animateFloatAsState(bands.getOrNull(4)?.gainDb ?: 0f, bandAnimSpec, label = "eq4")
+    val animGain5 by animateFloatAsState(bands.getOrNull(5)?.gainDb ?: 0f, bandAnimSpec, label = "eq5")
+    val animGain6 by animateFloatAsState(bands.getOrNull(6)?.gainDb ?: 0f, bandAnimSpec, label = "eq6")
+    val animGain7 by animateFloatAsState(bands.getOrNull(7)?.gainDb ?: 0f, bandAnimSpec, label = "eq7")
+    val animGain8 by animateFloatAsState(bands.getOrNull(8)?.gainDb ?: 0f, bandAnimSpec, label = "eq8")
+    val animGain9 by animateFloatAsState(bands.getOrNull(9)?.gainDb ?: 0f, bandAnimSpec, label = "eq9")
+
+    val animBassBoost by animateFloatAsState(bassBoostPercent, contourAnimSpec, label = "bassBoost")
+    val animPreamp by animateFloatAsState(effectivePreampDb, contourAnimSpec, label = "preamp")
+    val animKaraokeStrength by animateFloatAsState(
+        targetValue = if (karaokeVocalRemoverEnabled) karaokeStrengthPercent else 0f,
+        animationSpec = contourAnimSpec,
+        label = "karaoke"
+    )
+
+    val animatedBands = remember(
+        bands,
+        animGain0, animGain1, animGain2, animGain3, animGain4,
+        animGain5, animGain6, animGain7, animGain8, animGain9
+    ) {
+        val gains = floatArrayOf(
+            animGain0, animGain1, animGain2, animGain3, animGain4,
+            animGain5, animGain6, animGain7, animGain8, animGain9
+        )
+        bands.mapIndexed { idx, b ->
+            b.copy(gainDb = gains.getOrElse(idx) { b.gainDb })
+        }
+    }
+
     val sampleFreqs = remember {
         BiquadMath.logSpacedFrequencies(count = 144, minHz = 20f, maxHz = 20000f)
     }
@@ -77,40 +142,46 @@ fun FrequencyResponseGraph(
     }
 
     val curveDb = remember(
-        bands,
-        bassBoostPercent,
+        animatedBands,
+        animBassBoost,
         autoEqProfileId,
         subBassPunchPercent,
         fidelityEnhancerPercent,
-        nightModeEnabled
+        nightModeEnabled,
+        animKaraokeStrength
     ) {
         BiquadMath.evaluateCompositeResponse(
             sampleFrequencies = sampleFreqs,
-            bands = bands,
-            bassBoostPercent = bassBoostPercent,
+            bands = animatedBands,
+            bassBoostPercent = animBassBoost,
             autoEqProfileId = autoEqProfileId,
             subBassPunchPercent = subBassPunchPercent,
             fidelityEnhancerPercent = fidelityEnhancerPercent,
-            nightModeEnabled = nightModeEnabled
+            nightModeEnabled = nightModeEnabled,
+            karaokeVocalRemoverEnabled = animKaraokeStrength > 1f,
+            karaokeStrengthPercent = animKaraokeStrength.coerceAtLeast(10f)
         )
     }
 
     val bandCompositeDb = remember(
-        bands,
-        bassBoostPercent,
+        animatedBands,
+        animBassBoost,
         autoEqProfileId,
         subBassPunchPercent,
         fidelityEnhancerPercent,
-        nightModeEnabled
+        nightModeEnabled,
+        animKaraokeStrength
     ) {
         BiquadMath.evaluateCompositeResponse(
             sampleFrequencies = DspConstants.ISO_FREQUENCIES,
-            bands = bands,
-            bassBoostPercent = bassBoostPercent,
+            bands = animatedBands,
+            bassBoostPercent = animBassBoost,
             autoEqProfileId = autoEqProfileId,
             subBassPunchPercent = subBassPunchPercent,
             fidelityEnhancerPercent = fidelityEnhancerPercent,
-            nightModeEnabled = nightModeEnabled
+            nightModeEnabled = nightModeEnabled,
+            karaokeVocalRemoverEnabled = animKaraokeStrength > 1f,
+            karaokeStrengthPercent = animKaraokeStrength.coerceAtLeast(10f)
         )
     }
 
@@ -138,7 +209,7 @@ fun FrequencyResponseGraph(
         else -> AccentEmerald
     }
     val badgeLabel = when {
-        !dspEnabled -> "BYPASSED"
+        !dspEnabled -> stringResource(R.string.status_bypassed)
         isOverZero && !limiterEnabled -> String.format(Locale.US, "CLIPPING %+.1f dB", netOutputPeakDb)
         isOverZero && limiterEnabled -> String.format(Locale.US, "LIMITER CATCH %+.1f dB", netOutputPeakDb)
         else -> String.format(Locale.US, "CLEAN %+.1f dB PRE", effectivePreampDb)
@@ -158,7 +229,7 @@ fun FrequencyResponseGraph(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "REAL-TIME RESPONSE",
+                        text = stringResource(R.string.header_realtime_response),
                         style = MaterialTheme.typography.labelMedium,
                         color = textSecondary,
                         fontWeight = FontWeight.SemiBold
@@ -174,6 +245,7 @@ fun FrequencyResponseGraph(
                                 }
                             )
                             if (autoEqProfileId != null) append(" • AUTOEQ")
+                            if (karaokeVocalRemoverEnabled) append(" • KARAOKE")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = accentPrimary.copy(alpha = 0.9f)
@@ -224,6 +296,15 @@ fun FrequencyResponseGraph(
                         }
                     }
             ) {
+                // Subtle low-CPU real-time audio reactive ambient glow layer (isolated from curve recomposition)
+                if (dspEnabled && !reducedMotion && visualizerFrameFlow != null) {
+                    ReactiveEqAmbientGlowLayer(
+                        frameFlow = visualizerFrameFlow,
+                        accentPrimary = accentPrimary,
+                        accentSecondary = accentSecondary
+                    )
+                }
+
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val leftPad = 30.dp.toPx()
                     val rightPad = 8.dp.toPx()
@@ -295,8 +376,8 @@ fun FrequencyResponseGraph(
                         }
                     }
 
-                    if (dspEnabled && abs(effectivePreampDb) >= 0.3f) {
-                        val preY = dbToY(effectivePreampDb)
+                    if (dspEnabled && abs(animPreamp) >= 0.3f) {
+                        val preY = dbToY(animPreamp)
                         drawLine(
                             color = accentSecondary.copy(alpha = 0.42f),
                             start = Offset(leftPad, preY),
@@ -306,7 +387,6 @@ fun FrequencyResponseGraph(
                         )
                     }
 
-                    // Dashed series AutoEQ headphone calibration trace when active
                     if (dspEnabled && autoEqCurveDb != null && autoEqCurveDb.isNotEmpty()) {
                         autoEqPath.reset()
                         for (i in sampleFreqs.indices) {
@@ -425,6 +505,62 @@ fun FrequencyResponseGraph(
                             center = Offset(nodeX, nodeY)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReactiveEqAmbientGlowLayer(
+    frameFlow: StateFlow<VisualizerFrame>,
+    accentPrimary: Color,
+    accentSecondary: Color
+) {
+    val frame by frameFlow.collectAsStateWithLifecycle()
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        if (!frame.isAudioActive) return@Canvas
+        val leftPad = 30.dp.toPx()
+        val rightPad = 8.dp.toPx()
+        val topPad = 8.dp.toPx()
+        val bottomPad = 18.dp.toPx()
+        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+        val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+        val energy = (frame.overallRms * 0.65f + frame.subBassLevel * 0.35f).coerceIn(0f, 1f)
+        if (energy > 0.02f) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accentPrimary.copy(alpha = 0.14f * energy),
+                        accentSecondary.copy(alpha = 0.05f * energy),
+                        Color.Transparent
+                    ),
+                    center = Offset(leftPad + plotW * 0.28f, topPad + plotH * 0.5f),
+                    radius = plotW * (0.38f + energy * 0.22f)
+                ),
+                radius = plotW * (0.38f + energy * 0.22f),
+                center = Offset(leftPad + plotW * 0.28f, topPad + plotH * 0.5f)
+            )
+        }
+
+        val bins = frame.spectrum
+        val barCount = minOf(24, bins.size)
+        if (barCount > 0) {
+            val stepX = plotW / barCount.toFloat()
+            val barW = (stepX * 0.55f).coerceAtLeast(2f)
+            for (i in 0 until barCount) {
+                val amp = bins[i].coerceIn(0f, 1f)
+                val h = amp * plotH * 0.32f
+                if (h > 1.5f) {
+                    val x = leftPad + i * stepX + (stepX - barW) * 0.5f
+                    drawLine(
+                        color = (if (i < 8) accentPrimary else accentSecondary).copy(alpha = 0.14f + amp * 0.12f),
+                        start = Offset(x + barW * 0.5f, topPad + plotH),
+                        end = Offset(x + barW * 0.5f, topPad + plotH - h),
+                        strokeWidth = barW,
+                        cap = StrokeCap.Round
+                    )
                 }
             }
         }

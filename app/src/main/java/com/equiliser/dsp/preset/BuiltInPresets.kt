@@ -31,7 +31,15 @@ object BuiltInPresets {
         "crystal_vocals" to "podcast_clear_speech",
         "acoustic_soundstage" to "acoustic_ghazal_unplugged",
         "cinema_gaming" to "dolby_cinema_pro",
-        "night_loudness" to "lofi_chill_fletcher"
+        "night_loudness" to "lofi_chill_fletcher",
+        "bollywood" to "bollywood_hindi_vocals",
+        "rock" to "rock_metal_clarity",
+        "edm" to "punchy_club_edm",
+        "gaming" to "competitive_gaming_fps",
+        "podcast" to "podcast_clear_speech",
+        "pop" to "pop_modern_radio",
+        "classical" to "classical_orchestral_hall",
+        "hip_hop" to "hip_hop_808_boom"
     )
 
     // 10 ISO Bands: 31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz
@@ -216,12 +224,12 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // Punchy Club & EDM Festival
+        // EDM — Punchy Club & Festival Drop
         EqPreset(
             id = "punchy_club_edm",
-            name = "Punchy Club & EDM Festival",
+            name = "EDM (Festival Drop & Wide Synth)",
             subtitle = "Visceral 62 Hz chest slam, clean vocal drop, sparkling 8–16 kHz hi-hats & wide festival stereo",
-            category = "Bass & Club",
+            category = "Genres",
             isBuiltIn = true,
             bands = bandsFrom(
                 gains = floatArrayOf(5.8f, 6.2f, 2.2f, -1.8f, -1.0f, 0.8f, 2.2f, 3.0f, 3.8f, 3.6f),
@@ -240,12 +248,33 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // Bollywood & Hindi Vocals Master
+        // Hip-Hop — Deep 808 & Crisp Snare
+        EqPreset(
+            id = "hip_hop_808_boom",
+            name = "Hip-Hop (Deep 808 & Crisp Flow)",
+            subtitle = "Authoritative 31–62 Hz 808 sub-bass slam, -2.4 dB @ 250 Hz anti-mud cut & razor-sharp vocal articulation",
+            category = "Genres",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(6.4f, 5.2f, 1.2f, -2.4f, -0.6f, 1.2f, 2.4f, 2.8f, 2.2f, 2.4f),
+                qs = floatArrayOf(0.84f, 1.05f, 1.40f, 1.80f, 1.45f, 1.30f, 1.25f, 1.30f, 1.40f, 0.95f)
+            ),
+            preampDb = 0.0f,
+            autoPreamp = true,
+            bassBoostPercent = 40f,
+            virtualizerPercent = 20f,
+            subBassPunchPercent = 60f,
+            fidelityEnhancerPercent = 24f,
+            limiterEnabled = true,
+            stageMode = EqStageMode.DUAL_PRE_POST
+        ),
+
+        // Bollywood — Lush Vocals & Tabla
         EqPreset(
             id = "bollywood_hindi_vocals",
-            name = "Bollywood & Hindi Vocals Master",
+            name = "Bollywood (Lush Vocals & Tabla)",
             subtitle = "Silky lead vocals forward (1.5–3.5 kHz), punchy tabla/dholak transients & lush harmonium/strings",
-            category = "Genre & Vocal",
+            category = "Genres",
             isBuiltIn = true,
             bands = bandsFrom(
                 gains = floatArrayOf(3.2f, 3.8f, 1.4f, -1.4f, 0.8f, 2.4f, 3.6f, 3.2f, 1.8f, 2.6f),
@@ -264,12 +293,78 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
+        // Pop — Modern Punch & Vocal Air
+        EqPreset(
+            id = "pop_modern_radio",
+            name = "Pop (Modern Punch & Vocal Air)",
+            subtitle = "Tight 62 Hz rhythm groove, clean lower-mids, vibrant 2–4 kHz hook presence & sparkling 16 kHz studio sheen",
+            category = "Genres",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(2.8f, 3.6f, 1.0f, -1.6f, 0.4f, 1.8f, 2.8f, 3.0f, 2.0f, 3.2f),
+                qs = floatArrayOf(0.95f, 1.12f, 1.40f, 1.65f, 1.40f, 1.25f, 1.20f, 1.25f, 1.45f, 0.90f)
+            ),
+            preampDb = 0.0f,
+            autoPreamp = true,
+            bassBoostPercent = 16f,
+            virtualizerPercent = 24f,
+            subBassPunchPercent = 25f,
+            fidelityEnhancerPercent = 30f,
+            limiterEnabled = true,
+            stageMode = EqStageMode.DUAL_PRE_POST
+        ),
+
+        // Rock — Guitar Crunch & Tight Kick
+        EqPreset(
+            id = "rock_metal_clarity",
+            name = "Rock (Guitar Crunch & Tight Kick)",
+            subtitle = "Tightens fast kick drums, adds 1–4 kHz electric guitar bite & controls 8 kHz cymbal glare",
+            category = "Genres",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(3.8f, 4.2f, 0.8f, -2.2f, -0.6f, 2.0f, 3.4f, 3.2f, 1.0f, 2.4f),
+                qs = floatArrayOf(0.92f, 1.15f, 1.45f, 1.85f, 1.50f, 1.30f, 1.22f, 1.30f, 1.90f, 0.95f)
+            ),
+            preampDb = 0.0f,
+            autoPreamp = true,
+            bassBoostPercent = 18f,
+            virtualizerPercent = 26f,
+            subBassPunchPercent = 34f,
+            fidelityEnhancerPercent = 30f,
+            limiterEnabled = true,
+            stageMode = EqStageMode.DUAL_PRE_POST
+        ),
+
+        // Classical — Concert Hall & Symphonic
+        EqPreset(
+            id = "classical_orchestral_hall",
+            name = "Classical (Concert Hall & Strings)",
+            subtitle = "Natural cello/contrabass body, uncolored acoustic timbre & airy 8–16 kHz symphonic hall decay",
+            category = "Genres",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(2.0f, 2.4f, 1.0f, 0.0f, 0.4f, 0.8f, 1.6f, 2.0f, 2.6f, 3.4f),
+                qs = floatArrayOf(0.90f, 1.10f, 1.35f, 1.41f, 1.30f, 1.25f, 1.25f, 1.25f, 1.15f, 0.85f)
+            ),
+            preampDb = 0.0f,
+            autoPreamp = true,
+            bassBoostPercent = 4f,
+            virtualizerPercent = 52f,
+            binaural3dEnabled = true,
+            binauralRoomSizePercent = 68f,
+            binauralSurroundIntensityPercent = 58f,
+            subBassPunchPercent = 6f,
+            fidelityEnhancerPercent = 34f,
+            limiterEnabled = true,
+            stageMode = EqStageMode.POST_EQ_ONLY
+        ),
+
         // Acoustic, Ghazal & Unplugged
         EqPreset(
             id = "acoustic_ghazal_unplugged",
             name = "Acoustic, Ghazal & Unplugged",
             subtitle = "Intimate wood/tabla resonance, airy 8–16 kHz string shimmer & zero artificial bass bloat",
-            category = "Genre & Vocal",
+            category = "Genres",
             isBuiltIn = true,
             bands = bandsFrom(
                 gains = floatArrayOf(1.2f, 2.0f, 1.4f, 0.4f, 0.8f, 1.6f, 2.4f, 2.6f, 3.6f, 3.8f),
@@ -293,7 +388,7 @@ object BuiltInPresets {
             id = "lofi_chill_fletcher",
             name = "Lo-Fi Chill & Late Night (Fletcher-Munson)",
             subtitle = "Cozy equal-loudness low-volume warmth with plush sub-bass & soft rolled-off upper treble",
-            category = "Cinema & Spatial",
+            category = "Genres",
             isBuiltIn = true,
             bands = bandsFrom(
                 gains = floatArrayOf(4.8f, 3.8f, 2.0f, 0.4f, -0.8f, -1.4f, -1.0f, -0.4f, 1.4f, 1.8f),
@@ -309,33 +404,12 @@ object BuiltInPresets {
             stageMode = EqStageMode.DUAL_PRE_POST
         ),
 
-        // Podcast & Clear Speech
-        EqPreset(
-            id = "podcast_clear_speech",
-            name = "Podcast & Clear Speech",
-            subtitle = "Cuts 31–125 Hz AC/traffic rumble and elevates 2–4 kHz consonant intelligibility",
-            category = "Genre & Vocal",
-            isBuiltIn = true,
-            bands = bandsFrom(
-                gains = floatArrayOf(-6.5f, -4.5f, -2.2f, -0.8f, 1.4f, 3.4f, 4.2f, 3.8f, 0.8f, -0.6f),
-                qs = floatArrayOf(0.85f, 1.05f, 1.35f, 1.55f, 1.35f, 1.20f, 1.15f, 1.25f, 1.80f, 1.20f)
-            ),
-            preampDb = 0.5f,
-            autoPreamp = true,
-            bassBoostPercent = 0f,
-            virtualizerPercent = 0f,
-            fidelityEnhancerPercent = 25f,
-            nightModeEnabled = true,
-            limiterEnabled = true,
-            stageMode = EqStageMode.POST_EQ_ONLY
-        ),
-
-        // Competitive Gaming (Footsteps & Directional)
+        // Gaming (Footsteps & Spatial Cues)
         EqPreset(
             id = "competitive_gaming_fps",
-            name = "Competitive Gaming (Footsteps & Directional)",
-            subtitle = "Tames booming 62–125 Hz explosions & sharpens 2–8 kHz footsteps, reloads & spatial cues",
-            category = "Cinema & Spatial",
+            name = "Gaming (Footsteps & Spatial Cues)",
+            subtitle = "Tames booming 62–125 Hz explosions & sharpens 2–8 kHz footsteps, reloads & 3D directional audio cues",
+            category = "Gaming/Podcast",
             isBuiltIn = true,
             bands = bandsFrom(
                 gains = floatArrayOf(-2.5f, -3.5f, -3.0f, -1.2f, 0.8f, 2.2f, 4.2f, 4.6f, 3.8f, 1.8f),
@@ -353,25 +427,70 @@ object BuiltInPresets {
             stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
-        // Rock & Metal Clarity
+        // Gaming RPG & Open-World Immersion
         EqPreset(
-            id = "rock_metal_clarity",
-            name = "Rock & Metal Clarity",
-            subtitle = "Tightens fast double-kick drums, adds 1–4 kHz electric guitar crunch & controls cymbal glare",
-            category = "Genre & Vocal",
+            id = "gaming_immersive_rpg",
+            name = "Gaming RPG (3D Open-World Spatial)",
+            subtitle = "Cinematic sub-bass weight paired with wide 3D binaural staging & clear character dialogue",
+            category = "Gaming/Podcast",
             isBuiltIn = true,
             bands = bandsFrom(
-                gains = floatArrayOf(3.8f, 4.2f, 0.8f, -2.2f, -0.6f, 2.0f, 3.4f, 3.2f, 1.0f, 2.4f),
-                qs = floatArrayOf(0.92f, 1.15f, 1.45f, 1.85f, 1.50f, 1.30f, 1.22f, 1.30f, 1.90f, 0.95f)
+                gains = floatArrayOf(4.2f, 3.2f, -1.0f, -1.6f, 0.4f, 1.8f, 3.2f, 3.4f, 2.8f, 2.6f),
+                qs = floatArrayOf(0.90f, 1.10f, 1.45f, 1.65f, 1.40f, 1.25f, 1.20f, 1.25f, 1.35f, 0.95f)
             ),
             preampDb = 0.0f,
             autoPreamp = true,
-            bassBoostPercent = 18f,
-            virtualizerPercent = 26f,
-            subBassPunchPercent = 34f,
-            fidelityEnhancerPercent = 30f,
+            bassBoostPercent = 20f,
+            virtualizerPercent = 62f,
+            binaural3dEnabled = true,
+            binauralRoomSizePercent = 64f,
+            binauralSurroundIntensityPercent = 74f,
+            subBassPunchPercent = 30f,
+            fidelityEnhancerPercent = 35f,
             limiterEnabled = true,
             stageMode = EqStageMode.DUAL_PRE_POST
+        ),
+
+        // Podcast (Crisp Vocal Clarity)
+        EqPreset(
+            id = "podcast_clear_speech",
+            name = "Podcast (Crisp Vocal Clarity)",
+            subtitle = "Cuts 31–125 Hz AC/mic rumble, clears 250 Hz boxiness & elevates 1–4 kHz vocal intelligibility",
+            category = "Gaming/Podcast",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(-6.5f, -4.5f, -2.2f, -0.8f, 1.4f, 3.4f, 4.2f, 3.8f, 0.8f, -0.6f),
+                qs = floatArrayOf(0.85f, 1.05f, 1.35f, 1.55f, 1.35f, 1.20f, 1.15f, 1.25f, 1.80f, 1.20f)
+            ),
+            preampDb = 0.5f,
+            autoPreamp = true,
+            bassBoostPercent = 0f,
+            virtualizerPercent = 0f,
+            fidelityEnhancerPercent = 25f,
+            nightModeEnabled = true,
+            limiterEnabled = true,
+            stageMode = EqStageMode.POST_EQ_ONLY
+        ),
+
+        // Podcast & Audiobook Warm Broadcast
+        EqPreset(
+            id = "audiobook_warm_voice",
+            name = "Audiobook & Talk (Warm Broadcast)",
+            subtitle = "Smooth FM-broadcast chest warmth at 125 Hz, crisp diction & de-essed 8 kHz for long-session comfort",
+            category = "Gaming/Podcast",
+            isBuiltIn = true,
+            bands = bandsFrom(
+                gains = floatArrayOf(-5.0f, -2.5f, 1.2f, 0.4f, 1.0f, 2.4f, 3.2f, 2.4f, -1.6f, -1.2f),
+                qs = floatArrayOf(0.88f, 1.10f, 1.30f, 1.45f, 1.35f, 1.25f, 1.20f, 1.35f, 2.10f, 1.15f)
+            ),
+            preampDb = 0.5f,
+            autoPreamp = true,
+            bassBoostPercent = 0f,
+            virtualizerPercent = 0f,
+            fidelityEnhancerPercent = 14f,
+            nightModeEnabled = true,
+            limiterEnabled = true,
+            stageMode = EqStageMode.POST_EQ_ONLY
         ),
 
         // Studio Flat Reference (0.0 dB)
@@ -443,5 +562,38 @@ object BuiltInPresets {
     fun findById(id: String): EqPreset? {
         val canonical = resolveCanonicalId(id)
         return ALL.firstOrNull { it.id == canonical }
+    }
+
+    fun isGenrePreset(preset: EqPreset): Boolean {
+        val cat = preset.category.lowercase()
+        return preset.isBuiltIn && (
+            cat.contains("genre") ||
+                cat.contains("bass") ||
+                cat.contains("club")
+            )
+    }
+
+    fun isGamingOrPodcastPreset(preset: EqPreset): Boolean {
+        val cat = preset.category.lowercase()
+        val id = preset.id.lowercase()
+        return preset.isBuiltIn && (
+            cat.contains("gaming") ||
+                cat.contains("podcast") ||
+                cat.contains("voice") ||
+                cat.contains("cinema") ||
+                id.contains("gaming") ||
+                id.contains("podcast") ||
+                id.contains("audiobook")
+            )
+    }
+
+    fun shortDisplayName(preset: EqPreset, maxChars: Int = 14): String {
+        val base = preset.name
+            .substringBefore(" (")
+            .substringBefore(" —")
+            .replace(" Reference", "")
+            .replace(" Signature", "")
+            .trim()
+        return if (base.length <= maxChars) base else base.take(maxChars - 1).trimEnd() + "…"
     }
 }

@@ -18,7 +18,14 @@
 }
 
 # Allow class and method obfuscation on Gson models while preserving @SerializedName bindings
+-keep,allowobfuscation class com.equiliser.dsp.model.**
 -keepclassmembers,allowobfuscation class com.equiliser.dsp.model.** {
+    @com.google.gson.annotations.SerializedName <fields>;
+    <init>(...);
+}
+
+-keep,allowobfuscation class com.equiliser.dsp.community.**
+-keepclassmembers,allowobfuscation class com.equiliser.dsp.community.** {
     @com.google.gson.annotations.SerializedName <fields>;
     <init>(...);
 }
@@ -34,4 +41,9 @@
 -keep class com.equiliser.dsp.MainActivity { public <init>(); }
 -keep class com.equiliser.dsp.service.EquiliserDspService { public <init>(); }
 -keep class com.equiliser.dsp.receiver.AudioSessionReceiver { public <init>(); }
+-keep class com.equiliser.dsp.tile.EquiliserTileService { public <init>(); }
+-keep class com.equiliser.dsp.widget.EquiliserWidgetProvider { public <init>(); }
+-keep class com.equiliser.dsp.wear.WearableControlListenerService { public <init>(); }
+-keep class androidx.appcompat.app.AppLocalesMetadataHolderService { public <init>(); }
+-keep class androidx.core.content.FileProvider { public <init>(); }
 -keep class com.equiliser.dsp.viewmodel.EquiliserViewModel { public <init>(android.app.Application); }

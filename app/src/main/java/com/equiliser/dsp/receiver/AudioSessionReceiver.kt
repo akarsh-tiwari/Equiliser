@@ -1,19 +1,25 @@
 package com.equiliser.dsp.receiver
 
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
-import androidx.core.content.ContextCompat
 import com.equiliser.dsp.EquiliserApp
+import com.equiliser.dsp.audio.BluetoothPresetController
 import com.equiliser.dsp.service.EquiliserDspService
 
 /**
- * Listens for player audio sessions and boot events.
- * Respects user preference: ignores background session/boot wakeups unless either
- * the Equiliser app session is currently active OR `permanentBackgroundMode` is explicitly enabled.
+ * Listens for player audio sessions, boot/package-update events, restart guard alarms,
+ * and Bluetooth A2DP/ACL connection events.
  */
 class AudioSessionReceiver : BroadcastReceiver() {
+
+    companion object {
+        const val ACTION_RESTART_DSP_GUARD = "com.equiliser.dsp.action.RESTART_DSP_GUARD"
+        const val ACTION_SLEEP_TIMER_EXPIRED = "com.equiliser.dsp.action.SLEEP_TIMER_EXPIRED"
+    }
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
@@ -25,23 +31,17 @@ class AudioSessionReceiver : BroadcastReceiver() {
                 val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
                 val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
                 if (sessionId > 0) {
-                    // Always remember session ID so turning Power ON later attaches immediately,
-                    // but never wake service or enable DSP while dspEnabled is false.
                     app.dspEngine.onAppAudioSessionOpened(sessionId, pkg)
                     if (!cfg.dspEnabled || (!cfg.permanentBackgroundMode && !app.isSessionActive)) {
                         return
                     }
                     if (cfg.permanentBackgroundMode) {
                         app.ensureSessionActive()
-                    }
-                    if (cfg.permanentBackgroundMode) {
-                        val svcIntent = Intent(context, EquiliserDspService::class.java).apply {
-                            this.action = EquiliserDspService.ACTION_SESSION_OPENED
-                            putExtra(EquiliserDspService.EXTRA_SESSION_ID, sessionId)
-                            putExtra(EquiliserDspService.EXTRA_PACKAGE_NAME, pkg)
-                            putExtra(EquiliserDspService.EXTRA_FROM_BACKGROUND_START, true)
-                        }
-                        runCatching { ContextCompat.startForegroundService(context, svcIntent) }
+                        EquiliserDspService.ensureRunning(
+                            context = context,
+                            permanentBackground = true,
+                            fromBackgroundReceiver = true
+                        )
                     }
                 }
             }
@@ -53,7 +53,28 @@ class AudioSessionReceiver : BroadcastReceiver() {
                 }
             }
 
-            Intent.ACTION_BOOT_COMPLETED -> {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            ACTION_RESTART_DSP_GUARD -> {
+                if (cfg.permanentBackgroundMode && cfg.dspEnabled) {
+                    app.ensureSessionActive()
+                    EquiliserDspService.ensureRunning(
+                        context = context,
+                        permanentBackground = true,
+                        fromBackgroundReceiver = true
+                    )
+                }
+            }
+
+            ACTION_SLEEP_TIMER_EXPIRED -> {
+                app.sleepTimerController.onBackupAlarmFired()
+            }
+
+            BluetoothDevice.ACTION_ACL_CONNECTED,
+            BluetoothDevice.ACTION_ACL_DISCONNECTED,
+            BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
+                BluetoothPresetController.handleBluetoothIntent(context, intent, app)
                 if (cfg.permanentBackgroundMode && cfg.dspEnabled) {
                     app.ensureSessionActive()
                     EquiliserDspService.ensureRunning(

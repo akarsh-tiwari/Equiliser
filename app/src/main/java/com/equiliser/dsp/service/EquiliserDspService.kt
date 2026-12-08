@@ -1,26 +1,38 @@
 package com.equiliser.dsp.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.audiofx.AudioEffect
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.equiliser.dsp.EquiliserApp
 import com.equiliser.dsp.MainActivity
 import com.equiliser.dsp.R
+import com.equiliser.dsp.audio.BluetoothPresetController
+import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.overlay.EdgeLightingOverlayController
+import com.equiliser.dsp.preset.BuiltInPresets
+import com.equiliser.dsp.receiver.AudioSessionReceiver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,21 +42,21 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
- * Lifecycle-aware Audio DSP & Edge Overlay coordinator:
- * - Default (`permanentBackgroundMode == false`):
- *   Runs as a plain started Service with ZERO foreground promotion and ZERO notifications.
- *   Swiping Equiliser from Recents triggers [onTaskRemoved], immediately detaching any overlay,
- *   stopping the Visualizer, releasing all `DynamicsProcessing` & `Virtualizer` effects, and stopping the service.
- * - Opt-in (`permanentBackgroundMode == true`):
- *   Promotes via silent `IMPORTANCE_MIN` + `VISIBILITY_SECRET` channel (and since `POST_NOTIFICATIONS`
- *   is omitted from AndroidManifest, Android 13+ suppresses shade visibility as well) and survives Recents swipe.
+ * Resilient Audio DSP & Edge Overlay Foreground Service (`mediaPlayback`):
+ * - When `permanentBackgroundMode == true` (default):
+ *   Promotes unconditionally to a silent minimal `mediaPlayback` ForegroundService with `START_STICKY`,
+ *   direct `AudioPlaybackCallback`, dynamic `AudioEffect` + Bluetooth receivers, and an `onTaskRemoved`
+ *   AlarmManager self-heal guard so EQ/DSP stays attached across Recents swipe and screen lock.
+ * - When `permanentBackgroundMode == false`:
+ *   Runs without foreground promotion and terminates completely via [onTaskRemoved].
  */
 class EquiliserDspService : Service() {
 
     companion object {
-        const val CHANNEL_ID_STEALTH = "equiliser_dsp_silent_none_channel"
+        const val CHANNEL_ID_PERSISTENT_SILENT = "equiliser_dsp_persistent_silent_v2"
         private const val LEGACY_CHANNEL_ID_STANDARD = "equiliser_dsp_foreground_channel"
         private const val LEGACY_CHANNEL_ID_STEALTH = "equiliser_dsp_stealth_channel"
+        private const val LEGACY_CHANNEL_ID_NONE = "equiliser_dsp_silent_none_channel"
         const val NOTIFICATION_ID = 4102
 
         const val ACTION_START_OR_SYNC = "com.equiliser.dsp.action.START_OR_SYNC"
@@ -66,19 +78,15 @@ class EquiliserDspService : Service() {
                 action = ACTION_START_OR_SYNC
                 putExtra(EXTRA_FROM_BACKGROUND_START, fromBackgroundReceiver)
             }
-            if (fromBackgroundReceiver && permanentBackground) {
+            if (permanentBackground) {
                 runCatching {
                     ContextCompat.startForegroundService(appCtx, intent)
+                }.onFailure {
+                    runCatching { appCtx.startService(intent) }
                 }
             } else {
-                // Start cleanly as notification-free service when UI or in-process context is active
                 runCatching {
                     appCtx.startService(intent)
-                }.onFailure {
-                    if (permanentBackground) {
-                        val fgIntent = Intent(intent).putExtra(EXTRA_FROM_BACKGROUND_START, true)
-                        runCatching { ContextCompat.startForegroundService(appCtx, fgIntent) }
-                    }
                 }
             }
         }
@@ -91,18 +99,33 @@ class EquiliserDspService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_STANDARD)
                     nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_STEALTH)
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_NONE)
                 }
             }
         }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var configSyncJob: Job? = null
     private var overlayJob: Job? = null
     private var receiverRegistered = false
     private var screenReceiverRegistered = false
+    private var bluetoothReceiverRegistered = false
+    private var playbackCallbackRegistered = false
     private var isForegroundPromoted = false
     private lateinit var edgeOverlayController: EdgeLightingOverlayController
+
+    private val servicePlaybackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            val app = application as EquiliserApp
+            val cfg = app.repository.configFlow.value
+            if (cfg.dspEnabled && (app.isSessionActive || cfg.permanentBackgroundMode)) {
+                app.ensureSessionActive()
+                app.dspEngine.verifyAndReattachActiveSessions()
+            }
+        }
+    }
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -116,8 +139,20 @@ class EquiliserDspService : Service() {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     app.visualizerEngine.setScreenInteractive(true)
+                    val cfg = app.repository.configFlow.value
+                    if (cfg.dspEnabled && cfg.permanentBackgroundMode) {
+                        app.dspEngine.verifyAndReattachActiveSessions()
+                    }
                 }
             }
+        }
+    }
+
+    private val bluetoothReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null) return
+            val app = application as EquiliserApp
+            BluetoothPresetController.handleBluetoothIntent(this@EquiliserDspService, intent, app)
         }
     }
 
@@ -150,9 +185,10 @@ class EquiliserDspService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        clearAllNotifications(this)
         registerDynamicAudioReceiver()
         registerScreenStateReceiver()
+        registerBluetoothReceiver()
+        registerPlaybackCallback()
 
         val app = application as EquiliserApp
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -161,11 +197,20 @@ class EquiliserDspService : Service() {
 
         val initialCfg = app.repository.configFlow.value
         if (initialCfg.permanentBackgroundMode && initialCfg.dspEnabled) {
+            ensurePersistentChannel()
+            promoteForeground(buildPersistentNotification(initialCfg, app.dspEngine.isIdleAutoSuspendedFlow.value))
             app.ensureSessionActive()
+        } else {
+            clearAllNotifications(this)
         }
 
         configSyncJob = serviceScope.launch {
-            app.repository.configFlow.collect { cfg ->
+            combine(
+                app.repository.configFlow,
+                app.dspEngine.isIdleAutoSuspendedFlow
+            ) { cfg, idleSuspended ->
+                cfg to idleSuspended
+            }.collect { (cfg, idleSuspended) ->
                 if (!cfg.dspEnabled) {
                     if (::edgeOverlayController.isInitialized) {
                         edgeOverlayController.detach()
@@ -174,6 +219,8 @@ class EquiliserDspService : Service() {
                     stopSelf()
                 } else if (cfg.permanentBackgroundMode) {
                     app.ensureSessionActive()
+                    ensurePersistentChannel()
+                    promoteForeground(buildPersistentNotification(cfg, idleSuspended))
                 } else {
                     demoteForegroundAndClearNotifications()
                 }
@@ -201,7 +248,7 @@ class EquiliserDspService : Service() {
     }
 
     private data class OverlaySyncState(
-        val config: com.equiliser.dsp.model.PersistedDspConfig,
+        val config: PersistedDspConfig,
         val frame: com.equiliser.dsp.model.VisualizerFrame,
         val uiVisible: Boolean,
         val screenInteractive: Boolean
@@ -211,9 +258,11 @@ class EquiliserDspService : Service() {
         val app = application as EquiliserApp
         val cfg = app.repository.configFlow.value
 
-        if (intent?.getBooleanExtra(EXTRA_FROM_BACKGROUND_START, false) == true && cfg.permanentBackgroundMode) {
-            ensureStealthChannel()
-            promoteForeground(buildStealthNotification())
+        if (cfg.dspEnabled && cfg.permanentBackgroundMode) {
+            ensurePersistentChannel()
+            promoteForeground(buildPersistentNotification(cfg, app.dspEngine.isIdleAutoSuspendedFlow.value))
+            app.ensureSessionActive()
+            app.dspEngine.verifyAndReattachActiveSessions()
         }
 
         if (!cfg.dspEnabled || (!app.isSessionActive && !cfg.permanentBackgroundMode)) {
@@ -247,14 +296,20 @@ class EquiliserDspService : Service() {
             }
         }
 
-        return if (cfg.permanentBackgroundMode) START_STICKY else START_NOT_STICKY
+        return if (cfg.permanentBackgroundMode && cfg.dspEnabled) START_STICKY else START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val app = application as EquiliserApp
         val cfg = app.repository.configFlow.value
-        if (!cfg.permanentBackgroundMode) {
+        if (!cfg.permanentBackgroundMode || !cfg.dspEnabled) {
             shutdownCompletely()
+        } else {
+            app.ensureSessionActive()
+            ensurePersistentChannel()
+            promoteForeground(buildPersistentNotification(cfg, app.dspEngine.isIdleAutoSuspendedFlow.value))
+            app.dspEngine.verifyAndReattachActiveSessions()
+            scheduleRestartGuardAlarm()
         }
         super.onTaskRemoved(rootIntent)
     }
@@ -275,11 +330,41 @@ class EquiliserDspService : Service() {
             screenReceiverRegistered = false
             runCatching { unregisterReceiver(screenStateReceiver) }
         }
-        if (!(application as EquiliserApp).repository.configFlow.value.permanentBackgroundMode) {
+        if (bluetoothReceiverRegistered) {
+            bluetoothReceiverRegistered = false
+            runCatching { unregisterReceiver(bluetoothReceiver) }
+        }
+        if (playbackCallbackRegistered) {
+            playbackCallbackRegistered = false
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            runCatching { am?.unregisterAudioPlaybackCallback(servicePlaybackCallback) }
+        }
+        val cfg = (application as EquiliserApp).repository.configFlow.value
+        if (!cfg.permanentBackgroundMode || !cfg.dspEnabled) {
             clearAllNotifications(this)
         }
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun scheduleRestartGuardAlarm() {
+        runCatching {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val restartIntent = Intent(this, AudioSessionReceiver::class.java).apply {
+                action = AudioSessionReceiver.ACTION_RESTART_DSP_GUARD
+            }
+            val pi = PendingIntent.getBroadcast(
+                this,
+                4103,
+                restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 1500L,
+                pi
+            )
+        }
     }
 
     private fun shutdownCompletely() {
@@ -291,6 +376,15 @@ class EquiliserDspService : Service() {
         (application as EquiliserApp).onSwipedFromRecents()
         demoteForegroundAndClearNotifications()
         stopSelf()
+    }
+
+    private fun registerPlaybackCallback() {
+        if (playbackCallbackRegistered) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            am.registerAudioPlaybackCallback(servicePlaybackCallback, mainHandler)
+            playbackCallbackRegistered = true
+        }
     }
 
     private fun registerDynamicAudioReceiver() {
@@ -306,6 +400,22 @@ class EquiliserDspService : Service() {
             ContextCompat.RECEIVER_EXPORTED
         )
         receiverRegistered = true
+    }
+
+    private fun registerBluetoothReceiver() {
+        if (bluetoothReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            bluetoothReceiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        bluetoothReceiverRegistered = true
     }
 
     private fun registerScreenStateReceiver() {
@@ -349,26 +459,31 @@ class EquiliserDspService : Service() {
         clearAllNotifications(this)
     }
 
-    private fun ensureStealthChannel() {
+    private fun ensurePersistentChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val stealthChannel = NotificationChannel(
-                CHANNEL_ID_STEALTH,
-                getString(R.string.notif_stealth_channel_name),
-                NotificationManager.IMPORTANCE_NONE
+            runCatching {
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_STANDARD)
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_STEALTH)
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_NONE)
+            }
+            val channel = NotificationChannel(
+                CHANNEL_ID_PERSISTENT_SILENT,
+                getString(R.string.notif_persistent_channel_name),
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = getString(R.string.notif_stealth_channel_desc)
+                description = getString(R.string.notif_persistent_channel_desc)
                 setShowBadge(false)
                 enableVibration(false)
                 enableLights(false)
                 setSound(null, null)
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
-            nm.createNotificationChannel(stealthChannel)
+            nm.createNotificationChannel(channel)
         }
     }
 
-    private fun buildStealthNotification(): Notification {
+    private fun buildPersistentNotification(cfg: PersistedDspConfig, idleSuspended: Boolean): Notification {
         val openAppPending = PendingIntent.getActivity(
             this,
             100,
@@ -378,10 +493,21 @@ class EquiliserDspService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID_STEALTH)
-            .setSmallIcon(R.drawable.ic_stealth_pixel)
-            .setContentTitle("")
-            .setContentText("")
+        val presetName = BuiltInPresets.findById(cfg.activePresetId)?.name
+            ?: cfg.customPresets.firstOrNull { it.id == cfg.activePresetId }?.name
+            ?: "System Audio DSP"
+        val contentText = if (idleSuspended) {
+            "Idle Standby (0.0% CPU • Instant Resume)"
+        } else {
+            presetName
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID_PERSISTENT_SILENT)
+            .setSmallIcon(
+                if (cfg.stealthNotificationMode) R.drawable.ic_stealth_pixel else R.drawable.ic_equalizer_notif
+            )
+            .setContentTitle(if (cfg.stealthNotificationMode) "" else "Equiliser Pro DSP")
+            .setContentText(if (cfg.stealthNotificationMode) "" else contentText)
             .setShowWhen(false)
             .setContentIntent(openAppPending)
             .setOngoing(true)

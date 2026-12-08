@@ -9,14 +9,14 @@ plugins {
 
 android {
     namespace = "com.equiliser.dsp"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.equiliser.dsp"
         minSdk = 28
-        targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.0"
+        targetSdk = 36
+        versionCode = 3
+        versionName = "1.0.3"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -85,6 +85,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -93,8 +96,9 @@ android {
 
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     doLast {
-        val relApk = layout.buildDirectory.file("outputs/apk/release/Equiliser-Pro-v1.0.0-release.apk").get().asFile
-        val signedCopy = File(relApk.parentFile, "Equiliser-Pro-v1.0.0-signed.apk")
+        val ver = android.defaultConfig.versionName ?: "1.0.3"
+        val relApk = layout.buildDirectory.file("outputs/apk/release/Equiliser-Pro-v${ver}-release.apk").get().asFile
+        val signedCopy = File(relApk.parentFile, "Equiliser-Pro-v${ver}-signed.apk")
         if (relApk.exists()) {
             relApk.copyTo(signedCopy, overwrite = true)
         }
@@ -104,6 +108,7 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
+    implementation("androidx.appcompat:appcompat:1.7.0")
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -116,6 +121,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.google.gson)
+    implementation("com.google.android.play:review-ktx:2.0.2")
+    implementation("com.google.android.gms:play-services-wearable:18.2.0")
 
     debugImplementation(libs.androidx.ui.tooling)
 }

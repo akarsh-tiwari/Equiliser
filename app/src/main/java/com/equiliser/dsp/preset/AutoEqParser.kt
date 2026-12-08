@@ -1,9 +1,11 @@
 package com.equiliser.dsp.preset
 
+import com.equiliser.dsp.model.AutoEqHeadphoneProfile
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.EqPreset
 import com.equiliser.dsp.model.EqStageMode
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
@@ -299,8 +301,60 @@ object AutoEqParser {
      */
     fun exportGraphicEqText(preset: EqPreset): String {
         val pairs = preset.bands.joinToString("; ") { band ->
-            "${band.frequencyHz.toInt()} ${String.format(java.util.Locale.US, "%.1f", band.gainDb)}"
+            "${band.frequencyHz.toInt()} ${String.format(Locale.US, "%.1f", band.gainDb)}"
         }
         return "GraphicEQ: $pairs\n"
+    }
+
+    /**
+     * Converts any built-in [AutoEqHeadphoneProfile] into Parametric APO filter text and routes it through [parseAutoEqText].
+     */
+    fun exportParametricApoText(profile: AutoEqHeadphoneProfile): String {
+        return buildString {
+            appendLine(String.format(Locale.US, "Preamp: %.1f dB", profile.preampDb))
+            DspConstants.ISO_FREQUENCIES.forEachIndexed { idx, hz ->
+                val gain = profile.bandGainsDb.getOrElse(idx) { 0f }
+                val q = profile.bandQs.getOrElse(idx) { DspConstants.DEFAULT_Q_FACTOR }
+                appendLine(
+                    String.format(
+                        Locale.US,
+                        "Filter %d: ON PK Fc %d Hz Gain %+.1f dB Q %.2f",
+                        idx + 1,
+                        hz.toInt(),
+                        gain,
+                        q
+                    )
+                )
+            }
+        }
+    }
+
+    fun profileToEqPreset(profile: AutoEqHeadphoneProfile): EqPreset {
+        val title = "${profile.brand} ${profile.model} (AutoEq)"
+        return parseAutoEqText(exportParametricApoText(profile), title).getOrElse {
+            EqPreset(
+                id = "autoeq_${profile.id}",
+                name = title,
+                subtitle = "${profile.category} Harman-target calibration",
+                category = "AutoEQ",
+                isBuiltIn = false,
+                bands = DspConstants.ISO_FREQUENCIES.mapIndexed { idx, hz ->
+                    EqBandConfig(
+                        index = idx,
+                        frequencyHz = hz,
+                        gainDb = profile.bandGainsDb.getOrElse(idx) { 0f },
+                        qFactor = profile.bandQs.getOrElse(idx) { DspConstants.DEFAULT_Q_FACTOR },
+                        enabled = true
+                    ).clamped()
+                },
+                preampDb = 0f,
+                autoPreamp = true,
+                stageMode = EqStageMode.POST_EQ_ONLY
+            )
+        }.copy(
+            id = "autoeq_${profile.id}",
+            subtitle = "AutoEq Parametric (${profile.category} • Preamp ${String.format(Locale.US, "%+.1f dB", profile.preampDb)})",
+            category = "AutoEQ"
+        )
     }
 }

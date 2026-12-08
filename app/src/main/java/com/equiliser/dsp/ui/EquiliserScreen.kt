@@ -1,10 +1,12 @@
 package com.equiliser.dsp.ui
 
 import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,34 +54,54 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.equiliser.dsp.EquiliserApp
+import com.equiliser.dsp.R
 import com.equiliser.dsp.audio.DolbyConflictDetector
 import com.equiliser.dsp.model.EqPreset
 import com.equiliser.dsp.model.OutputDeviceProfile
 import com.equiliser.dsp.model.PersistedDspConfig
 import com.equiliser.dsp.model.VisualizerFrame
 import com.equiliser.dsp.overlay.EdgeLightingOverlayView
+import com.equiliser.dsp.ui.components.AnimatedOnboardingDialog
 import com.equiliser.dsp.ui.components.AutoEqCatalogSheet
 import com.equiliser.dsp.ui.components.BackgroundThemeCard
+import com.equiliser.dsp.ui.components.BluetoothAutoPresetSheet
+import com.equiliser.dsp.ui.components.CreateCustomPresetDialog
+import com.equiliser.dsp.ui.components.DelayedRatingPromptDialog
+import com.equiliser.dsp.ui.components.DeletePresetConfirmDialog
 import com.equiliser.dsp.ui.components.DynamicsAndSpatialSection
 import com.equiliser.dsp.ui.components.EdgeGlowCustomizerSheet
 import com.equiliser.dsp.ui.components.EdgeLightingCard
+import com.equiliser.dsp.ui.components.EditCustomPresetDialog
 import com.equiliser.dsp.ui.components.EqualizerBandsSection
 import com.equiliser.dsp.ui.components.FrequencyResponseGraph
+import com.equiliser.dsp.ui.components.HomeQuickSlidersCard
+import com.equiliser.dsp.ui.components.ImportEqProOrCodeDialog
 import com.equiliser.dsp.ui.components.LiveVisualizerCard
+import com.equiliser.dsp.ui.components.OemBatteryExemptionDialog
 import com.equiliser.dsp.ui.components.OverlayPermissionRationaleDialog
 import com.equiliser.dsp.ui.components.PasteAutoEqDialog
+import com.equiliser.dsp.ui.components.PerAppEqSheet
+import com.equiliser.dsp.ui.components.PresetCategoryTab
 import com.equiliser.dsp.ui.components.PresetManagerSheet
 import com.equiliser.dsp.ui.components.PrivacyAndSecuritySheet
 import com.equiliser.dsp.ui.components.QuickGuideDialog
 import com.equiliser.dsp.ui.components.RecordAudioRationaleDialog
-import com.equiliser.dsp.ui.components.SaveOrRenamePresetDialog
+import com.equiliser.dsp.ui.components.SharePresetDialog
+import com.equiliser.dsp.ui.components.SleepTimerSheet
+import com.equiliser.dsp.ui.components.SubmitCommunityPresetDialog
+import com.equiliser.dsp.ui.components.VolumeBoostSafetyWarningDialog
+import com.equiliser.dsp.ui.components.WhatsNewUpdate3Sheet
 import com.equiliser.dsp.ui.theme.AccentAmber
 import com.equiliser.dsp.ui.theme.AppIcons
 import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
+import com.equiliser.dsp.ui.theme.rememberReducedMotionEnabled
+import com.equiliser.dsp.ui.theme.springPressScale
 import com.equiliser.dsp.viewmodel.EquiliserUiState
 import com.equiliser.dsp.viewmodel.EquiliserViewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -90,33 +113,110 @@ fun EquiliserScreen(
     bannerMessage: String?,
     viewModel: EquiliserViewModel,
     onRequestRecordAudioPermission: () -> Unit,
+    onRequestPostNotificationsPermission: () -> Unit = {},
+    onRequestBluetoothPermission: () -> Unit = {},
+    onRequestPhoneStatePermission: () -> Unit = {},
+    onLaunchInAppReview: () -> Unit = {},
+    onPickEqProFile: () -> Unit = {},
     onPickAutoEqTxt: () -> Unit,
     onCreateBackupJson: () -> Unit,
     onOpenBackupJson: () -> Unit
 ) {
     val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as EquiliserApp }
     val view = LocalView.current
     val snackbarHostState = remember { SnackbarHostState() }
     val tokens = LocalEquiliserTokens.current
+    val communityPresets by viewModel.communityPresets.collectAsStateWithLifecycle()
+    val communityIsOnline by viewModel.communityIsOnline.collectAsStateWithLifecycle()
 
     var showPresetSheet by remember { mutableStateOf(false) }
+    var presetSheetInitialTab by remember { mutableStateOf(PresetCategoryTab.ALL) }
     var showAutoEqSheet by remember { mutableStateOf(false) }
+    var showBluetoothSheet by remember { mutableStateOf(false) }
+    var showPerAppSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showOemBatteryGuide by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<EqPreset?>(null) }
+    var showSubmitCommunityDialog by remember { mutableStateOf(false) }
+    var editTarget by remember { mutableStateOf<EqPreset?>(null) }
+    var deleteConfirmTarget by remember { mutableStateOf<EqPreset?>(null) }
+    var shareTarget by remember { mutableStateOf<EqPreset?>(null) }
+    var showImportEqProDialog by remember { mutableStateOf(false) }
     var showPasteAutoEqDialog by remember { mutableStateOf(false) }
     var showEdgeCustomizerSheet by remember { mutableStateOf(false) }
     var showPrivacySheet by remember { mutableStateOf(false) }
     var showQuickGuide by remember { mutableStateOf(false) }
+    var showOnboarding by remember { mutableStateOf(false) }
     var autoOpenedOnboarding by remember { mutableStateOf(false) }
+    var showWhatsNew by remember { mutableStateOf(false) }
+    var checkedWhatsNew by remember { mutableStateOf(false) }
+    var showRatingPrompt by remember { mutableStateOf(false) }
+    var checkedRatingPrompt by remember { mutableStateOf(false) }
     var showRecordAudioRationale by remember { mutableStateOf(false) }
     var showOverlayRationale by remember { mutableStateOf(false) }
 
+    val anyOverlayOpen = showPresetSheet || showAutoEqSheet || showBluetoothSheet || showPerAppSheet ||
+        showSleepTimerSheet || showOemBatteryGuide || showSaveDialog || showSubmitCommunityDialog ||
+        editTarget != null || deleteConfirmTarget != null || shareTarget != null ||
+        showImportEqProDialog || showPasteAutoEqDialog || showEdgeCustomizerSheet ||
+        showPrivacySheet || showQuickGuide || showOnboarding || showWhatsNew ||
+        showRatingPrompt || showRecordAudioRationale || showOverlayRationale
+
+    // Predictive Back navigation handler (Android 14-17+)
+    BackHandler(enabled = anyOverlayOpen) {
+        when {
+            showRecordAudioRationale -> showRecordAudioRationale = false
+            showOverlayRationale -> showOverlayRationale = false
+            showSubmitCommunityDialog -> showSubmitCommunityDialog = false
+            showSaveDialog -> showSaveDialog = false
+            editTarget != null -> editTarget = null
+            deleteConfirmTarget != null -> deleteConfirmTarget = null
+            shareTarget != null -> shareTarget = null
+            showImportEqProDialog -> showImportEqProDialog = false
+            showPasteAutoEqDialog -> showPasteAutoEqDialog = false
+            showOemBatteryGuide -> showOemBatteryGuide = false
+            showQuickGuide -> showQuickGuide = false
+            showRatingPrompt -> {
+                app.engagementPrefs.snoozeRatingPrompt()
+                showRatingPrompt = false
+            }
+            showWhatsNew -> {
+                app.engagementPrefs.markWhatsNewSeen()
+                showWhatsNew = false
+            }
+            showOnboarding -> {
+                showOnboarding = false
+                if (!state.config.hasCompletedOnboarding) viewModel.completeOnboarding()
+            }
+            showPresetSheet -> showPresetSheet = false
+            showAutoEqSheet -> showAutoEqSheet = false
+            showBluetoothSheet -> showBluetoothSheet = false
+            showPerAppSheet -> showPerAppSheet = false
+            showSleepTimerSheet -> showSleepTimerSheet = false
+            showEdgeCustomizerSheet -> showEdgeCustomizerSheet = false
+            showPrivacySheet -> showPrivacySheet = false
+        }
+    }
+
     LaunchedEffect(state.config.hasCompletedOnboarding) {
         if (!state.config.hasCompletedOnboarding && !autoOpenedOnboarding) {
-            showQuickGuide = true
+            showOnboarding = true
             autoOpenedOnboarding = true
-        } else if (state.config.hasCompletedOnboarding && autoOpenedOnboarding) {
-            showQuickGuide = false
+        } else if (state.config.hasCompletedOnboarding) {
+            if (autoOpenedOnboarding) showOnboarding = false
+            if (!checkedWhatsNew) {
+                checkedWhatsNew = true
+                if (app.engagementPrefs.shouldShowWhatsNewForUpdate3()) {
+                    showWhatsNew = true
+                }
+            }
+            if (!checkedRatingPrompt && !showWhatsNew) {
+                checkedRatingPrompt = true
+                if (app.engagementPrefs.shouldShowRatingPrompt(onboardingCompleted = true)) {
+                    showRatingPrompt = true
+                }
+            }
         }
     }
 
@@ -141,6 +241,7 @@ fun EquiliserScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(PaddingValues(bottom = innerPadding.calculateBottomPadding()))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -151,6 +252,7 @@ fun EquiliserScreen(
                     dspEnabled = state.config.dspEnabled,
                     permanentBackgroundMode = state.config.permanentBackgroundMode,
                     isCallActive = state.isCallActive && state.config.callClarityEnabled,
+                    karaokeActive = state.config.dspEnabled && state.config.karaokeVocalRemoverEnabled,
                     uiSoundsEnabled = !isMediaMuted,
                     outputProfile = state.connectedOutput.profile,
                     outputDeviceName = state.connectedOutput.deviceName,
@@ -184,6 +286,7 @@ fun EquiliserScreen(
                 PresetAndOutputCard(
                     allPresets = state.allPresets,
                     activePreset = state.activePreset,
+                    favoritePresetIds = state.config.favoritePresetIds,
                     activeAutoEqLabel = state.activeAutoEqProfile?.let { "${it.brand} ${it.model}" },
                     isModified = state.config.isModifiedFromPreset,
                     autoGenrePresetMode = state.config.autoGenrePresetMode,
@@ -192,9 +295,23 @@ fun EquiliserScreen(
                     autoPreviewOnTap = state.config.autoPreviewOnPresetTap,
                     isPreviewPlaying = state.isPreviewPlaying,
                     outputDeviceName = state.connectedOutput.deviceName,
+                    activePerAppName = state.activePerAppOverride?.appName,
+                    hasActiveBtBinding = state.config.activeBoundBluetoothKey != null,
                     onSelectPreset = {
                         viewModel.playUiTap(view)
                         viewModel.selectPreset(it)
+                    },
+                    onToggleFavoriteActive = { id ->
+                        viewModel.playUiTap(view)
+                        viewModel.toggleFavoritePreset(id)
+                    },
+                    onShareActivePreset = { preset ->
+                        viewModel.playUiTap(view)
+                        shareTarget = preset
+                    },
+                    onEditActiveCustomPreset = { preset ->
+                        viewModel.playUiTap(view)
+                        editTarget = preset
                     },
                     onToggleAutoGenreMode = { enabled ->
                         viewModel.playUiTap(view)
@@ -217,6 +334,12 @@ fun EquiliserScreen(
                     },
                     onOpenManager = {
                         viewModel.playUiTap(view)
+                        presetSheetInitialTab = PresetCategoryTab.ALL
+                        showPresetSheet = true
+                    },
+                    onOpenCommunityHub = {
+                        viewModel.playUiTap(view)
+                        presetSheetInitialTab = PresetCategoryTab.COMMUNITY
                         showPresetSheet = true
                     },
                     onOpenAutoEq = {
@@ -231,6 +354,20 @@ fun EquiliserScreen(
                         viewModel.playUiTap(view)
                         viewModel.setAutoDeviceSwitch(it)
                     }
+                )
+
+                HomeQuickSlidersCard(
+                    dspEnabled = state.config.dspEnabled,
+                    bassBoostPercent = state.config.bassBoostPercent,
+                    preampDb = state.config.preampDb,
+                    effectivePreampDb = state.effectivePreampDb,
+                    autoPreamp = state.config.autoPreamp,
+                    sleepTimerState = state.sleepTimerState,
+                    onBassBoostChange = { viewModel.setBassBoostPercent(it) },
+                    onPreampChange = { viewModel.setPreampDb(it) },
+                    onToggleAutoPreamp = { viewModel.setAutoPreamp(it) },
+                    onOpenSleepTimer = { showSleepTimerSheet = true },
+                    onUiTap = { viewModel.playUiTap(it) }
                 )
 
                 BackgroundThemeCard(
@@ -323,7 +460,10 @@ fun EquiliserScreen(
                     autoEqProfileId = state.config.autoEqProfileId,
                     subBassPunchPercent = state.config.subBassPunchPercent,
                     fidelityEnhancerPercent = state.config.fidelityEnhancerPercent,
-                    nightModeEnabled = state.config.nightModeEnabled
+                    nightModeEnabled = state.config.nightModeEnabled,
+                    karaokeVocalRemoverEnabled = state.config.karaokeVocalRemoverEnabled,
+                    karaokeStrengthPercent = state.config.karaokeStrengthPercent,
+                    visualizerFrameFlow = viewModel.visualizerFrame
                 )
 
                 EqualizerBandsSection(
@@ -353,6 +493,9 @@ fun EquiliserScreen(
                     subBassPunchPercent = state.config.subBassPunchPercent,
                     fidelityEnhancerPercent = state.config.fidelityEnhancerPercent,
                     nightModeEnabled = state.config.nightModeEnabled,
+                    karaokeVocalRemoverEnabled = state.config.karaokeVocalRemoverEnabled,
+                    karaokeStrengthPercent = state.config.karaokeStrengthPercent,
+                    currentLanguageTag = viewModel.currentAppLanguageTag(),
                     orbit3dEnabled = state.config.orbit3dEnabled,
                     orbit3dSpeedHz = state.config.orbit3dSpeedHz,
                     orbit3dDepthPercent = state.config.orbit3dDepthPercent,
@@ -363,6 +506,16 @@ fun EquiliserScreen(
                     callClarityEnabled = state.config.callClarityEnabled,
                     isCallActive = state.isCallActive,
                     isBatteryUnrestricted = state.permissions.isBatteryUnrestricted,
+                    hasReadPhoneState = state.permissions.hasReadPhoneState,
+                    volumeBoostDb = state.config.volumeBoostDb,
+                    smartIdleTimeoutMinutes = state.config.smartIdleTimeoutMinutes,
+                    isIdleAutoSuspended = state.isIdleAutoSuspended,
+                    bluetoothAutoPresetEnabled = state.config.bluetoothAutoPresetEnabled,
+                    bluetoothBindingCount = state.config.bluetoothBindings.size,
+                    activeBoundBluetoothKey = state.config.activeBoundBluetoothKey,
+                    perAppEqEnabled = state.config.perAppEqEnabled,
+                    perAppBindingCount = state.config.perAppProfiles.size,
+                    activePerAppOverride = state.activePerAppOverride,
                     activeSessions = state.activeSessions,
                     engineStatus = state.engineStatus,
                     onOpenAutoEqPicker = { showAutoEqSheet = true },
@@ -373,10 +526,17 @@ fun EquiliserScreen(
                     onSubBassPunchChange = { viewModel.setSubBassPunchPercent(it) },
                     onFidelityEnhancerChange = { viewModel.setFidelityEnhancerPercent(it) },
                     onNightModeChange = { viewModel.setNightModeEnabled(it) },
+                    onKaraokeVocalRemoverChange = { viewModel.setKaraokeVocalRemoverEnabled(it) },
+                    onKaraokeStrengthChange = { viewModel.setKaraokeStrengthPercent(it) },
+                    onSelectLanguageTag = { tag -> viewModel.setAppLanguageTag(tag) },
+                    onOpenWhatsNew = { showWhatsNew = true },
+                    onRateApp = { onLaunchInAppReview() },
+                    onReplayOnboarding = { showOnboarding = true },
                     onPreampChange = { viewModel.setPreampDb(it) },
                     onAutoPreampChange = { viewModel.setAutoPreamp(it) },
                     onLimiterChange = { viewModel.setLimiterEnabled(it) },
                     onMbcChange = { viewModel.setMbcEnabled(it) },
+                    onVolumeBoostChange = { viewModel.setVolumeBoostDb(it) },
                     onBassBoostChange = { viewModel.setBassBoostPercent(it) },
                     onVirtualizerChange = { viewModel.setVirtualizerPercent(it) },
                     onOrbit3dEnabledChange = { viewModel.setOrbit3dEnabled(it) },
@@ -386,8 +546,19 @@ fun EquiliserScreen(
                     onAttachGlobalMixChange = { viewModel.setAttachGlobalMix(it) },
                     onPermanentBackgroundChange = { viewModel.setPermanentBackgroundMode(context, it) },
                     onUltraLowBatteryChange = { viewModel.setUltraLowBatteryMode(it) },
+                    onSmartIdleTimeoutChange = { viewModel.setSmartIdleTimeoutMinutes(it) },
                     onCallClarityChange = { viewModel.setCallClarityEnabled(it) },
+                    onRequestPhoneStatePermission = onRequestPhoneStatePermission,
                     onRequestBatteryWhitelist = { viewModel.requestBatteryOptimizationWhitelist(context) },
+                    onOpenOemBatteryGuide = { showOemBatteryGuide = true },
+                    onOpenBluetoothRules = {
+                        viewModel.refreshPairedBluetoothDevices(context)
+                        showBluetoothSheet = true
+                    },
+                    onOpenPerAppRules = {
+                        viewModel.loadInstalledAppsAsync(context)
+                        showPerAppSheet = true
+                    },
                     onUiTap = { viewModel.playUiTap(it) }
                 )
 
@@ -407,15 +578,31 @@ fun EquiliserScreen(
         PresetManagerSheet(
             allPresets = state.allPresets,
             activePresetId = state.config.activePresetId,
+            activeAutoEqProfileId = state.config.autoEqProfileId,
+            favoritePresetIds = state.config.favoritePresetIds,
+            communityPresets = communityPresets,
+            communityIsOnline = communityIsOnline,
+            initialTab = presetSheetInitialTab,
             onDismiss = { showPresetSheet = false },
             onSelectPreset = { viewModel.selectPreset(it) },
-            onOpenSaveNewDialog = { showSaveDialog = true },
-            onRenamePreset = { preset -> renameTarget = preset },
-            onDuplicatePreset = { id -> viewModel.duplicatePreset(id) },
-            onDeletePreset = { id -> viewModel.deletePreset(id) },
-            onOpenAutoEqCatalog = {
+            onToggleFavorite = { viewModel.toggleFavoritePreset(it) },
+            onSelectAutoEqProfile = { viewModel.setAutoEqProfile(it) },
+            onImportAutoEqAsPreset = { profile -> viewModel.importAutoEqProfileAsPreset(profile) },
+            onRefreshCommunity = { viewModel.loadCommunityPresets(forceRefresh = true) },
+            onToggleCommunityUpvote = { id -> viewModel.toggleCommunityUpvote(id) },
+            onApplyAndSaveCommunityPreset = { item -> viewModel.applyAndSaveCommunityPreset(item) },
+            onOpenSubmitCommunityDialog = {
                 showPresetSheet = false
-                showAutoEqSheet = true
+                showSubmitCommunityDialog = true
+            },
+            onOpenSaveNewDialog = { showSaveDialog = true },
+            onEditCustomPreset = { preset -> editTarget = preset },
+            onDuplicatePreset = { id -> viewModel.duplicatePreset(id) },
+            onRequestDeletePreset = { preset -> deleteConfirmTarget = preset },
+            onSharePreset = { preset -> shareTarget = preset },
+            onOpenImportEqProDialog = {
+                showPresetSheet = false
+                showImportEqProDialog = true
             },
             onPickAutoEqFile = {
                 showPresetSheet = false
@@ -429,6 +616,10 @@ fun EquiliserScreen(
                 showPresetSheet = false
                 onCreateBackupJson()
             },
+            onShareBackupJson = {
+                showPresetSheet = false
+                viewModel.shareFullBackupFile(context)
+            },
             onImportBackupJson = {
                 showPresetSheet = false
                 onOpenBackupJson()
@@ -437,32 +628,142 @@ fun EquiliserScreen(
         )
     }
 
+    if (showSleepTimerSheet) {
+        SleepTimerSheet(
+            sleepTimerState = state.sleepTimerState,
+            quickTileTapMode = state.config.quickTileTapMode,
+            onStartTimerMinutes = { mins -> viewModel.startSleepTimerMinutes(mins) },
+            onExtendTimerMinutes = { extra -> viewModel.extendSleepTimerMinutes(extra) },
+            onCancelTimer = { viewModel.cancelSleepTimer() },
+            onQuickTileModeChange = { mode -> viewModel.setQuickTileTapMode(mode) },
+            onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+
     if (showAutoEqSheet) {
         AutoEqCatalogSheet(
             activeProfileId = state.config.autoEqProfileId,
             onDismiss = { showAutoEqSheet = false },
-            onSelectProfile = { viewModel.setAutoEqProfile(it) }
+            onSelectProfile = { viewModel.setAutoEqProfile(it) },
+            onImportAsPreset = { profile -> viewModel.importAutoEqProfileAsPreset(profile) }
+        )
+    }
+
+    if (showBluetoothSheet) {
+        BluetoothAutoPresetSheet(
+            enabled = state.config.bluetoothAutoPresetEnabled,
+            hasBluetoothPermission = state.permissions.hasBluetoothConnect,
+            pairedDevices = state.pairedBluetoothDevices,
+            bindings = state.config.bluetoothBindings,
+            allPresets = state.allPresets,
+            activeBoundKey = state.config.activeBoundBluetoothKey,
+            onToggleEnabled = { viewModel.setBluetoothAutoPresetEnabled(it) },
+            onRequestBluetoothPermission = onRequestBluetoothPermission,
+            onRefreshDevices = { viewModel.refreshPairedBluetoothDevices(context) },
+            onSaveBinding = { addr, name, presetId, aeId ->
+                viewModel.saveBluetoothBinding(addr, name, presetId, aeId)
+            },
+            onDeleteBinding = { key -> viewModel.deleteBluetoothBinding(key) },
+            onDismiss = { showBluetoothSheet = false }
+        )
+    }
+
+    if (showPerAppSheet) {
+        PerAppEqSheet(
+            enabled = state.config.perAppEqEnabled,
+            hasUsageStatsPermission = state.permissions.hasUsageStats,
+            installedApps = state.installedApps,
+            bindings = state.config.perAppProfiles,
+            activeOverride = state.activePerAppOverride,
+            allPresets = state.allPresets,
+            onToggleEnabled = { viewModel.setPerAppEqEnabled(it) },
+            onOpenUsageAccessSettings = { viewModel.openUsageAccessSettings(context) },
+            onSaveAppProfile = { pkg, appName, presetId ->
+                viewModel.savePerAppProfile(pkg, appName, presetId)
+            },
+            onDeleteAppProfile = { pkg -> viewModel.deletePerAppProfile(pkg) },
+            onDismiss = { showPerAppSheet = false }
+        )
+    }
+
+    if (showOemBatteryGuide) {
+        OemBatteryExemptionDialog(
+            isBatteryUnrestricted = state.permissions.isBatteryUnrestricted,
+            onRequestDirectExemption = { viewModel.requestBatteryOptimizationWhitelist(context) },
+            onOpenAppSettings = { viewModel.openAppDetailsSettings(context) },
+            onDismiss = { showOemBatteryGuide = false }
+        )
+    }
+
+    state.pendingUnsafeVolumeBoostDb?.let { pendingDb ->
+        VolumeBoostSafetyWarningDialog(
+            targetDb = pendingDb,
+            onConfirm = { viewModel.confirmUnsafeVolumeBoost() },
+            onCancel = { viewModel.dismissUnsafeVolumeBoost() }
         )
     }
 
     if (showSaveDialog) {
-        val baseName = state.activePreset?.name?.let { "$it Custom" } ?: "Custom Studio Curve"
-        SaveOrRenamePresetDialog(
-            title = "Save Custom Preset",
+        val baseName = state.activePreset?.name
+            ?.substringBefore(" (")
+            ?.let { "$it Custom" }
+            ?: "Custom Studio Curve"
+        CreateCustomPresetDialog(
             initialName = baseName,
-            confirmText = "Save",
+            currentConfig = state.config,
             onDismiss = { showSaveDialog = false },
-            onConfirm = { name -> viewModel.saveAsCustomPreset(name) }
+            onConfirmCreate = { name, subtitle, pinAsFavorite ->
+                viewModel.saveCustomPresetFull(name, subtitle, pinAsFavorite)
+            }
         )
     }
 
-    renameTarget?.let { target ->
-        SaveOrRenamePresetDialog(
-            title = "Rename Preset",
-            initialName = target.name,
-            confirmText = "Rename",
-            onDismiss = { renameTarget = null },
-            onConfirm = { newName -> viewModel.renamePreset(target.id, newName) }
+    editTarget?.let { target ->
+        EditCustomPresetDialog(
+            preset = target,
+            isCurrentlyActivePreset = target.id == state.config.activePresetId,
+            isLiveCurveModified = state.config.isModifiedFromPreset,
+            isPinnedFavorite = target.id in state.config.favoritePresetIds,
+            currentConfig = state.config,
+            onDismiss = { editTarget = null },
+            onConfirmEdit = { newName, newSubtitle, overwrite, pinFav, preamp, bass, virt ->
+                viewModel.updateCustomPresetFull(
+                    presetId = target.id,
+                    newName = newName,
+                    newSubtitle = newSubtitle,
+                    overwriteWithCurrentDspState = overwrite,
+                    pinAsFavorite = pinFav,
+                    preampDb = preamp,
+                    bassBoostPercent = bass,
+                    virtualizerPercent = virt
+                )
+            }
+        )
+    }
+
+    deleteConfirmTarget?.let { target ->
+        DeletePresetConfirmDialog(
+            preset = target,
+            onDismiss = { deleteConfirmTarget = null },
+            onConfirmDelete = { viewModel.deletePreset(target.id) }
+        )
+    }
+
+    shareTarget?.let { target ->
+        SharePresetDialog(
+            preset = target,
+            onShareEqProFile = { p -> viewModel.sharePresetAsEqProFile(context, p) },
+            onShareDeepLinkText = { p -> viewModel.sharePresetAsDeepLinkText(context, p) },
+            onCopiedCode = { viewModel.showBanner("Copied shareable eqpro:// preset link") },
+            onDismiss = { shareTarget = null }
+        )
+    }
+
+    if (showImportEqProDialog) {
+        ImportEqProOrCodeDialog(
+            onPickEqProFile = onPickEqProFile,
+            onImportCodeOrJson = { raw -> viewModel.importEqProOrCodeFromText(raw) },
+            onDismiss = { showImportEqProDialog = false }
         )
     }
 
@@ -529,6 +830,79 @@ fun EquiliserScreen(
         )
     }
 
+    if (showOnboarding) {
+        AnimatedOnboardingDialog(
+            activePresetId = state.config.activePresetId,
+            isPreviewPlaying = state.isPreviewPlaying,
+            hasRecordAudioPermission = state.permissions.hasRecordAudio,
+            hasPostNotificationsPermission = state.permissions.hasPostNotifications,
+            hasBluetoothPermission = state.permissions.hasBluetoothConnect,
+            onSelectLiveTestPreset = { presetId ->
+                viewModel.playUiTap(view)
+                viewModel.selectPreset(presetId)
+                if (!state.isPreviewPlaying) {
+                    viewModel.triggerPresetPreview()
+                }
+            },
+            onTogglePreviewSound = {
+                viewModel.playUiTap(view)
+                if (state.isPreviewPlaying) viewModel.stopPresetPreview() else viewModel.triggerPresetPreview()
+            },
+            onRequestRecordAudioPermission = onRequestRecordAudioPermission,
+            onRequestPostNotificationsPermission = onRequestPostNotificationsPermission,
+            onRequestBluetoothPermission = onRequestBluetoothPermission,
+            onComplete = {
+                viewModel.playUiTap(view)
+                viewModel.stopPresetPreview()
+                showOnboarding = false
+                if (!state.config.hasCompletedOnboarding) {
+                    viewModel.completeOnboarding()
+                }
+                if (app.engagementPrefs.shouldShowWhatsNewForUpdate3()) {
+                    checkedWhatsNew = true
+                    showWhatsNew = true
+                }
+            }
+        )
+    }
+
+    if (showWhatsNew) {
+        WhatsNewUpdate3Sheet(
+            onDismiss = {
+                viewModel.playUiTap(view)
+                app.engagementPrefs.markWhatsNewSeen()
+                showWhatsNew = false
+            }
+        )
+    }
+
+    if (showRatingPrompt) {
+        DelayedRatingPromptDialog(
+            onRateNow = {
+                showRatingPrompt = false
+                onLaunchInAppReview()
+            },
+            onRemindLater = {
+                app.engagementPrefs.snoozeRatingPrompt()
+                showRatingPrompt = false
+            },
+            onNoThanks = {
+                app.engagementPrefs.markRatingCompletedOrDismissed()
+                showRatingPrompt = false
+            }
+        )
+    }
+
+    if (showSubmitCommunityDialog) {
+        SubmitCommunityPresetDialog(
+            defaultName = state.activePreset?.name ?: "My Studio Curve",
+            onDismiss = { showSubmitCommunityDialog = false },
+            onSubmit = { name, author ->
+                viewModel.submitCurrentPresetToCommunity(context, name, author)
+            }
+        )
+    }
+
     if (showRecordAudioRationale) {
         RecordAudioRationaleDialog(
             onDismiss = { showRecordAudioRationale = false },
@@ -576,6 +950,7 @@ private fun HeaderBar(
     dspEnabled: Boolean,
     permanentBackgroundMode: Boolean,
     isCallActive: Boolean,
+    karaokeActive: Boolean = false,
     uiSoundsEnabled: Boolean,
     outputProfile: OutputDeviceProfile,
     outputDeviceName: String,
@@ -585,6 +960,8 @@ private fun HeaderBar(
     onToggleDsp: () -> Unit
 ) {
     val tokens = LocalEquiliserTokens.current
+    val reducedMotion = rememberReducedMotionEnabled()
+    val powerInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -593,7 +970,7 @@ private fun HeaderBar(
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "EQUILISER PRO",
+                    text = stringResource(R.string.app_title_upper),
                     style = MaterialTheme.typography.titleLarge,
                     color = tokens.textPrimary
                 )
@@ -603,6 +980,7 @@ private fun HeaderBar(
                         .background(
                             color = when {
                                 isCallActive -> Color(0xFF00E676).copy(alpha = 0.18f)
+                                karaokeActive -> AccentAmber.copy(alpha = 0.20f)
                                 dspEnabled -> tokens.accentSecondary.copy(alpha = 0.16f)
                                 else -> tokens.elevatedSurface
                             },
@@ -612,14 +990,16 @@ private fun HeaderBar(
                 ) {
                     Text(
                         text = when {
-                            isCallActive -> "CALL CLARITY ON"
-                            !dspEnabled -> "BYPASSED"
-                            permanentBackgroundMode -> "SILENT 0-NOTIF BG"
-                            else -> "ZERO-NOTIF DSP ON"
+                            isCallActive -> stringResource(R.string.status_call_clarity_on)
+                            karaokeActive -> stringResource(R.string.status_karaoke_on)
+                            !dspEnabled -> stringResource(R.string.status_bypassed)
+                            permanentBackgroundMode -> stringResource(R.string.status_silent_bg)
+                            else -> stringResource(R.string.status_dsp_on)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = when {
                             isCallActive -> Color(0xFF00E676)
+                            karaokeActive -> AccentAmber
                             dspEnabled -> tokens.accentSecondary
                             else -> tokens.textMuted
                         },
@@ -658,7 +1038,7 @@ private fun HeaderBar(
                     border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = "? Quick Guide",
+                        text = stringResource(R.string.btn_quick_guide),
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.accentPrimary,
                         fontWeight = FontWeight.SemiBold,
@@ -687,7 +1067,7 @@ private fun HeaderBar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = if (uiSoundsEnabled) AppIcons.VolumeUp else AppIcons.VolumeOff,
-                        contentDescription = if (uiSoundsEnabled) "Mute tactile pop sounds" else "Enable tactile pop sounds",
+                        contentDescription = stringResource(if (uiSoundsEnabled) R.string.cd_mute_sounds else R.string.cd_enable_sounds),
                         tint = if (uiSoundsEnabled) tokens.accentSecondary else tokens.textMuted,
                         modifier = Modifier.size(19.dp)
                     )
@@ -706,7 +1086,7 @@ private fun HeaderBar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = AppIcons.Shield,
-                        contentDescription = "Privacy & Security Status",
+                        contentDescription = stringResource(R.string.cd_privacy_security),
                         tint = tokens.accentPrimary,
                         modifier = Modifier.size(19.dp)
                     )
@@ -716,8 +1096,13 @@ private fun HeaderBar(
             Surface(
                 modifier = Modifier
                     .size(46.dp)
+                    .springPressScale(powerInteraction, pressedScale = 0.90f, reducedMotion = reducedMotion)
                     .clip(CircleShape)
-                    .clickable(onClick = onToggleDsp),
+                    .clickable(
+                        interactionSource = powerInteraction,
+                        indication = null,
+                        onClick = onToggleDsp
+                    ),
                 color = if (dspEnabled) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.cardSurface,
                 shape = CircleShape,
                 border = BorderStroke(
@@ -728,7 +1113,7 @@ private fun HeaderBar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = AppIcons.PowerSettingsNew,
-                        contentDescription = "Toggle DSP Engine",
+                        contentDescription = stringResource(R.string.cd_toggle_dsp),
                         tint = if (dspEnabled) tokens.accentPrimary else tokens.textMuted,
                         modifier = Modifier.size(24.dp)
                     )
@@ -821,6 +1206,7 @@ private fun DolbyConflictCard(
 private fun PresetAndOutputCard(
     allPresets: List<EqPreset>,
     activePreset: EqPreset?,
+    favoritePresetIds: List<String>,
     activeAutoEqLabel: String?,
     isModified: Boolean,
     autoGenrePresetMode: Boolean,
@@ -829,16 +1215,27 @@ private fun PresetAndOutputCard(
     autoPreviewOnTap: Boolean,
     isPreviewPlaying: Boolean,
     outputDeviceName: String,
+    activePerAppName: String? = null,
+    hasActiveBtBinding: Boolean = false,
     onSelectPreset: (String) -> Unit,
+    onToggleFavoriteActive: (String) -> Unit,
+    onShareActivePreset: (EqPreset) -> Unit,
+    onEditActiveCustomPreset: (EqPreset) -> Unit,
     onToggleAutoGenreMode: (Boolean) -> Unit,
     onTriggerOrStopPreview: () -> Unit,
     onToggleAutoPreview: (Boolean) -> Unit,
     onOpenManager: () -> Unit,
+    onOpenCommunityHub: () -> Unit = {},
     onOpenAutoEq: () -> Unit,
     onQuickSave: () -> Unit,
     onToggleAutoDevice: (Boolean) -> Unit
 ) {
     val tokens = LocalEquiliserTokens.current
+    val reducedMotion = rememberReducedMotionEnabled()
+    val favoriteSet = remember(favoritePresetIds) { favoritePresetIds.toSet() }
+    val orderedPresets = remember(allPresets, favoriteSet) {
+        allPresets.sortedByDescending { it.id in favoriteSet }
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = tokens.cardSurface,
@@ -857,13 +1254,18 @@ private fun PresetAndOutputCard(
                         .clickable(onClick = onOpenManager)
                 ) {
                     Text(
-                        text = if (autoGenrePresetMode) {
-                            "SMART AUTO PRESET • 8-GENRE LIVE MATCH"
-                        } else {
-                            "PRO AUDIOPHILE PRESETS (${allPresets.size})"
+                        text = when {
+                            activePerAppName != null -> stringResource(R.string.label_per_app_auto, activePerAppName)
+                            hasActiveBtBinding -> stringResource(R.string.label_bt_auto_active)
+                            autoGenrePresetMode -> adaptiveModeLabel.uppercase()
+                            else -> stringResource(R.string.label_pro_presets, allPresets.size)
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (autoGenrePresetMode) tokens.accentSecondary else tokens.textMuted
+                        color = if (activePerAppName != null || hasActiveBtBinding || autoGenrePresetMode) {
+                            tokens.accentSecondary
+                        } else {
+                            tokens.textMuted
+                        }
                     )
                     val baseTitle = activePreset?.name ?: "Custom Profile"
                     val title = when {
@@ -871,12 +1273,47 @@ private fun PresetAndOutputCard(
                         isModified -> "$baseTitle • Edited"
                         else -> baseTitle
                     }
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.accentPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = tokens.accentPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (activePreset != null) {
+                            val isPinned = activePreset.id in favoriteSet
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (isPinned) AppIcons.Star else AppIcons.StarOutline,
+                                contentDescription = if (isPinned) "Unpin Favorite" else "Pin Favorite",
+                                tint = if (isPinned) AccentAmber else tokens.textMuted,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { onToggleFavoriteActive(activePreset.id) }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = AppIcons.Share,
+                                contentDescription = "Share Active Preset (.eqpro)",
+                                tint = tokens.accentSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onShareActivePreset(activePreset) }
+                            )
+                            if (!activePreset.isBuiltIn) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = AppIcons.Edit,
+                                    contentDescription = "Edit Custom Preset",
+                                    tint = tokens.accentPrimary,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onEditActiveCustomPreset(activePreset) }
+                                )
+                            }
+                        }
+                    }
                     val subtitleText = when {
                         activeAutoEqLabel != null -> "AutoEQ: $activeAutoEqLabel"
                         autoGenrePresetMode -> activePreset?.subtitle ?: "Listening to spectral balance • 2-tick dwell + sticky lock"
@@ -971,7 +1408,7 @@ private fun PresetAndOutputCard(
                     onClick = { onToggleAutoGenreMode(!autoGenrePresetMode) },
                     label = {
                         Text(
-                            text = "Smart Auto-Adaptive",
+                            text = stringResource(R.string.chip_smart_auto),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -990,14 +1427,40 @@ private fun PresetAndOutputCard(
                     )
                 )
 
-                allPresets.forEach { preset ->
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenCommunityHub,
+                    label = {
+                        Text(
+                            text = "🌐 " + stringResource(R.string.btn_community),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = tokens.elevatedSurface,
+                        labelColor = tokens.accentSecondary
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = false,
+                        borderColor = tokens.accentSecondary.copy(alpha = 0.45f)
+                    )
+                )
+
+                orderedPresets.forEach { preset ->
                     val selected = preset.id == activePreset?.id
+                    val isFav = preset.id in favoriteSet
+                    val chipInteraction = remember(preset.id) { MutableInteractionSource() }
                     FilterChip(
                         selected = selected,
                         onClick = { onSelectPreset(preset.id) },
+                        interactionSource = chipInteraction,
+                        modifier = Modifier.springPressScale(chipInteraction, pressedScale = 0.94f, reducedMotion = reducedMotion),
                         label = {
+                            val shortName = preset.name.substringBefore(" (")
                             Text(
-                                text = preset.name.substringBefore(" ("),
+                                text = if (isFav) "★ $shortName" else shortName,
                                 style = MaterialTheme.typography.labelSmall
                             )
                         },
@@ -1047,7 +1510,7 @@ private fun PresetAndOutputCard(
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (isPreviewPlaying) "Stop Preview" else "Preview Sound (2.5s)",
+                            text = stringResource(if (isPreviewPlaying) R.string.btn_stop_preview else R.string.btn_preview_sound),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isPreviewPlaying) tokens.accentSecondary else tokens.accentPrimary,
                             fontWeight = FontWeight.Bold
@@ -1057,7 +1520,7 @@ private fun PresetAndOutputCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Auto-Preview",
+                        text = stringResource(R.string.label_auto_preview),
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary
                     )
@@ -1085,13 +1548,13 @@ private fun PresetAndOutputCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Auto-Select Preset by Song / Audio",
+                        text = stringResource(R.string.title_auto_genre),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (autoGenrePresetMode) tokens.accentPrimary else tokens.textPrimary,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Analyzes de-biased pre-EQ spectrum to balance bass, vocals & highs",
+                        text = stringResource(R.string.subtitle_auto_genre),
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary
                     )
@@ -1117,7 +1580,7 @@ private fun PresetAndOutputCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Auto-Switch Profile by Output ($outputDeviceName)",
+                    text = stringResource(R.string.title_auto_device, outputDeviceName),
                     style = MaterialTheme.typography.labelSmall,
                     color = tokens.textSecondary,
                     modifier = Modifier.weight(1f)

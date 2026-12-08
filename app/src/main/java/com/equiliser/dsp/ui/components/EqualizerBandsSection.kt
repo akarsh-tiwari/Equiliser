@@ -44,8 +44,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.equiliser.dsp.R
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.EqStageMode
@@ -94,7 +96,7 @@ fun EqualizerBandsSection(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "10-BAND PARAMETRIC + GRAPHIC EQ",
+                        text = stringResource(R.string.header_10_band_eq),
                         style = MaterialTheme.typography.labelMedium,
                         color = tokens.textPrimary,
                         fontWeight = FontWeight.Bold
@@ -110,7 +112,7 @@ fun EqualizerBandsSection(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Flat 0 dB",
+                        text = stringResource(R.string.btn_reset_flat),
                         style = MaterialTheme.typography.labelMedium,
                         color = tokens.textSecondary
                     )

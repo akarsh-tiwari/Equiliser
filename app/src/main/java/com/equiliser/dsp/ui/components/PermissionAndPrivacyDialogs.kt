@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,8 +31,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.equiliser.dsp.BuildConfig
+import com.equiliser.dsp.R
 import com.equiliser.dsp.security.IntegrityReport
 import com.equiliser.dsp.ui.theme.AccentEmerald
 import com.equiliser.dsp.ui.theme.AppIcons
@@ -158,6 +162,7 @@ fun PrivacyAndSecuritySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -183,7 +188,11 @@ fun PrivacyAndSecuritySheet(
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = "Offline-first DSP • AndroidKeyStore AES-256-GCM",
+                            text = "Equiliser Pro " + stringResource(
+                                R.string.label_version_format,
+                                BuildConfig.VERSION_NAME,
+                                BuildConfig.VERSION_CODE
+                            ) + " • AES-256-GCM",
                             style = MaterialTheme.typography.labelSmall,
                             color = AccentEmerald
                         )
@@ -290,7 +299,7 @@ fun PrivacyAndSecuritySheet(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "• Zero Data Collection: Equiliser Pro holds no android.permission.INTERNET, zero ad SDKs, and zero telemetry.",
+                        text = "• Zero Data Collection: 100% offline DSP engine with zero ad SDKs and zero telemetry. Network access is used strictly to refresh optional public Community Presets JSON.",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary
                     )

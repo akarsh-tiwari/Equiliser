@@ -6,19 +6,21 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.equiliser.dsp.security.RuntimeIntegrityGuard
 import com.equiliser.dsp.service.EquiliserDspService
@@ -28,7 +30,7 @@ import com.equiliser.dsp.ui.theme.resolveThemeTokens
 import com.equiliser.dsp.viewmodel.EquiliserViewModel
 import kotlin.system.exitProcess
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
 
     private val viewModel: EquiliserViewModel by viewModels()
 
@@ -40,6 +42,35 @@ class MainActivity : ComponentActivity() {
             viewModel.showBanner("Live hardware FFT audio capture enabled")
         } else {
             viewModel.showBanner("Using EQ-reactive visualizer pulse")
+        }
+    }
+
+    private val bluetoothConnectPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshEnvironment(this)
+        if (granted) {
+            viewModel.showBanner("Bluetooth device list access enabled")
+        } else {
+            viewModel.showBanner("Bluetooth auto-preset can still match by device name")
+        }
+    }
+
+    private val phoneStatePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshEnvironment(this)
+        if (granted) {
+            viewModel.showBanner("Telephony Call Clarity trigger enabled")
+        }
+    }
+
+    private val postNotificationsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshEnvironment(this)
+        if (granted) {
+            viewModel.showBanner("Background DSP anchor permission enabled")
         }
     }
 
@@ -70,15 +101,24 @@ class MainActivity : ComponentActivity() {
         }
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK)
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+
+        // Ensure edge-to-edge WindowInsets dispatch cleanly on Android 9 through Android 16/17+
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
+            ViewCompat.onApplyWindowInsets(v, insets)
+        }
 
         val app = application as EquiliserApp
         if (!BuildConfig.DEBUG && RuntimeIntegrityGuard.verify(this).isCompromised) {
             finishAffinity()
             exitProcess(0)
+        }
+
+        if (savedInstanceState == null) {
+            app.engagementPrefs.recordAppLaunch()
         }
 
         app.ensureSessionActive()
@@ -88,7 +128,7 @@ class MainActivity : ComponentActivity() {
         }
         EquiliserDspService.ensureRunning(this, initialCfg.permanentBackgroundMode)
 
-        handleIncomingAudioEffectIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -111,6 +151,14 @@ class MainActivity : ComponentActivity() {
             }
 
             EquiliserTheme(config = state.config) {
+                val pickEqProLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        viewModel.importEqProOrBackupFromUri(this@MainActivity, uri)
+                    }
+                }
+
                 val pickAutoEqLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
                 ) { uri ->
@@ -141,6 +189,33 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     onRequestRecordAudioPermission = {
                         recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onRequestPostNotificationsPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            postNotificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.refreshEnvironment(this@MainActivity)
+                        }
+                    },
+                    onRequestBluetoothPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            bluetoothConnectPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            viewModel.refreshEnvironment(this@MainActivity)
+                        }
+                    },
+                    onRequestPhoneStatePermission = {
+                        phoneStatePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                    },
+                    onLaunchInAppReview = {
+                        app.engagementPrefs.launchInAppReviewOrStore(this@MainActivity) { usedInApp ->
+                            if (usedInApp) {
+                                viewModel.showBanner("Thank you for rating Equiliser Pro!")
+                            }
+                        }
+                    },
+                    onPickEqProFile = {
+                        pickEqProLauncher.launch(arrayOf("application/octet-stream", "application/json", "text/*", "*/*"))
                     },
                     onPickAutoEqTxt = {
                         pickAutoEqLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
@@ -183,19 +258,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingAudioEffectIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleIncomingAudioEffectIntent(intent: Intent?) {
-        if (intent?.action == AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL) {
-            val app = application as EquiliserApp
-            app.ensureSessionActive()
-            val session = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
-            val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: callingPackage
-            if (session > 0) {
-                app.dspEngine.onAppAudioSessionOpened(session, pkg)
+    private fun handleIncomingIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        when (action) {
+            AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL -> {
+                val app = application as EquiliserApp
+                app.ensureSessionActive()
+                val session = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
+                val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: callingPackage
+                if (session > 0) {
+                    app.dspEngine.onAppAudioSessionOpened(session, pkg)
+                }
+                setResult(RESULT_OK)
             }
-            setResult(RESULT_OK)
+
+            Intent.ACTION_VIEW -> {
+                if (intent.getBooleanExtra("equiliser_view_consumed", false)) return
+                val dataUri = intent.data ?: return
+                intent.putExtra("equiliser_view_consumed", true)
+                if (dataUri.scheme.equals("eqpro", ignoreCase = true)) {
+                    viewModel.importEqProOrCodeFromText(dataUri.toString(), "Shared Preset")
+                } else {
+                    viewModel.importEqProOrBackupFromUri(this, dataUri)
+                }
+            }
         }
     }
 }

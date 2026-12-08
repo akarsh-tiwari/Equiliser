@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,14 +35,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.equiliser.dsp.BuildConfig
+import com.equiliser.dsp.R
 import com.equiliser.dsp.model.ActiveSessionInfo
+import com.equiliser.dsp.model.AppEqProfile
 import com.equiliser.dsp.model.AutoEqHeadphoneProfile
 import com.equiliser.dsp.model.DspConstants
+import com.equiliser.dsp.preset.AutoEqDatabase
 import com.equiliser.dsp.ui.theme.AccentAmber
+import com.equiliser.dsp.ui.theme.AccentEmerald
 import com.equiliser.dsp.ui.theme.AppIcons
 import com.equiliser.dsp.ui.theme.LocalEquiliserTokens
+import com.equiliser.dsp.ui.theme.SmoothExpandableSection
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -61,6 +70,9 @@ fun DynamicsAndSpatialSection(
     subBassPunchPercent: Float,
     fidelityEnhancerPercent: Float,
     nightModeEnabled: Boolean,
+    karaokeVocalRemoverEnabled: Boolean = false,
+    karaokeStrengthPercent: Float = 85f,
+    currentLanguageTag: String = "en",
     orbit3dEnabled: Boolean,
     orbit3dSpeedHz: Float,
     orbit3dDepthPercent: Float,
@@ -71,6 +83,16 @@ fun DynamicsAndSpatialSection(
     callClarityEnabled: Boolean,
     isCallActive: Boolean,
     isBatteryUnrestricted: Boolean,
+    hasReadPhoneState: Boolean,
+    volumeBoostDb: Float,
+    smartIdleTimeoutMinutes: Int,
+    isIdleAutoSuspended: Boolean,
+    bluetoothAutoPresetEnabled: Boolean,
+    bluetoothBindingCount: Int,
+    activeBoundBluetoothKey: String?,
+    perAppEqEnabled: Boolean,
+    perAppBindingCount: Int,
+    activePerAppOverride: AppEqProfile?,
     activeSessions: List<ActiveSessionInfo>,
     engineStatus: String,
     onOpenAutoEqPicker: () -> Unit,
@@ -81,10 +103,17 @@ fun DynamicsAndSpatialSection(
     onSubBassPunchChange: (Float) -> Unit,
     onFidelityEnhancerChange: (Float) -> Unit,
     onNightModeChange: (Boolean) -> Unit,
+    onKaraokeVocalRemoverChange: (Boolean) -> Unit = {},
+    onKaraokeStrengthChange: (Float) -> Unit = {},
+    onSelectLanguageTag: (String) -> Unit = {},
+    onOpenWhatsNew: () -> Unit = {},
+    onRateApp: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
     onPreampChange: (Float) -> Unit,
     onAutoPreampChange: (Boolean) -> Unit,
     onLimiterChange: (Boolean) -> Unit,
     onMbcChange: (Boolean) -> Unit,
+    onVolumeBoostChange: (Float) -> Unit,
     onBassBoostChange: (Float) -> Unit,
     onVirtualizerChange: (Float) -> Unit,
     onOrbit3dEnabledChange: (Boolean) -> Unit,
@@ -94,8 +123,13 @@ fun DynamicsAndSpatialSection(
     onAttachGlobalMixChange: (Boolean) -> Unit,
     onPermanentBackgroundChange: (Boolean) -> Unit,
     onUltraLowBatteryChange: (Boolean) -> Unit,
+    onSmartIdleTimeoutChange: (Int) -> Unit,
     onCallClarityChange: (Boolean) -> Unit,
+    onRequestPhoneStatePermission: () -> Unit,
     onRequestBatteryWhitelist: () -> Unit,
+    onOpenOemBatteryGuide: () -> Unit,
+    onOpenBluetoothRules: () -> Unit,
+    onOpenPerAppRules: () -> Unit,
     onUiTap: (View?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -131,7 +165,7 @@ fun DynamicsAndSpatialSection(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "AUTOEQ HEADPHONE CALIBRATION",
+                            text = stringResource(R.string.header_autoeq),
                             style = MaterialTheme.typography.labelMedium,
                             color = tokens.textPrimary,
                             fontWeight = FontWeight.Bold
@@ -181,9 +215,9 @@ fun DynamicsAndSpatialSection(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (activeAutoEqProfile != null) {
-                            "Change Headphone Model (32 Profiles)"
+                            "Change Headphone Model (${AutoEqDatabase.profiles.size} Profiles)"
                         } else {
-                            "Select Headphone / Earbud Model (32 Profiles)"
+                            "Select Headphone / Earbud Model (${AutoEqDatabase.profiles.size} Profiles)"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = tokens.accentPrimary,
@@ -210,7 +244,7 @@ fun DynamicsAndSpatialSection(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "3D BINAURAL SURROUND & HARMONIC SUITE",
+                        text = stringResource(R.string.header_spatial_suite),
                         style = MaterialTheme.typography.labelMedium,
                         color = tokens.textPrimary,
                         fontWeight = FontWeight.Bold
@@ -220,8 +254,8 @@ fun DynamicsAndSpatialSection(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 ToggleSettingRow(
-                    title = "3D Binaural Virtual Surround",
-                    subtitle = "HRTF pinna contour, room early-reflection warmth & stereo soundstage expansion",
+                    title = stringResource(R.string.title_binaural_3d),
+                    subtitle = stringResource(R.string.subtitle_binaural_3d),
                     checked = binaural3dEnabled,
                     onCheckedChange = {
                         onUiTap(view)
@@ -230,43 +264,90 @@ fun DynamicsAndSpatialSection(
                     accent = tokens.accentPrimary
                 )
 
-                if (binaural3dEnabled) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Room Acoustics Size", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                        Text("${binauralRoomSizePercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
-                    }
-                    Slider(
-                        value = binauralRoomSizePercent,
-                        onValueChange = onBinauralRoomSizeChange,
-                        valueRange = 0f..100f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = tokens.accentPrimary,
-                            activeTrackColor = tokens.accentPrimary,
-                            inactiveTrackColor = tokens.borderSubtle
+                SmoothExpandableSection(visible = binaural3dEnabled) {
+                    Column {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Room Acoustics Size", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                            Text("${binauralRoomSizePercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
+                        }
+                        Slider(
+                            value = binauralRoomSizePercent,
+                            onValueChange = onBinauralRoomSizeChange,
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = tokens.accentPrimary,
+                                activeTrackColor = tokens.accentPrimary,
+                                inactiveTrackColor = tokens.borderSubtle
+                            )
                         )
-                    )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Surround Stage Intensity", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
-                        Text("${binauralSurroundIntensityPercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
-                    }
-                    Slider(
-                        value = binauralSurroundIntensityPercent,
-                        onValueChange = onBinauralSurroundIntensityChange,
-                        valueRange = 0f..100f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = tokens.accentSecondary,
-                            activeTrackColor = tokens.accentSecondary,
-                            inactiveTrackColor = tokens.borderSubtle
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Surround Stage Intensity", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                            Text("${binauralSurroundIntensityPercent.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
+                        }
+                        Slider(
+                            value = binauralSurroundIntensityPercent,
+                            onValueChange = onBinauralSurroundIntensityChange,
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = tokens.accentSecondary,
+                                activeTrackColor = tokens.accentSecondary,
+                                inactiveTrackColor = tokens.borderSubtle
+                            )
                         )
-                    )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                ToggleSettingRow(
+                    title = stringResource(R.string.title_karaoke_mode),
+                    subtitle = stringResource(R.string.subtitle_karaoke_mode),
+                    checked = karaokeVocalRemoverEnabled,
+                    onCheckedChange = {
+                        onUiTap(view)
+                        onKaraokeVocalRemoverChange(it)
+                    },
+                    accent = AccentAmber
+                )
+
+                SmoothExpandableSection(visible = karaokeVocalRemoverEnabled) {
+                    Column {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.label_karaoke_strength),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "${karaokeStrengthPercent.roundToInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AccentAmber,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Slider(
+                            value = karaokeStrengthPercent,
+                            onValueChange = onKaraokeStrengthChange,
+                            valueRange = 10f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentAmber,
+                                activeTrackColor = AccentAmber,
+                                inactiveTrackColor = tokens.borderSubtle
+                            )
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -310,8 +391,8 @@ fun DynamicsAndSpatialSection(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 ToggleSettingRow(
-                    title = "Night Mode (Soft-Knee Dialogue Compressor)",
-                    subtitle = "4:1 soft-knee compression at -24 dBFS tames loud transients while lifting quiet speech",
+                    title = stringResource(R.string.title_night_mode),
+                    subtitle = stringResource(R.string.subtitle_night_mode),
                     checked = nightModeEnabled,
                     onCheckedChange = {
                         onUiTap(view)
@@ -418,6 +499,210 @@ fun DynamicsAndSpatialSection(
                     onCheckedChange = onLimiterChange,
                     accent = tokens.accentSecondary
                 )
+            }
+        }
+
+        // Volume Booster (Pre-Limiter Loudness Stage + Hardware Safety Cap)
+        val isAboveSafeBoost = volumeBoostDb > DspConstants.SAFE_VOLUME_BOOST_THRESHOLD_DB
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = tokens.cardSurface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isAboveSafeBoost) AccentAmber.copy(alpha = 0.7f) else tokens.borderSubtle
+            )
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.VolumeUp,
+                            contentDescription = null,
+                            tint = if (isAboveSafeBoost) AccentAmber else tokens.accentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "VOLUME BOOSTER (HARDWARE SAFETY CAP)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = if (volumeBoostDb <= 0.05f) {
+                            "OFF"
+                        } else {
+                            String.format(Locale.US, "+%.1f dB", volumeBoostDb)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isAboveSafeBoost) AccentAmber else tokens.accentPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (isAboveSafeBoost) {
+                        "High boost active (+12.0 dB hard cap) • Mandatory -0.2 dBFS brickwall limiter & speaker excursion guard engaged"
+                    } else {
+                        "Clean pre-limiter loudness stage (Safe <= +6.0 dB • Hard cap +12.0 dB prevents coil & hearing clipping)"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isAboveSafeBoost) AccentAmber else tokens.textMuted
+                )
+
+                Slider(
+                    value = volumeBoostDb,
+                    onValueChange = { raw ->
+                        val snapped = ((raw * 10f).roundToInt()) / 10f
+                        onVolumeBoostChange(snapped)
+                    },
+                    valueRange = 0f..DspConstants.MAX_VOLUME_BOOST_DB,
+                    colors = SliderDefaults.colors(
+                        thumbColor = if (isAboveSafeBoost) AccentAmber else tokens.accentPrimary,
+                        activeTrackColor = if (isAboveSafeBoost) AccentAmber else tokens.accentPrimary,
+                        inactiveTrackColor = tokens.borderSubtle
+                    )
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(0f to "Off", 3f to "+3 dB", 6f to "+6 dB Safe", 9f to "+9 dB", 12f to "+12 dB Max").forEach { (db, lbl) ->
+                        val selected = kotlin.math.abs(volumeBoostDb - db) < 0.25f
+                        val isHigh = db > DspConstants.SAFE_VOLUME_BOOST_THRESHOLD_DB
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                onUiTap(view)
+                                onVolumeBoostChange(db)
+                            },
+                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = (if (isHigh) AccentAmber else tokens.accentPrimary).copy(alpha = 0.20f),
+                                selectedLabelColor = if (isHigh) AccentAmber else tokens.accentPrimary,
+                                containerColor = tokens.elevatedSurface,
+                                labelColor = tokens.textSecondary
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Smart Automation: Bluetooth Auto-Preset & Per-App EQ Profiles
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = tokens.cardSurface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (activePerAppOverride != null || activeBoundBluetoothKey != null) {
+                    AccentEmerald.copy(alpha = 0.6f)
+                } else {
+                    tokens.borderSubtle
+                }
+            )
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.BluetoothAudio,
+                            contentDescription = null,
+                            tint = tokens.accentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "SMART AUTOMATION: BLUETOOTH & PER-APP EQ",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Text(
+                    text = buildString {
+                        append("Bluetooth Rules: $bluetoothBindingCount")
+                        if (activeBoundBluetoothKey != null) append(" (Active)")
+                        append(" • Per-App Rules: $perAppBindingCount")
+                        if (activePerAppOverride != null) append(" (Live: ${activePerAppOverride.appName})")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activePerAppOverride != null || activeBoundBluetoothKey != null) AccentEmerald else tokens.textSecondary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onUiTap(view)
+                            onOpenBluetoothRules()
+                        },
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (bluetoothAutoPresetEnabled) tokens.accentPrimary.copy(alpha = 0.7f) else tokens.borderSubtle
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.BluetoothAudio,
+                            contentDescription = null,
+                            tint = tokens.accentPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "BT Auto (${bluetoothBindingCount})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onUiTap(view)
+                            onOpenPerAppRules()
+                        },
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (perAppEqEnabled) tokens.accentSecondary.copy(alpha = 0.7f) else tokens.borderSubtle
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Apps,
+                            contentDescription = null,
+                            tint = tokens.accentSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Per-App (${perAppBindingCount})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 
@@ -666,6 +951,28 @@ fun DynamicsAndSpatialSection(
                     },
                     accent = tokens.accentSecondary
                 )
+
+                if (callClarityEnabled && !hasReadPhoneState) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            onUiTap(view)
+                            onRequestPhoneStatePermission()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, tokens.accentSecondary.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(AppIcons.Call, contentDescription = null, tint = tokens.accentSecondary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Enable Telephony Call-State Trigger (Optional)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 
@@ -691,7 +998,7 @@ fun DynamicsAndSpatialSection(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "SILENT BACKGROUND & ULTRA-LOW BATTERY",
+                            text = stringResource(R.string.header_background_battery),
                             style = MaterialTheme.typography.labelMedium,
                             color = tokens.textPrimary,
                             fontWeight = FontWeight.Bold
@@ -752,46 +1059,132 @@ fun DynamicsAndSpatialSection(
                     accent = tokens.accentPrimary
                 )
 
-                if (permanentBackgroundMode && !isBatteryUnrestricted) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = Color(0xFF141005),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.55f))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.Timer,
+                            contentDescription = null,
+                            tint = if (isIdleAutoSuspended) AccentAmber else tokens.accentPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Smart DSP Auto-Off Idle Timeout",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (isIdleAutoSuspended) {
+                        Text(
+                            text = "AUTO-SUSPENDED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Text(
+                    text = if (smartIdleTimeoutMinutes > 0) {
+                        "Suspends DSP completely after ${smartIdleTimeoutMinutes}m continuous silence; resumes instantly when audio restarts"
+                    } else {
+                        "Timer disabled — DSP remains continuously armed"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textMuted
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DspConstants.IDLE_TIMEOUT_OPTIONS_MINUTES.forEach { mins ->
+                        val selected = smartIdleTimeoutMinutes == mins
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                onUiTap(view)
+                                onSmartIdleTimeoutChange(mins)
+                            },
+                            label = {
+                                Text(
+                                    text = if (mins == 0) "Off" else "${mins}m",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.18f),
+                                selectedLabelColor = tokens.accentPrimary,
+                                containerColor = tokens.elevatedSurface,
+                                labelColor = tokens.textSecondary
+                            )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = if (isBatteryUnrestricted) tokens.elevatedSurface else Color(0xFF141005),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isBatteryUnrestricted) AccentEmerald.copy(alpha = 0.55f) else AccentAmber.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = if (isBatteryUnrestricted) {
+                                    "Unrestricted Battery Active"
+                                } else {
+                                    "Grant Unrestricted Background Permission"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isBatteryUnrestricted) AccentEmerald else AccentAmber,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isBatteryUnrestricted) {
+                                    "OEM kill guard & Moto/Xiaomi/Samsung setup guide"
+                                } else {
+                                    "Prevent OEM battery savers (Moto/Xiaomi/Samsung) from killing DSP service"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isBatteryUnrestricted) tokens.textMuted else Color(0xFFE0C890)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onUiTap(view)
+                                if (isBatteryUnrestricted) onOpenOemBatteryGuide() else onRequestBatteryWhitelist()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isBatteryUnrestricted) tokens.accentSecondary else AccentAmber,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = "Grant Unrestricted Background Permission",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = AccentAmber,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Allow unrestricted background usage so silent persistent DSP stays alive across Doze",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFE0C890)
-                                )
-                            }
-                            Button(
-                                onClick = onRequestBatteryWhitelist,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = AccentAmber,
-                                    contentColor = Color.Black
-                                ),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Icon(AppIcons.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("Allow", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
+                            Icon(AppIcons.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = if (isBatteryUnrestricted) "Guide" else "Allow",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -850,6 +1243,207 @@ fun DynamicsAndSpatialSection(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Language Switcher (English / हिंदी), Wear OS Bridge & About (v1.0.3 Build 3) Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = tokens.cardSurface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, tokens.borderSubtle)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.AutoAwesome,
+                            contentDescription = null,
+                            tint = tokens.accentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.header_language_about),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        color = tokens.accentPrimary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.label_version_format,
+                                BuildConfig.VERSION_NAME,
+                                BuildConfig.VERSION_CODE
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.title_app_language),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = stringResource(R.string.subtitle_app_language),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isEnglish = currentLanguageTag != "hi"
+                        FilterChip(
+                            selected = isEnglish,
+                            onClick = {
+                                onUiTap(view)
+                                onSelectLanguageTag("en")
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.lang_english),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.20f),
+                                selectedLabelColor = tokens.accentPrimary,
+                                containerColor = tokens.elevatedSurface,
+                                labelColor = tokens.textSecondary
+                            )
+                        )
+                        FilterChip(
+                            selected = !isEnglish,
+                            onClick = {
+                                onUiTap(view)
+                                onSelectLanguageTag("hi")
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.lang_hindi),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tokens.accentSecondary.copy(alpha = 0.20f),
+                                selectedLabelColor = tokens.accentSecondary,
+                                containerColor = tokens.elevatedSurface,
+                                labelColor = tokens.textSecondary
+                            )
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = tokens.elevatedSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, tokens.borderSubtle)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Equiliser Pro " + stringResource(
+                                R.string.label_version_format,
+                                BuildConfig.VERSION_NAME,
+                                BuildConfig.VERSION_CODE
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stringResource(R.string.label_compat_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentEmerald,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.label_wear_bridge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onUiTap(view)
+                            onOpenWhatsNew()
+                        },
+                        border = BorderStroke(1.dp, tokens.accentPrimary.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.btn_whats_new),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUiTap(view)
+                            onRateApp()
+                        },
+                        border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(AppIcons.Star, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.btn_rate_app),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUiTap(view)
+                            onReplayOnboarding()
+                        },
+                        border = BorderStroke(1.dp, tokens.borderSubtle),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.btn_replay_onboarding),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
                     }
                 }
             }
