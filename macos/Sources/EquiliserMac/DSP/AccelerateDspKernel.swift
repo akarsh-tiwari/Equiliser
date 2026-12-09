@@ -1,7 +1,7 @@
 import Accelerate
 import Foundation
 
-/// Pre-EQ pink-noise-compensated perceptual audio features for adaptive EQ classification.
+/// Pre-EQ pink-noise-compensated perceptual audio features for Smart Auto Mode classification.
 public struct PreEqAudioFeatures: Equatable {
     public let sub: Float       // 28 - 85 Hz perceptual share
     public let midBass: Float   // 85 - 240 Hz perceptual share
@@ -14,11 +14,13 @@ public struct PreEqAudioFeatures: Equatable {
     public let isActive: Bool
 }
 
-/// Lock-guarded, zero-allocation 64-bit `Accelerate` (`vDSP`) real-time audio DSP kernel.
+/// Lock-guarded, zero-allocation 64-bit `Accelerate` (`vDSP`) real-time audio DSP kernel
+/// with sample-accurate 150ms click-free EQ curve crossfading, Karaoke 300 Hz–3.5 kHz Mid Vocal Remover,
+/// Safe Volume Booster, and 15-second smooth Sleep Timer fade-out.
 public final class AccelerateDspKernel {
 
-    private static let sectionCount = 11
-    private static let autoEqSectionCount = 10
+    // Unified cascade: 1 Sub-Bass Shelf + 10 AutoEQ sections + 10 Parametric User EQ sections = 21 sections
+    private static let totalCascadeSections = 21
     private static let fftLength = 512
     private static let maxFrames = 4096
     private static let lookaheadFrames = 64
@@ -31,21 +33,44 @@ public final class AccelerateDspKernel {
     private var sampleRate: Double = 48000.0
     private var config: PersistedDspConfig = PersistedDspConfig()
     private var outputGainMultiplier: Double = 1.0
+    private var targetSleepFadeMultiplier: Double = 1.0
+    private var currentSleepFadeMultiplier: Double = 1.0
+    private var hasInitializedSetup: Bool = false
 
-    private var autoEqSetup: vDSP_biquad_SetupD?
-    private var autoEqDelayLeft = [Double](repeating: 0.0, count: 2 * autoEqSectionCount + 2)
-    private var autoEqDelayRight = [Double](repeating: 0.0, count: 2 * autoEqSectionCount + 2)
-
+    // Active 21-section biquad cascade
     private var biquadSetup: vDSP_biquad_SetupD?
-    private var delayLeft = [Double](repeating: 0.0, count: 2 * sectionCount + 2)
-    private var delayRight = [Double](repeating: 0.0, count: 2 * sectionCount + 2)
+    private var delayLeft = [Double](repeating: 0.0, count: 2 * totalCascadeSections + 2)
+    private var delayRight = [Double](repeating: 0.0, count: 2 * totalCascadeSections + 2)
+    private var linearPreamp: Double = 1.0
 
+    // Previous 21-section cascade for 150ms zero-click sample-accurate crossfade
+    private var prevBiquadSetup: vDSP_biquad_SetupD?
+    private var prevDelayLeft = [Double](repeating: 0.0, count: 2 * totalCascadeSections + 2)
+    private var prevDelayRight = [Double](repeating: 0.0, count: 2 * totalCascadeSections + 2)
+    private var prevLinearPreamp: Double = 1.0
+    private var crossfadeTotalFrames: Int = 0
+    private var crossfadeRemainingFrames: Int = 0
+
+    // Pre-allocated 64-bit scratch buffers (zero allocation on CoreAudio realtime IOProc thread)
+    private var rawDoubleLeft = [Double](repeating: 0.0, count: maxFrames)
+    private var rawDoubleRight = [Double](repeating: 0.0, count: maxFrames)
     private var leftDoubleIn = [Double](repeating: 0.0, count: maxFrames)
     private var rightDoubleIn = [Double](repeating: 0.0, count: maxFrames)
     private var leftDoubleOut = [Double](repeating: 0.0, count: maxFrames)
     private var rightDoubleOut = [Double](repeating: 0.0, count: maxFrames)
+    private var xfadeLeftIn = [Double](repeating: 0.0, count: maxFrames)
+    private var xfadeRightIn = [Double](repeating: 0.0, count: maxFrames)
+    private var xfadeLeftOut = [Double](repeating: 0.0, count: maxFrames)
+    private var xfadeRightOut = [Double](repeating: 0.0, count: maxFrames)
 
-    private var linearPreamp: Double = 1.0
+    // Karaoke Mid-channel (300 Hz – 3.5 kHz) 2-stage biquad state
+    private var karaokeLowSection: BiquadTransferMath.NormalizedSection = .identity
+    private var karaokeHighSection: BiquadTransferMath.NormalizedSection = .identity
+    private var k1Z1: Double = 0.0
+    private var k1Z2: Double = 0.0
+    private var k2Z1: Double = 0.0
+    private var k2Z2: Double = 0.0
+
     private var stereoWidthFactor: Double = 1.0
     private var orbitPhaseRad: Double = 0.0
     private var limiterEnvelope: Double = 1.0
@@ -121,8 +146,10 @@ public final class AccelerateDspKernel {
             return exp(lnMin + t * (lnMax - lnMin))
         }
 
-        rebuildFilterSetupLocked()
+        rebuildUnifiedCascadeLocked(enableCrossfade: false, nextLinearPreamp: 1.0)
+        rebuildKaraokeCoeffsLocked()
         updateDynamicsCoeffsLocked()
+        hasInitializedSetup = true
     }
 
     private func updateDynamicsCoeffsLocked() {
@@ -137,8 +164,8 @@ public final class AccelerateDspKernel {
     }
 
     deinit {
-        if let autoSetup = autoEqSetup {
-            vDSP_biquad_DestroySetupD(autoSetup)
+        if let prev = prevBiquadSetup {
+            vDSP_biquad_DestroySetupD(prev)
         }
         if let setup = biquadSetup {
             vDSP_biquad_DestroySetupD(setup)
@@ -150,7 +177,16 @@ public final class AccelerateDspKernel {
 
     public func setOutputGainMultiplier(_ multiplier: Double) {
         lock.lock()
-        outputGainMultiplier = min(max(multiplier, 0.0), 2.0)
+        outputGainMultiplier = min(max(multiplier, 0.0), 2.5)
+        lock.unlock()
+    }
+
+    public func setSleepFadeMultiplier(_ multiplier: Double) {
+        lock.lock()
+        targetSleepFadeMultiplier = min(max(multiplier, 0.0), 1.0)
+        if multiplier >= 0.999 && currentSleepFadeMultiplier < 0.001 {
+            currentSleepFadeMultiplier = 1.0
+        }
         lock.unlock()
     }
 
@@ -167,11 +203,15 @@ public final class AccelerateDspKernel {
         }
         updateDynamicsCoeffsLocked()
 
-        let autoEqChanged = rateChanged || config.autoEqProfileId != newConfig.autoEqProfileId
-        let filtersChanged = rateChanged ||
+        let eqCurveChanged = rateChanged ||
+            config.autoEqProfileId != newConfig.autoEqProfileId ||
             config.bands != newConfig.bands ||
             abs(config.bassBoostPercent - newConfig.bassBoostPercent) > 0.05 ||
             config.stageMode != newConfig.stageMode
+
+        let karaokeChanged = rateChanged ||
+            config.karaokeEnabled != newConfig.karaokeEnabled ||
+            abs(config.karaokeVocalCutPercent - newConfig.karaokeVocalCutPercent) > 0.2
 
         config = newConfig
 
@@ -182,54 +222,67 @@ public final class AccelerateDspKernel {
             bassBoostPercent: newConfig.bassBoostPercent,
             autoEqProfileId: newConfig.autoEqProfileId
         )
-        linearPreamp = pow(10.0, effDb / 20.0)
+        let nextPreamp = pow(10.0, effDb / 20.0)
         stereoWidthFactor = 1.0 + (min(max(newConfig.virtualizerPercent, 0.0), 100.0) / 100.0) * 0.85
 
-        if autoEqChanged {
-            rebuildAutoEqSetupLocked()
+        if eqCurveChanged {
+            let shouldCrossfade = hasInitializedSetup && !rateChanged && newConfig.dspEnabled
+            rebuildUnifiedCascadeLocked(enableCrossfade: shouldCrossfade, nextLinearPreamp: nextPreamp)
+        } else {
+            linearPreamp = nextPreamp
         }
-        if filtersChanged {
-            rebuildFilterSetupLocked()
+
+        if karaokeChanged {
+            rebuildKaraokeCoeffsLocked()
         }
     }
 
-    private func rebuildAutoEqSetupLocked() {
-        if let old = autoEqSetup {
-            vDSP_biquad_DestroySetupD(old)
-            autoEqSetup = nil
-        }
-        guard let profile = AutoEqDatabase.profile(forId: config.autoEqProfileId) else {
-            return
-        }
-        var flatCoeffs = [Double]()
-        flatCoeffs.reserveCapacity(5 * Self.autoEqSectionCount)
-        for i in 0..<Self.autoEqSectionCount {
-            let gain = i < profile.bandGainsDb.count ? profile.bandGainsDb[i] : 0.0
-            let freq = DspConstants.isoFrequencies[i]
-            let section = BiquadTransferMath.peakingSection(
-                centerHz: freq,
-                gainDb: gain,
-                qFactor: DspConstants.defaultQFactor,
+    private func rebuildKaraokeCoeffsLocked() {
+        if config.karaokeEnabled {
+            let pair = BiquadTransferMath.karaokeMidVocalCutSections(
+                suppressionPercent: config.karaokeVocalCutPercent,
                 sampleRate: sampleRate
             )
-            flatCoeffs.append(contentsOf: [section.b0, section.b1, section.b2, section.a1, section.a2])
-        }
-        autoEqSetup = flatCoeffs.withUnsafeBufferPointer { ptr in
-            guard let base = ptr.baseAddress else { return nil }
-            return vDSP_biquad_CreateSetupD(base, vDSP_Length(Self.autoEqSectionCount))
+            karaokeLowSection = pair.lowMid
+            karaokeHighSection = pair.highMid
+        } else {
+            karaokeLowSection = .identity
+            karaokeHighSection = .identity
+            k1Z1 = 0.0; k1Z2 = 0.0
+            k2Z1 = 0.0; k2Z2 = 0.0
         }
     }
 
-    private func rebuildFilterSetupLocked() {
+    private func rebuildUnifiedCascadeLocked(enableCrossfade: Bool, nextLinearPreamp: Double) {
         var flatCoeffs = [Double]()
-        flatCoeffs.reserveCapacity(5 * Self.sectionCount)
+        flatCoeffs.reserveCapacity(5 * Self.totalCascadeSections)
 
+        // Section 0: Sub-Bass Low-Shelf (< 90 Hz)
         let shelf = BiquadTransferMath.subBassShelfSection(
             bassBoostPercent: config.bassBoostPercent,
             sampleRate: sampleRate
         )
         flatCoeffs.append(contentsOf: [shelf.b0, shelf.b1, shelf.b2, shelf.a1, shelf.a2])
 
+        // Sections 1...10: AutoEQ Headphone Calibration (50-profile database)
+        let autoProfile = AutoEqDatabase.profile(forId: config.autoEqProfileId)
+        for i in 0..<10 {
+            let section: BiquadTransferMath.NormalizedSection
+            if let profile = autoProfile, i < profile.bandGainsDb.count {
+                let qVal = i < profile.bandQs.count ? profile.bandQs[i] : DspConstants.defaultQFactor
+                section = BiquadTransferMath.peakingSection(
+                    centerHz: DspConstants.isoFrequencies[i],
+                    gainDb: profile.bandGainsDb[i],
+                    qFactor: qVal,
+                    sampleRate: sampleRate
+                )
+            } else {
+                section = .identity
+            }
+            flatCoeffs.append(contentsOf: [section.b0, section.b1, section.b2, section.a1, section.a2])
+        }
+
+        // Sections 11...20: 10-Band User / Preset Parametric EQ
         for i in 0..<10 {
             let section: BiquadTransferMath.NormalizedSection
             if i < config.bands.count && config.bands[i].enabled {
@@ -246,13 +299,40 @@ public final class AccelerateDspKernel {
             flatCoeffs.append(contentsOf: [section.b0, section.b1, section.b2, section.a1, section.a2])
         }
 
-        let oldSetup = biquadSetup
-        biquadSetup = flatCoeffs.withUnsafeBufferPointer { ptr in
+        let createdSetup = flatCoeffs.withUnsafeBufferPointer { ptr -> vDSP_biquad_SetupD? in
             guard let base = ptr.baseAddress else { return nil }
-            return vDSP_biquad_CreateSetupD(base, vDSP_Length(Self.sectionCount))
+            return vDSP_biquad_CreateSetupD(base, vDSP_Length(Self.totalCascadeSections))
         }
-        if let old = oldSetup {
-            vDSP_biquad_DestroySetupD(old)
+
+        if enableCrossfade, let currentSetup = biquadSetup {
+            if let stalePrev = prevBiquadSetup {
+                vDSP_biquad_DestroySetupD(stalePrev)
+            }
+            prevBiquadSetup = currentSetup
+            for idx in 0..<delayLeft.count {
+                prevDelayLeft[idx] = delayLeft[idx]
+                prevDelayRight[idx] = delayRight[idx]
+                delayLeft[idx] = 0.0
+                delayRight[idx] = 0.0
+            }
+            prevLinearPreamp = linearPreamp
+            biquadSetup = createdSetup
+            linearPreamp = nextLinearPreamp
+            let fadeFrames = max(64, Int(DspConstants.crossfadeDurationSec * sampleRate)) // 150ms (7,200 frames @ 48 kHz)
+            crossfadeTotalFrames = fadeFrames
+            crossfadeRemainingFrames = fadeFrames
+        } else {
+            if let stalePrev = prevBiquadSetup {
+                vDSP_biquad_DestroySetupD(stalePrev)
+                prevBiquadSetup = nil
+            }
+            if let old = biquadSetup {
+                vDSP_biquad_DestroySetupD(old)
+            }
+            biquadSetup = createdSetup
+            linearPreamp = nextLinearPreamp
+            crossfadeTotalFrames = 0
+            crossfadeRemainingFrames = 0
         }
     }
 
@@ -269,7 +349,6 @@ public final class AccelerateDspKernel {
         let count = min(frameCount, Self.maxFrames)
         let cfg = config
 
-        // Sample raw pre-EQ input before applying calibration or creative EQ
         let inputPeak = ingestPreEqSamplesLocked(left: left, right: right, count: count)
 
         if inputPeak < 0.00001 {
@@ -286,17 +365,12 @@ public final class AccelerateDspKernel {
             return
         }
 
-        vDSP_vspdp(left, 1, &leftDoubleIn, 1, vDSP_Length(count))
-        vDSP_vspdp(right, 1, &rightDoubleIn, 1, vDSP_Length(count))
+        vDSP_vspdp(left, 1, &rawDoubleLeft, 1, vDSP_Length(count))
+        vDSP_vspdp(right, 1, &rawDoubleRight, 1, vDSP_Length(count))
 
-        var gain = linearPreamp
-        vDSP_vsmulD(leftDoubleIn, 1, &gain, &leftDoubleIn, 1, vDSP_Length(count))
-        vDSP_vsmulD(rightDoubleIn, 1, &gain, &rightDoubleIn, 1, vDSP_Length(count))
-
-        if let autoSetup = autoEqSetup {
-            vDSP_biquadD(autoSetup, &autoEqDelayLeft, leftDoubleIn, 1, &leftDoubleIn, 1, vDSP_Length(count))
-            vDSP_biquadD(autoSetup, &autoEqDelayRight, rightDoubleIn, 1, &rightDoubleIn, 1, vDSP_Length(count))
-        }
+        var gainNew = linearPreamp
+        vDSP_vsmulD(rawDoubleLeft, 1, &gainNew, &leftDoubleIn, 1, vDSP_Length(count))
+        vDSP_vsmulD(rawDoubleRight, 1, &gainNew, &rightDoubleIn, 1, vDSP_Length(count))
 
         if let setup = biquadSetup {
             vDSP_biquadD(setup, &delayLeft, leftDoubleIn, 1, &leftDoubleOut, 1, vDSP_Length(count))
@@ -308,9 +382,37 @@ public final class AccelerateDspKernel {
             }
         }
 
+        // Sample-accurate 150ms cosine crossfade between previous & new EQ curves (zero audio clicks)
+        if crossfadeRemainingFrames > 0, let oldSetup = prevBiquadSetup, crossfadeTotalFrames > 0 {
+            var gainOld = prevLinearPreamp
+            vDSP_vsmulD(rawDoubleLeft, 1, &gainOld, &xfadeLeftIn, 1, vDSP_Length(count))
+            vDSP_vsmulD(rawDoubleRight, 1, &gainOld, &xfadeRightIn, 1, vDSP_Length(count))
+            vDSP_biquadD(oldSetup, &prevDelayLeft, xfadeLeftIn, 1, &xfadeLeftOut, 1, vDSP_Length(count))
+            vDSP_biquadD(oldSetup, &prevDelayRight, xfadeRightIn, 1, &xfadeRightOut, 1, vDSP_Length(count))
+
+            let invTotal = 1.0 / Double(crossfadeTotalFrames)
+            for i in 0..<count where crossfadeRemainingFrames > 0 {
+                let elapsed = Double(crossfadeTotalFrames - crossfadeRemainingFrames)
+                let progress = min(max(elapsed * invTotal, 0.0), 1.0)
+                let wNew = 0.5 - 0.5 * cos(Double.pi * progress)
+                let wOld = 1.0 - wNew
+                leftDoubleOut[i] = wOld * xfadeLeftOut[i] + wNew * leftDoubleOut[i]
+                rightDoubleOut[i] = wOld * xfadeRightOut[i] + wNew * rightDoubleOut[i]
+                crossfadeRemainingFrames -= 1
+            }
+            if crossfadeRemainingFrames <= 0 {
+                crossfadeTotalFrames = 0
+            }
+        }
+
+        let useKaraoke = cfg.karaokeEnabled && cfg.karaokeVocalCutPercent > 1.0
+        let kLow = karaokeLowSection
+        let kHigh = karaokeHighSection
         let useMbc = cfg.mbcEnabled
         let useNightMode = cfg.nightModeEnabled
-        let useLimiter = cfg.limiterEnabled
+        let volBoostMult = min(max(cfg.volumeBoostPercent, 0.0), 200.0) / 100.0
+        // Safe Limiter automatically stays active whenever Volume Booster > 100% or user enabled limiter
+        let useLimiter = cfg.limiterEnabled || volBoostMult > 1.005
         let width = stereoWidthFactor
         let useWidth = width > 1.005 || cfg.orbit3dEnabled || cfg.binaural3dEnabled
         let orbitEnabled = cfg.orbit3dEnabled
@@ -322,7 +424,7 @@ public final class AccelerateDspKernel {
         let binauralEnabled = cfg.binaural3dEnabled
         let surroundMix = min(max(cfg.binauralSurroundIntensityPercent, 0.0), 100.0) / 100.0
         let roomNorm = min(max(cfg.binauralRoomSizePercent, 0.0), 100.0) / 100.0
-        let crossfeedTapSamples = max(8, Int(0.00028 * sampleRate)) // ~0.28 ms HRTF ITD
+        let crossfeedTapSamples = max(8, Int(0.00028 * sampleRate))
         let roomTapSamples = max(32, min(Self.binauralDelayCapacity - 2, Int((0.003 + roomNorm * 0.021) * sampleRate)))
         let subPunchMix = min(max(cfg.subBassPunchPercent, 0.0), 100.0) / 100.0 * 0.38
         let fidelityMix = min(max(cfg.fidelityEnhancerPercent, 0.0), 100.0) / 100.0 * 0.24
@@ -330,10 +432,11 @@ public final class AccelerateDspKernel {
         let subHpAlpha = 0.990
         let fidelityHpAlpha = 0.62
         let crossfeedLpAlpha = cachedCrossfeedLpAlpha
-        let outGain = outputGainMultiplier
+        let baseOutGain = outputGainMultiplier * volBoostMult
+        let sleepTarget = targetSleepFadeMultiplier
+        let sleepSmoothAlpha = 0.0008
 
-        // -0.1 dBFS ceiling = 10^(-0.1 / 20) = 0.9885530946569389
-        let ceiling = 0.9885530946569389
+        let ceiling = 0.9885530946569389 // -0.1 dBFS
         let attackCoeff = cachedAttackCoeff
         let releaseCoeff = cachedReleaseCoeff
         let compAttack = cachedCompAttack
@@ -344,6 +447,23 @@ public final class AccelerateDspKernel {
         for i in 0..<count {
             var l = leftDoubleOut[i]
             var r = rightDoubleOut[i]
+
+            // Karaoke / Vocal Remover: phase-coherent Mid-channel 300 Hz – 3.5 kHz attenuation
+            if useKaraoke {
+                let mid = 0.5 * (l + r)
+                let side = 0.5 * (l - r) * 1.08
+                // Direct Form II Transposed biquad stage 1 (620 Hz wide cut)
+                let m1 = kLow.b0 * mid + k1Z1
+                k1Z1 = kLow.b1 * mid - kLow.a1 * m1 + k1Z2
+                k1Z2 = kLow.b2 * mid - kLow.a2 * m1
+                // Stage 2 (2050 Hz wide cut)
+                let m2 = kHigh.b0 * m1 + k2Z1
+                k2Z1 = kHigh.b1 * m1 - kHigh.a1 * m2 + k2Z2
+                k2Z2 = kHigh.b2 * m1 - kHigh.a2 * m2
+
+                l = m2 + side
+                r = m2 - side
+            }
 
             // Sub-bass harmonic shaper (<65 Hz)
             if subPunchMix > 0.001 {
@@ -402,12 +522,10 @@ public final class AccelerateDspKernel {
                     nightModeEnvelope = nightRelease * nightModeEnvelope + (1.0 - nightRelease) * det
                 }
                 let threshold = 0.063 // ~ -24 dBFS
-                var nightGain = 1.95 // +5.8 dB quiet-dialogue makeup gain
+                var nightGain = 1.95
                 if nightModeEnvelope > threshold {
                     let over = nightModeEnvelope / threshold
-                    // 4:1 downward compression above -24 dBFS
-                    let compressed = pow(over, -0.75)
-                    nightGain *= compressed
+                    nightGain *= pow(over, -0.75)
                 }
                 l *= nightGain
                 r *= nightGain
@@ -438,8 +556,8 @@ public final class AccelerateDspKernel {
                 let earlyL = binauralDelayR[roomIdxL] * 0.16 * (0.4 + 0.6 * roomNorm)
                 let earlyR = binauralDelayL[roomIdxR] * 0.16 * (0.4 + 0.6 * roomNorm)
 
-                l = l + (crossfeedLpL * 0.22 + earlyL) * surroundMix
-                r = r + (crossfeedLpR * 0.22 + earlyR) * surroundMix
+                l += (crossfeedLpL * 0.22 + earlyL) * surroundMix
+                r += (crossfeedLpR * 0.22 + earlyR) * surroundMix
 
                 binauralWriteIdx = (binauralWriteIdx + 1) & Self.binauralDelayMask
             }
@@ -452,19 +570,19 @@ public final class AccelerateDspKernel {
                 }
                 let pan = min(max((orbitEnabled ? sin(orbitPhaseRad) * orbitDepth : 0.0) + staticBalance, -1.0), 1.0)
                 let angle = (pan + 1.0) * (Double.pi * 0.25)
-                let gL = cos(angle) * 1.18
-                let gR = sin(angle) * 1.18
-                l *= gL
-                r *= gR
+                l *= cos(angle) * 1.18
+                r *= sin(angle) * 1.18
             }
 
-            // Per-app / master output gain multiplier (0% - 200%)
-            if abs(outGain - 1.0) > 0.0001 {
-                l *= outGain
-                r *= outGain
+            // Smooth Sleep Timer 15-second fade-out + Volume Booster + Per-App gain
+            currentSleepFadeMultiplier += sleepSmoothAlpha * (sleepTarget - currentSleepFadeMultiplier)
+            let combinedGain = baseOutGain * currentSleepFadeMultiplier
+            if abs(combinedGain - 1.0) > 0.0001 {
+                l *= combinedGain
+                r *= combinedGain
             }
 
-            // 64-sample stereo-linked -0.1 dBFS lookahead limiter
+            // 64-sample stereo-linked -0.1 dBFS lookahead Safe Limiter
             if useLimiter {
                 let lookPeak = max(abs(l), abs(r))
                 let targetGain = lookPeak > ceiling ? (ceiling / lookPeak) : 1.0
@@ -563,7 +681,6 @@ public final class AccelerateDspKernel {
         var targetWave = [Float](repeating: 0.0, count: DspConstants.visualizerWavePoints)
 
         if active, let dft = dftRealSetup {
-            // Unwrap ring buffer in chronological order and apply Hann window
             for i in 0..<Self.fftLength {
                 let idx = (ringWriteIndex + i) & (Self.fftLength - 1)
                 fftWindowed[i] = monoRing[idx] * hannWindow[i]
@@ -653,7 +770,7 @@ public final class AccelerateDspKernel {
         )
     }
 
-    /// Computes octave-normalized 5-band PRE-EQ perceptual audio features for Smart Auto Preset switching.
+    /// Computes octave-normalized 5-band PRE-EQ perceptual audio features for Smart Auto Mode switching.
     public func snapshotPreEqFeatures() -> PreEqAudioFeatures {
         lock.lock()
         defer { lock.unlock() }
@@ -667,7 +784,6 @@ public final class AccelerateDspKernel {
             )
         }
 
-        // 2-pole cascaded LP (<105 Hz) cleanly isolates true sub-bass (20–105 Hz) with -39 dB/1kHz rejection.
         let subCutoffAlpha = Float(1.0 - exp(-2.0 * Double.pi * 105.0 / sampleRate))
         var lp1: Float = 0.0
         var lp2: Float = 0.0
@@ -717,7 +833,6 @@ public final class AccelerateDspKernel {
             }
         }
 
-        // Calibrated perceptual band weights (balanced pink spectrum yields ~0.20 per band)
         let bSub = subRms * 0.45
         let bMid = sqrtf(max(pMid, 0.0)) * 0.72
         let bVoc = sqrtf(max(pVoc, 0.0)) * 1.05

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Native Apple Silicon release builder and bundle installer for Equiliser DSP.
+# Native Apple Silicon release builder and bundle installer for Equiliser Pro — Version 3.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${MACOS_DIR}/.." && pwd)"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "Error: install_m4_mac.sh requires macOS."
+  echo "Error: install_m4_mac.sh requires macOS (Darwin) with Xcode Command Line Tools."
   exit 1
 fi
 
@@ -19,7 +19,7 @@ if ! command -v swift >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
-echo "==> Building Equiliser DSP v2.3.0 for macOS (${ARCH} Release)..."
+echo "==> Building Equiliser Pro — Version 3 for macOS (${ARCH} Release)..."
 cd "${MACOS_DIR}"
 
 if [[ "${ARCH}" == "arm64" ]]; then
@@ -46,6 +46,19 @@ strip -S -x "${APP_BUNDLE}/Contents/MacOS/EquiliserMac"
 chmod 755 "${APP_BUNDLE}/Contents/MacOS/EquiliserMac"
 cp "${MACOS_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 
+# Bundle English (en) & Hindi (hi) localization resources, Community fallback JSON & Gatekeeper guide
+for LPROJ in en.lproj hi.lproj; do
+  if [[ -d "${MACOS_DIR}/Resources/${LPROJ}" ]]; then
+    cp -R "${MACOS_DIR}/Resources/${LPROJ}" "${APP_BUNDLE}/Contents/Resources/${LPROJ}"
+  fi
+done
+if [[ -f "${MACOS_DIR}/Resources/community_presets.json" ]]; then
+  cp "${MACOS_DIR}/Resources/community_presets.json" "${APP_BUNDLE}/Contents/Resources/community_presets.json"
+fi
+if [[ -f "${MACOS_DIR}/Resources/GATEKEEPER_INSTRUCTIONS.txt" ]]; then
+  cp "${MACOS_DIR}/Resources/GATEKEEPER_INSTRUCTIONS.txt" "${APP_BUNDLE}/Contents/Resources/GATEKEEPER_INSTRUCTIONS.txt"
+fi
+
 ICON_SRC="${REPO_ROOT}/docs/assets/app-icon.png"
 if [[ -f "${ICON_SRC}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   ICONSET_DIR="${STAGE_DIR}/AppIcon.iconset"
@@ -68,45 +81,31 @@ fi
 codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 
+if [[ "${EQUILISER_SKIP_INSTALL:-0}" == "1" ]]; then
+  echo "==> Built & signed Release bundle at: ${APP_BUNDLE}"
+  exit 0
+fi
+
 pkill -x EquiliserMac >/dev/null 2>&1 || true
 
 INSTALL_TARGET="/Applications/${APP_NAME}"
 if [[ -w "/Applications" ]]; then
   rm -rf "${INSTALL_TARGET}"
   cp -R "${APP_BUNDLE}" "${INSTALL_TARGET}"
+  xattr -cr "${INSTALL_TARGET}" >/dev/null 2>&1 || true
   touch "${INSTALL_TARGET}"
-  echo "==> Installed app bundle to: ${INSTALL_TARGET}"
+  echo "==> Installed Equiliser Pro (Version 3) to: ${INSTALL_TARGET}"
 else
   USER_APPS="${HOME}/Applications"
   mkdir -p "${USER_APPS}"
   INSTALL_TARGET="${USER_APPS}/${APP_NAME}"
   rm -rf "${INSTALL_TARGET}"
   cp -R "${APP_BUNDLE}" "${INSTALL_TARGET}"
-  echo "==> Installed app bundle to: ${INSTALL_TARGET}"
-fi
-
-if command -v tccutil >/dev/null 2>&1; then
-  tccutil reset AudioCapture com.equiliser.dsp.mac >/dev/null 2>&1 || true
-fi
-
-if xcrun --find safari-web-extension-converter >/dev/null 2>&1; then
-  echo "==> Generating Safari Web Extension Xcode project..."
-  SAFARI_OUT="${MACOS_DIR}/.build/SafariExtensionProject"
-  rm -rf "${SAFARI_OUT}"
-  xcrun safari-web-extension-converter "${REPO_ROOT}/safari/extension" \
-    --project-location "${SAFARI_OUT}" \
-    --app-name "Equiliser for Safari" \
-    --bundle-identifier "com.equiliser.dsp.safari" \
-    --swift \
-    --macos-only \
-    --no-open \
-    --no-prompt || true
-  echo "==> Safari Extension Xcode project ready at: ${SAFARI_OUT}"
-else
-  echo "==> Web Studio available at: ${REPO_ROOT}/safari/studio/index.html"
+  xattr -cr "${INSTALL_TARGET}" >/dev/null 2>&1 || true
+  echo "==> Installed Equiliser Pro (Version 3) to: ${INSTALL_TARGET}"
 fi
 
 if [[ "${EQUILISER_NO_LAUNCH:-0}" != "1" ]]; then
-  echo "==> Launching Equiliser DSP..."
+  echo "==> Launching Equiliser Pro — Version 3..."
   open "${INSTALL_TARGET}"
 fi

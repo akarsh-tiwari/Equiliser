@@ -153,6 +153,7 @@ async function main() {
   const prodPkg = {
     name: rootPkg.name,
     version: rootPkg.version,
+    buildVersion: rootPkg.buildVersion || "3",
     description: rootPkg.description,
     main: "src/main/main.cjs",
     private: true
@@ -163,13 +164,15 @@ async function main() {
 
   const asarOut = path.join(distDir, "app.asar");
   await createPackageWithOptions(distApp, asarOut, {
-    unpack: "{*.node,**/*.ogg,**/*.ico,**/*.png}"
+    unpack: "{*.node,**/*.ogg,**/*.ico,**/*.png,**/*.json}"
   });
 
   assertZeroMapsOrPdbs(distDir);
 
   console.log(JSON.stringify({
     status: "OK",
+    version: rootPkg.version,
+    buildVersion: rootPkg.buildVersion || "3",
     asarArchive: asarOut,
     asarBytes: fs.statSync(asarOut).size,
     nativeAddonBundled: fs.existsSync(nativeBinSrc),

@@ -2,23 +2,55 @@ import AppKit
 import Combine
 import Foundation
 import ServiceManagement
+import SwiftUI
 import UniformTypeIdentifiers
+
+public struct MenuBarCommunityItem: Codable, Identifiable {
+    public let id: String
+    public let name: String
+    public let author: String
+    public let bands: [Double]
+    public let bassBoostPercent: Double
+    public let preampDb: Double
+}
 
 @MainActor
 public final class MenuBarViewModel: ObservableObject {
     @Published public var config: MenuBarConfig {
         didSet {
             persistConfig()
-            dspEngine.applyConfig(config)
+            dspEngine.applyConfig(config, forceCallClarity: isAutoCallActive)
         }
     }
 
+    @Published public var activeTab: MenuBarPopoverTab = .eq
     @Published public var launchAtLogin: Bool = false
     @Published public var statusBanner: String? = nil
+    @Published public var isAutoCallActive: Bool = false
+    @Published public var sleepRemainingSec: Int = 0
+    @Published public var isSleepFading: Bool = false
+    @Published public var showOnboarding: Bool = false
+    @Published public var showWhatsNewV3: Bool = false
+    @Published public var showRatingPrompt: Bool = false
+    @Published public var showVolumeWarning: Bool = false
 
     public let dspEngine: M4AudioDspEngine
-    private let defaultsKey = "com.equiliser.pro.menubar.config.v1"
+    public let communityItems: [MenuBarCommunityItem] = [
+        MenuBarCommunityItem(id: "comm_bollywood_concert", name: "Bollywood Dolby Concert", author: "@AaravAudio", bands: [3.5, 4.2, 2.0, -0.5, 0.8, 2.2, 3.4, 2.8, 2.0, 2.5], bassBoostPercent: 28, preampDb: -2.0),
+        MenuBarCommunityItem(id: "comm_sub_earthquake", name: "808 Sub-Bass Earthquake", author: "@BassHeadIN", bands: [6.8, 5.5, 2.6, -1.2, -0.6, 0.5, 1.8, 2.4, 2.0, 1.5], bassBoostPercent: 62, preampDb: -3.5),
+        MenuBarCommunityItem(id: "comm_bgmi_footsteps", name: "Competitive FPS Footstep Radar", author: "@ClutchFPS", bands: [-3.0, -2.5, -1.5, 0.0, 1.0, 2.4, 4.8, 5.2, 3.8, 1.8], bassBoostPercent: 0, preampDb: -2.0),
+        MenuBarCommunityItem(id: "comm_harman_velvet", name: "Audiophile Harman Velvet", author: "@StudioMaster", bands: [2.2, 2.6, 1.2, -0.6, 0.0, 0.8, 1.6, 2.0, 1.4, 2.2], bassBoostPercent: 12, preampDb: -1.5),
+        MenuBarCommunityItem(id: "comm_lofi_midnight", name: "Midnight Lo-Fi Vinyl Study", author: "@RainyBeats", bands: [2.5, 3.2, 2.4, 1.2, 0.4, -0.5, -1.4, -2.2, -3.0, -3.5], bassBoostPercent: 20, preampDb: -1.0)
+    ]
+
+    private let defaultsKey = "com.equiliser.pro.menubar.config.v3"
+    private let legacyDefaultsKey = "com.equiliser.pro.menubar.config.v1"
     private var cancellables = Set<AnyCancellable>()
+    private var preBluetoothPresetId: String? = nil
+    private var prePerAppPresetId: String? = nil
+    private var pendingBoostPercent: Double = 100.0
+    private var sleepTimer: Timer?
+    private var sleepEndDate: Date? = nil
     private var autoCandidateId: String? = nil
     private var autoStreak: Int = 0
     private var autoLastSwitch: TimeInterval = 0
@@ -30,6 +62,9 @@ public final class MenuBarViewModel: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: defaultsKey),
            let decoded = try? JSONDecoder().decode(MenuBarConfig.self, from: data) {
             self.config = decoded
+        } else if let legacy = UserDefaults.standard.data(forKey: legacyDefaultsKey),
+                  let migrated = try? JSONDecoder().decode(MenuBarConfig.self, from: legacy) {
+            self.config = migrated
         } else {
             var initial = MenuBarConfig()
             if let m4 = SharedPresets.findById("m4_air_speakers_master") {
@@ -44,12 +79,70 @@ public final class MenuBarViewModel: ObservableObject {
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         engine.applyConfig(config)
 
+        engine.onRouteChanged = { [weak self] deviceName, routeKind in
+            Task { @MainActor in
+                self?.handleRouteChange(deviceName: deviceName, routeKind: routeKind)
+            }
+        }
+        engine.onActiveAppsUpdated = { [weak self] activeBundles, callDetected in
+            Task { @MainActor in
+                self?.handleActiveAppsAndCall(activeBundles: activeBundles, callDetected: callDetected)
+            }
+        }
+
         engine.$spectrumLevels
             .receive(on: RunLoop.main)
             .sink { [weak self] levels in
                 self?.evaluateAutoPreset(levels: levels)
             }
             .store(in: &cancellables)
+
+        evaluateVersion3Engagement()
+    }
+
+    private func evaluateVersion3Engagement() {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let firstKey = "com.equiliser.pro.menubar.first_install_ms"
+        let sessionsKey = "com.equiliser.pro.menubar.session_count"
+        let seenVerKey = "com.equiliser.pro.menubar.last_seen_ver"
+        let ratedKey = "com.equiliser.pro.menubar.rated"
+
+        let first = UserDefaults.standard.object(forKey: firstKey) as? Int64 ?? 0
+        if first <= 0 {
+            UserDefaults.standard.set(nowMs, forKey: firstKey)
+        }
+        let sessions = UserDefaults.standard.integer(forKey: sessionsKey) + 1
+        UserDefaults.standard.set(sessions, forKey: sessionsKey)
+
+        if !config.hasCompletedOnboarding {
+            showOnboarding = true
+            UserDefaults.standard.set(MenuBarDspConstants.projectVersion, forKey: seenVerKey)
+            return
+        }
+        let lastSeen = UserDefaults.standard.integer(forKey: seenVerKey)
+        if lastSeen < MenuBarDspConstants.projectVersion {
+            showWhatsNewV3 = true
+            UserDefaults.standard.set(MenuBarDspConstants.projectVersion, forKey: seenVerKey)
+            return
+        }
+        let installMs = first > 0 ? first : nowMs
+        if !UserDefaults.standard.bool(forKey: ratedKey) &&
+            (nowMs - installMs) >= (3 * 86_400_000) &&
+            sessions >= 5 {
+            showRatingPrompt = true
+        }
+    }
+
+    public func completeOnboarding() {
+        showOnboarding = false
+        config.hasCompletedOnboarding = true
+    }
+
+    public func dismissRating(permanently: Bool) {
+        showRatingPrompt = false
+        if permanently {
+            UserDefaults.standard.set(true, forKey: "com.equiliser.pro.menubar.rated")
+        }
     }
 
     public var allPresets: [MenuBarPreset] {
@@ -57,7 +150,16 @@ public final class MenuBarViewModel: ObservableObject {
     }
 
     public var activePreset: MenuBarPreset? {
-        allPresets.first { $0.id == config.activePresetId }
+        if isAutoCallActive {
+            return SharedPresets.findById("call_voice_clarity")
+        }
+        return allPresets.first { $0.id == config.activePresetId }
+    }
+
+    public func toggleLanguage() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            config.language = (config.language == .english) ? .hindi : .english
+        }
     }
 
     public func setPopoverVisible(_ visible: Bool) {
@@ -67,28 +169,185 @@ public final class MenuBarViewModel: ObservableObject {
 
     public func selectPreset(id: String) {
         guard let preset = allPresets.first(where: { $0.id == id }) else { return }
-        config.autoGenrePresetMode = false
-        config.activePresetId = preset.id
-        config.bands = preset.bands
-        config.preampDb = preset.preampDb
-        config.autoPreamp = preset.autoPreamp
-        config.bassBoostPercent = preset.bassBoostPercent
-        config.limiterEnabled = preset.limiterEnabled
-        config.isModifiedFromPreset = false
-        statusBanner = "Preset: \(preset.name)"
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            config.autoGenrePresetMode = false
+            config.activePresetId = preset.id
+            config.bands = preset.bands
+            config.preampDb = preset.preampDb
+            config.autoPreamp = preset.autoPreamp
+            config.bassBoostPercent = preset.bassBoostPercent
+            config.limiterEnabled = preset.limiterEnabled || config.volumeBoostPercent > 100.5
+            config.isModifiedFromPreset = false
+            statusBanner = "Preset: \(preset.name) (150ms crossfade)"
+        }
     }
+
+    // MARK: - Bluetooth Auto-Preset & Per-App / Call Clarity
+
+    private func handleRouteChange(deviceName: String, routeKind: MenuBarOutputRouteKind) {
+        guard config.bluetoothAutoPresetEnabled else { return }
+        if routeKind == .bluetoothHeadphones {
+            if preBluetoothPresetId == nil {
+                preBluetoothPresetId = config.activePresetId
+            }
+            if let boundId = config.bluetoothDevicePresets[deviceName] {
+                selectPreset(id: boundId)
+                statusBanner = "BT Auto-Preset: \(deviceName)"
+            }
+        } else if let prevId = preBluetoothPresetId {
+            preBluetoothPresetId = nil
+            selectPreset(id: prevId)
+            statusBanner = "Bluetooth disconnected — reverted preset"
+        }
+    }
+
+    public func bindCurrentPresetToBluetooth() {
+        let dev = dspEngine.activeOutputDevice
+        config.bluetoothDevicePresets[dev] = config.activePresetId
+        statusBanner = "Bound '\(activePreset?.name ?? config.activePresetId)' to \(dev)"
+    }
+
+    private func handleActiveAppsAndCall(activeBundles: [String], callDetected: Bool) {
+        let shouldCall = (config.callClarityMode == .alwaysOn) || (config.callClarityMode == .autoVoip && callDetected)
+        if shouldCall != isAutoCallActive {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                isAutoCallActive = shouldCall
+            }
+            dspEngine.applyConfig(config, forceCallClarity: shouldCall)
+            statusBanner = shouldCall ? "Auto Call Clarity ON (1–4 kHz Speech Boost)" : "Call ended — restored music EQ"
+            return
+        }
+
+        if let matchedApp = activeBundles.first(where: { config.perAppPresetMap[$0] != nil }),
+           let pid = config.perAppPresetMap[matchedApp] {
+            if prePerAppPresetId == nil && config.activePresetId != pid {
+                prePerAppPresetId = config.activePresetId
+                selectPreset(id: pid)
+            }
+        } else if let prev = prePerAppPresetId {
+            prePerAppPresetId = nil
+            selectPreset(id: prev)
+        }
+    }
+
+    // MARK: - Custom Preset Save / Edit / Delete
+
+    public func saveCustomPreset(name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = clean.isEmpty ? "Custom Studio Curve" : clean
+        let preset = MenuBarPreset(
+            id: "custom_" + String(UUID().uuidString.prefix(8)).lowercased(),
+            name: title,
+            subtitle: "Saved in Equiliser Pro — Version 3",
+            category: "Custom",
+            isBuiltIn: false,
+            bands: config.bands,
+            preampDb: config.preampDb,
+            autoPreamp: config.autoPreamp,
+            bassBoostPercent: config.bassBoostPercent,
+            virtualizerPercent: 0,
+            limiterEnabled: config.limiterEnabled,
+            stageMode: "DUAL_PRE_POST"
+        )
+        config.customPresets.append(preset)
+        config.activePresetId = preset.id
+        config.isModifiedFromPreset = false
+        statusBanner = "Saved custom preset '\(title)'"
+    }
+
+    public func updateCustomPreset(id: String, newName: String) {
+        guard let idx = config.customPresets.firstIndex(where: { $0.id == id }) else { return }
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty {
+            config.customPresets[idx].name = clean
+        }
+        config.customPresets[idx].bands = config.bands
+        config.customPresets[idx].preampDb = config.preampDb
+        config.customPresets[idx].bassBoostPercent = config.bassBoostPercent
+        config.isModifiedFromPreset = false
+        statusBanner = "Updated custom preset"
+    }
+
+    public func deleteCustomPreset(id: String) {
+        config.customPresets.removeAll { $0.id == id }
+        if config.activePresetId == id {
+            selectPreset(id: "m4_air_speakers_master")
+        }
+    }
+
+    // MARK: - Sleep Timer (15/30/60/Custom min + 15s Fade-Out) & Safe Volume Booster
+
+    public func startSleepTimer(minutes: Int) {
+        let mins = min(max(minutes, 1), 720)
+        sleepTimer?.invalidate()
+        let total = mins * 60
+        sleepRemainingSec = total
+        isSleepFading = false
+        sleepEndDate = Date().addingTimeInterval(TimeInterval(total))
+        dspEngine.setSleepFadeMultiplier(1.0)
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tickSleepTimer() }
+        }
+        statusBanner = "Sleep Timer: \(mins)m (15s fade-out)"
+    }
+
+    public func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepEndDate = nil
+        sleepRemainingSec = 0
+        isSleepFading = false
+        dspEngine.setSleepFadeMultiplier(1.0)
+    }
+
+    private func tickSleepTimer() {
+        guard let end = sleepEndDate else { return }
+        let rem = end.timeIntervalSinceNow
+        if rem <= 0.05 {
+            cancelSleepTimer()
+            config.dspEnabled = false
+            dspEngine.setSleepFadeMultiplier(1.0)
+            statusBanner = "Sleep Timer finished — DSP paused"
+            return
+        }
+        sleepRemainingSec = Int(ceil(rem))
+        if rem <= MenuBarDspConstants.sleepFadeOutSec {
+            isSleepFading = true
+            dspEngine.setSleepFadeMultiplier(rem / MenuBarDspConstants.sleepFadeOutSec)
+        }
+    }
+
+    public func requestVolumeBoost(_ percent: Double) {
+        let clamped = min(max(percent, 100.0), 200.0)
+        if clamped > 100.5 && !config.volumeBoostWarningAccepted {
+            pendingBoostPercent = clamped
+            showVolumeWarning = true
+            return
+        }
+        config.volumeBoostPercent = clamped
+        if clamped > 100.5 { config.limiterEnabled = true }
+    }
+
+    public func confirmVolumeWarning() {
+        showVolumeWarning = false
+        config.volumeBoostWarningAccepted = true
+        config.volumeBoostPercent = max(pendingBoostPercent, 115.0)
+        config.limiterEnabled = true
+    }
+
+    // MARK: - Smart Auto Mode
 
     public func toggleAutoGenreMode() {
         config.autoGenrePresetMode.toggle()
         autoCandidateId = nil
         autoStreak = 0
         statusBanner = config.autoGenrePresetMode
-            ? "Smart Auto Mode ON — adapts preset to song"
+            ? "Smart Auto Mode ON (\(dspEngine.activeRouteKind.rawValue))"
             : "Smart Auto Mode OFF"
     }
 
     private func evaluateAutoPreset(levels: [Float]) {
-        guard config.dspEnabled, config.autoGenrePresetMode, config.callClarityMode != .alwaysOn, levels.count >= 16 else { return }
+        guard config.dspEnabled, config.autoGenrePresetMode, !isAutoCallActive, levels.count >= 16 else { return }
         var lin = [Float](repeating: 0, count: 16)
         var peak: Float = 0
         for i in 0..<16 {
@@ -115,16 +374,13 @@ public final class MenuBarViewModel: ObservableObject {
 
         let prototypes: [(String, Float, Float, Float, Float, Float, Float)] = [
             ("podcast_clear_speech",      0.10, 0.16, 0.42, 0.21, 0.11, 0.22),
-            ("sub_bass_cannon_808",       0.36, 0.24, 0.17, 0.12, 0.11, 0.34),
+            ("hip_hop_808_boom",          0.34, 0.24, 0.18, 0.13, 0.11, 0.34),
             ("punchy_club_edm",           0.29, 0.23, 0.16, 0.14, 0.18, 0.36),
+            ("pop_modern_radio",          0.22, 0.21, 0.25, 0.18, 0.14, 0.30),
             ("rock_metal_clarity",        0.17, 0.23, 0.21, 0.23, 0.16, 0.33),
-            ("acoustic_ghazal_unplugged", 0.12, 0.18, 0.30, 0.19, 0.21, 0.24),
-            ("lofi_chill_fletcher",       0.26, 0.28, 0.23, 0.13, 0.10, 0.16),
-            ("sony_xm5_warm",             0.25, 0.27, 0.24, 0.13, 0.11, 0.28),
+            ("classical_orchestral_hall", 0.12, 0.17, 0.26, 0.21, 0.24, 0.22),
             ("bollywood_hindi_vocals",    0.21, 0.22, 0.30, 0.15, 0.12, 0.29),
-            ("dolby_cinema_pro",          0.26, 0.19, 0.24, 0.17, 0.14, 0.30),
             ("competitive_gaming_fps",    0.11, 0.15, 0.23, 0.28, 0.23, 0.26),
-            ("sennheiser_hd600_800s",     0.15, 0.17, 0.24, 0.21, 0.23, 0.25),
             ("harman_over_ear_2018",      0.21, 0.21, 0.24, 0.18, 0.16, 0.26)
         ]
 
@@ -137,8 +393,7 @@ public final class MenuBarViewModel: ObservableObject {
             let dP = (rPres - pP) * 2.1
             let dA = (rAir - pA) * 2.1
             let dL = (rms - pL) * 0.7
-            let pen: Float = (pid == "harman_over_ear_2018") ? 0.0045 : 0.0
-            let dist = dS * dS + dM * dM + dV * dV + dP * dP + dA * dA + dL * dL + pen
+            let dist = dS * dS + dM * dM + dV * dV + dP * dP + dA * dA + dL * dL
             if dist < bestDist {
                 bestDist = dist
                 detected = pid
@@ -156,21 +411,21 @@ public final class MenuBarViewModel: ObservableObject {
             autoCandidateId = detected
             autoStreak = 1
         }
-        guard autoStreak >= 12 else { return }
+        guard autoStreak >= 10 else { return }
         let now = Date().timeIntervalSince1970
-        guard now - autoLastSwitch >= 4.5 else { return }
-        guard let preset = SharedPresets.findById(detected) else { return }
+        guard now - autoLastSwitch >= 3.5, let preset = SharedPresets.findById(detected) else { return }
         autoLastSwitch = now
         autoCandidateId = nil
         autoStreak = 0
-        config.activePresetId = preset.id
-        config.bands = preset.bands
-        config.preampDb = preset.preampDb
-        config.autoPreamp = preset.autoPreamp
-        config.bassBoostPercent = preset.bassBoostPercent
-        config.limiterEnabled = preset.limiterEnabled
-        config.isModifiedFromPreset = false
-        statusBanner = "Auto Preset: \(preset.name)"
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            config.activePresetId = preset.id
+            config.bands = preset.bands
+            config.preampDb = preset.preampDb
+            config.autoPreamp = preset.autoPreamp
+            config.bassBoostPercent = preset.bassBoostPercent
+            config.isModifiedFromPreset = false
+            statusBanner = "Auto: \(preset.name)"
+        }
     }
 
     public func updateBandGain(index: Int, gainDb: Double) {
@@ -181,12 +436,14 @@ public final class MenuBarViewModel: ObservableObject {
     }
 
     public func resetFlat() {
-        config.bands = MenuBarConfig.flatBands()
-        config.preampDb = 0.0
-        config.bassBoostPercent = 0.0
-        config.activePresetId = "studio_flat"
-        config.isModifiedFromPreset = false
-        statusBanner = "Reset all 10 bands to 0.0 dB flat"
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            config.bands = MenuBarConfig.flatBands()
+            config.preampDb = 0.0
+            config.bassBoostPercent = 0.0
+            config.activePresetId = "studio_flat"
+            config.isModifiedFromPreset = false
+            statusBanner = "Reset all 10 bands to 0.0 dB flat"
+        }
     }
 
     public func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -206,38 +463,104 @@ public final class MenuBarViewModel: ObservableObject {
         }
     }
 
+    // MARK: - .eqpro Share & Full JSON Backup/Restore
+
+    public func exportEqProPreset() {
+        let current = activePreset ?? MenuBarPreset(
+            id: "custom_live",
+            name: "Equiliser Pro Curve",
+            subtitle: "Exported from Equiliser Pro — Version 3",
+            category: "Custom",
+            isBuiltIn: false,
+            bands: config.bands,
+            preampDb: config.preampDb,
+            autoPreamp: config.autoPreamp,
+            bassBoostPercent: config.bassBoostPercent,
+            virtualizerPercent: 0,
+            limiterEnabled: config.limiterEnabled,
+            stageMode: "DUAL_PRE_POST"
+        )
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "eqpro") ?? .json, .json]
+        panel.nameFieldStringValue = "\(current.name.replacingOccurrences(of: " ", with: "_")).eqpro"
+        if panel.runModal() == .OK, let url = panel.url {
+            let payload = MenuBarEqProSharePayload(
+                exportedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
+                preset: current
+            )
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? enc.encode(payload) {
+                try? data.write(to: url, options: .atomic)
+                statusBanner = "Exported .eqpro preset"
+            }
+        }
+    }
+
     public func exportJsonPresetBackup() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "equiliser_presets_backup.json"
+        panel.nameFieldStringValue = "equiliser_pro_v3_backup.json"
         if panel.runModal() == .OK, let url = panel.url {
             let payload = CrossPlatformBackupPayload(
-                version: 4,
+                version: 3,
                 exportedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
                 activePresetId: config.activePresetId,
-                autoDeviceSwitch: true,
-                customPresets: config.customPresets
+                autoDeviceSwitch: config.bluetoothAutoPresetEnabled,
+                customPresets: config.customPresets,
+                bluetoothDevicePresets: config.bluetoothDevicePresets,
+                perAppPresetMap: config.perAppPresetMap
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             if let encoded = try? encoder.encode(payload) {
-                try? encoded.write(to: url)
-                statusBanner = "Exported JSON backup"
+                try? encoded.write(to: url, options: .atomic)
+                statusBanner = "Exported Version 3 JSON backup"
             }
         }
     }
 
     public func importJsonPresetBackup() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
+        var types: [UTType] = [.json, .data]
+        if let eqp = UTType(filenameExtension: "eqpro") { types.insert(eqp, at: 0) }
+        panel.allowedContentTypes = types
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url,
-           let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode(CrossPlatformBackupPayload.self, from: data) {
-            let existing = Set(config.customPresets.map(\.id))
-            let added = decoded.customPresets.filter { !existing.contains($0.id) }
-            config.customPresets.append(contentsOf: added)
-            statusBanner = "Imported \(added.count) custom preset(s)"
+           let data = try? Data(contentsOf: url) {
+            if let eqPro = try? JSONDecoder().decode(MenuBarEqProSharePayload.self, from: data) {
+                var imported = eqPro.preset
+                imported.isBuiltIn = false
+                config.customPresets.append(imported)
+                selectPreset(id: imported.id)
+                statusBanner = "Imported .eqpro '\(imported.name)'"
+                return
+            }
+            if let decoded = try? JSONDecoder().decode(CrossPlatformBackupPayload.self, from: data) {
+                let existing = Set(config.customPresets.map(\.id))
+                let added = decoded.customPresets.filter { !existing.contains($0.id) }
+                config.customPresets.append(contentsOf: added)
+                if let bt = decoded.bluetoothDevicePresets {
+                    config.bluetoothDevicePresets.merge(bt) { _, new in new }
+                }
+                if let apps = decoded.perAppPresetMap {
+                    config.perAppPresetMap.merge(apps) { _, new in new }
+                }
+                statusBanner = "Restored \(added.count) custom preset(s)"
+            }
+        }
+    }
+
+    public func applyCommunityItem(_ item: MenuBarCommunityItem) {
+        let bands = MenuBarDspConstants.isoFrequencies.enumerated().map { idx, hz in
+            MenuBarBand(index: idx, frequencyHz: hz, gainDb: idx < item.bands.count ? item.bands[idx] : 0.0)
+        }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            config.bands = bands
+            config.bassBoostPercent = item.bassBoostPercent
+            config.preampDb = item.preampDb
+            config.isModifiedFromPreset = true
+            statusBanner = "Community: \(item.name)"
         }
     }
 

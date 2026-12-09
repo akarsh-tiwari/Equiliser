@@ -1,52 +1,153 @@
 import {
+  APP_BUILD_VERSION,
+  STORAGE_KEY,
+  LEGACY_STORAGE_KEYS,
   BUILT_IN_PRESETS,
+  SIGNATURE_GENRE_SHORTCUTS,
+  COMMUNITY_PRESETS,
+  POPULAR_DOMAIN_TEMPLATES,
+  AUTOEQ_CATEGORIES,
   BACKGROUND_THEMES,
+  ISO_FREQUENCIES,
   ISO_SHORT_LABELS,
   ISO_FULL_LABELS,
   defaultConfig,
   sanitizeConfig,
+  sanitizePresetObject,
   searchAutoEqProfiles,
   getAutoEqProfile,
   resolveThemePalette,
+  normalizeDomainRuleKey,
+  resolveSiteProfileForHost,
+  findPresetById,
+  shouldShowRatingPrompt,
+  computeSleepTimerFadeGain,
   compositeResponseCurve,
   effectivePreampDb,
-  parseAutoEqText,
+  encodePresetToEqProJson,
+  encodePresetToShareLink,
+  parseIncomingPresetOrBackup,
   createBackupPayload,
   mergeBackupPayload
 } from "../shared/dsp_core.mjs";
+import { translate } from "../shared/i18n.mjs";
 
 const api = typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null);
 
 let state = defaultConfig();
 let selectedBandIndex = 1;
-let liveBins = new Array(32).fill(0);
+let activeTabName = "main";
+let activeAutoEqCat = "All";
+let editingCustomPresetId = null;
+let pendingVolumeBoostPercent = 100;
+let onboardingStep = 0;
+
 let activeHostname = "";
+let activeTabContext = null;
+let liveBins = new Array(32).fill(0);
+let smoothBins = new Array(32).fill(0);
+
+const CURVE_POINTS = 96;
+let targetCurveDb = new Float32Array(CURVE_POINTS);
+let animCurveDb = new Float32Array(CURVE_POINTS);
+let curveAnimInitialized = false;
+let animRafId = null;
 
 const els = {
   powerBtn: document.getElementById("powerBtn"),
   statusPill: document.getElementById("statusPill"),
+  contextBadge: document.getElementById("contextBadge"),
   subtitle: document.getElementById("activePresetSubtitle"),
+  langToggleBtn: document.getElementById("langToggleBtn"),
+  whatsNewBtn: document.getElementById("whatsNewBtn"),
+  quickGuideBtn: document.getElementById("quickGuideBtn"),
+
+  whatsNewBanner: document.getElementById("whatsNewBanner"),
+  openWhatsNewBannerBtn: document.getElementById("openWhatsNewBannerBtn"),
+  dismissWhatsNewBannerBtn: document.getElementById("dismissWhatsNewBannerBtn"),
+  whatsNewModal: document.getElementById("whatsNewModal"),
+  closeWhatsNewModalBtn: document.getElementById("closeWhatsNewModalBtn"),
+  gotItWhatsNewBtn: document.getElementById("gotItWhatsNewBtn"),
+
+  ratingBanner: document.getElementById("ratingBanner"),
+  ratingBodyText: document.getElementById("ratingBodyText"),
+  rateYesBtn: document.getElementById("rateYesBtn"),
+  rateLaterBtn: document.getElementById("rateLaterBtn"),
+  rateDismissBtn: document.getElementById("rateDismissBtn"),
+
   presetSelect: document.getElementById("presetSelect"),
-  themeSelect: document.getElementById("themeSelect"),
-  customThemePickers: document.getElementById("customThemePickers"),
-  customBgInput: document.getElementById("customBgInput"),
-  customAccentInput: document.getElementById("customAccentInput"),
-  pinSiteBtn: document.getElementById("pinSiteBtn"),
-  autoEqSearchInput: document.getElementById("autoEqSearchInput"),
-  autoEqSelect: document.getElementById("autoEqSelect"),
-  clearAutoEqBtn: document.getElementById("clearAutoEqBtn"),
   resetFlatBtn: document.getElementById("resetFlatBtn"),
   saveCustomBtn: document.getElementById("saveCustomBtn"),
-  customNameRow: document.getElementById("customNameRow"),
+  editCustomBtn: document.getElementById("editCustomBtn"),
+  deleteCustomBtn: document.getElementById("deleteCustomBtn"),
+  pinSiteBtn: document.getElementById("pinSiteBtn"),
+
+  customPresetDrawer: document.getElementById("customPresetDrawer"),
+  customDrawerTitle: document.getElementById("customDrawerTitle"),
   customNameInput: document.getElementById("customNameInput"),
+  customSubInput: document.getElementById("customSubInput"),
   confirmSaveBtn: document.getElementById("confirmSaveBtn"),
+  cancelCustomBtn: document.getElementById("cancelCustomBtn"),
+
+  tabPanelMain: document.getElementById("tabPanelMain"),
+  tabPanelAutoeq: document.getElementById("tabPanelAutoeq"),
+  tabPanelSites: document.getElementById("tabPanelSites"),
+  tabPanelTools: document.getElementById("tabPanelTools"),
+  tabPanelHub: document.getElementById("tabPanelHub"),
+
   preampReadout: document.getElementById("preampReadout"),
   canvas: document.getElementById("eqCanvas"),
+  eqSvgPath: document.getElementById("eqSvgPath"),
+  eqSvgArea: document.getElementById("eqSvgArea"),
+  eqSvgDots: document.getElementById("eqSvgDots"),
+  svgStop1: document.getElementById("svgStop1"),
+  svgStop2: document.getElementById("svgStop2"),
+  svgAreaStop1: document.getElementById("svgAreaStop1"),
+
+  bassQuickSlider: document.getElementById("bassQuickSlider"),
+  bassQuickVal: document.getElementById("bassQuickVal"),
+  preampQuickSlider: document.getElementById("preampQuickSlider"),
+  preampQuickVal: document.getElementById("preampQuickVal"),
+  autoPreampQuickChk: document.getElementById("autoPreampQuickChk"),
+  genreChipsRow: document.getElementById("genreChipsRow"),
+
   selectedBandLabel: document.getElementById("selectedBandLabel"),
   qSlider: document.getElementById("qSlider"),
   fadersGrid: document.getElementById("fadersGrid"),
-  bassSlider: document.getElementById("bassSlider"),
-  bassVal: document.getElementById("bassVal"),
+
+  autoModeChk: document.getElementById("autoModeChk"),
+  autoCallChk: document.getElementById("autoCallChk"),
+  nightChk: document.getElementById("nightChk"),
+  limiterChk: document.getElementById("limiterChk"),
+
+  autoEqSearchInput: document.getElementById("autoEqSearchInput"),
+  autoEqCatRow: document.getElementById("autoEqCatRow"),
+  autoEqSelect: document.getElementById("autoEqSelect"),
+  clearAutoEqBtn: document.getElementById("clearAutoEqBtn"),
+  autoEqCardsList: document.getElementById("autoEqCardsList"),
+
+  activeDomainLabel: document.getElementById("activeDomainLabel"),
+  siteDomainInput: document.getElementById("siteDomainInput"),
+  sitePresetSelect: document.getElementById("sitePresetSelect"),
+  saveSiteRuleBtn: document.getElementById("saveSiteRuleBtn"),
+  popularDomainTemplates: document.getElementById("popularDomainTemplates"),
+  savedSiteRulesList: document.getElementById("savedSiteRulesList"),
+
+  sleepCountdownReadout: document.getElementById("sleepCountdownReadout"),
+  sleepCustomMinInput: document.getElementById("sleepCustomMinInput"),
+  sleepStartCustomBtn: document.getElementById("sleepStartCustomBtn"),
+  sleepCancelBtn: document.getElementById("sleepCancelBtn"),
+
+  karaokeChk: document.getElementById("karaokeChk"),
+  karaokeDepthSlider: document.getElementById("karaokeDepthSlider"),
+  karaokeDepthVal: document.getElementById("karaokeDepthVal"),
+  volumeBoostSlider: document.getElementById("volumeBoostSlider"),
+  volumeBoostVal: document.getElementById("volumeBoostVal"),
+  boosterSafeNote: document.getElementById("boosterSafeNote"),
+  boosterWarnModal: document.getElementById("boosterWarnModal"),
+  acceptBoosterWarnBtn: document.getElementById("acceptBoosterWarnBtn"),
+  cancelBoosterWarnBtn: document.getElementById("cancelBoosterWarnBtn"),
+
   subPunchSlider: document.getElementById("subPunchSlider"),
   subPunchVal: document.getElementById("subPunchVal"),
   fidelitySlider: document.getElementById("fidelitySlider"),
@@ -58,7 +159,28 @@ const els = {
   binauralRoomSlider: document.getElementById("binauralRoomSlider"),
   binauralRoomVal: document.getElementById("binauralRoomVal"),
   balanceSlider: document.getElementById("balanceSlider"),
-  quickGuideBtn: document.getElementById("quickGuideBtn"),
+  balanceVal: document.getElementById("balanceVal"),
+  binauralChk: document.getElementById("binauralChk"),
+  orbitChk: document.getElementById("orbitChk"),
+  autoPreampChk: document.getElementById("autoPreampChk"),
+  edgeGlowChk: document.getElementById("edgeGlowChk"),
+  orbitSpeedSlider: document.getElementById("orbitSpeedSlider"),
+  orbitSpeedVal: document.getElementById("orbitSpeedVal"),
+  themeSelect: document.getElementById("themeSelect"),
+  customThemePickers: document.getElementById("customThemePickers"),
+  customBgInput: document.getElementById("customBgInput"),
+  customAccentInput: document.getElementById("customAccentInput"),
+
+  communitySearchInput: document.getElementById("communitySearchInput"),
+  communityList: document.getElementById("communityList"),
+  shareCodeInput: document.getElementById("shareCodeInput"),
+  importShareCodeBtn: document.getElementById("importShareCodeBtn"),
+  copyShareLinkBtn: document.getElementById("copyShareLinkBtn"),
+  exportEqProBtn: document.getElementById("exportEqProBtn"),
+  autoEqInput: document.getElementById("autoEqInput"),
+  exportJsonBtn: document.getElementById("exportJsonBtn"),
+  importJsonInput: document.getElementById("importJsonInput"),
+
   quickGuideModal: document.getElementById("quickGuideModal"),
   closeQuickGuideBtn: document.getElementById("closeQuickGuideBtn"),
   completeQuickGuideBtn: document.getElementById("completeQuickGuideBtn"),
@@ -66,104 +188,83 @@ const els = {
   guideTabSetup: document.getElementById("guideTabSetup"),
   guidePanelTour: document.getElementById("guidePanelTour"),
   guidePanelSetup: document.getElementById("guidePanelSetup"),
-  balanceVal: document.getElementById("balanceVal"),
-  autoModeChk: document.getElementById("autoModeChk"),
-  binauralChk: document.getElementById("binauralChk"),
-  orbitChk: document.getElementById("orbitChk"),
-  nightChk: document.getElementById("nightChk"),
-  autoPreampChk: document.getElementById("autoPreampChk"),
-  limiterChk: document.getElementById("limiterChk"),
-  edgeGlowChk: document.getElementById("edgeGlowChk"),
-  orbitSpeedSlider: document.getElementById("orbitSpeedSlider"),
-  orbitSpeedVal: document.getElementById("orbitSpeedVal"),
-  autoEqInput: document.getElementById("autoEqInput"),
-  exportJsonBtn: document.getElementById("exportJsonBtn"),
-  importJsonInput: document.getElementById("importJsonInput")
+  obSkipBtn: document.getElementById("obSkipBtn"),
+  obBackBtn: document.getElementById("obBackBtn"),
+  obNextBtn: document.getElementById("obNextBtn")
 };
+
+function t(key) {
+  return translate(key, state.language || "en");
+}
 
 function allPresets() {
   return [...BUILT_IN_PRESETS, ...(state.customPresets || [])];
 }
 
+function getActiveCustomPreset() {
+  return (state.customPresets || []).find((p) => p.id === state.activePresetId) || null;
+}
+
 async function loadState() {
-  if (api && api.storage && api.storage.local) {
-    const res = await api.storage.local.get("equiliser_config_v2_2");
-    if (res && res.equiliser_config_v2_2) {
-      state = sanitizeConfig(res.equiliser_config_v2_2);
+  if (api?.storage?.local) {
+    const keys = [STORAGE_KEY, ...LEGACY_STORAGE_KEYS];
+    const res = await api.storage.local.get(keys);
+    const raw = res?.[STORAGE_KEY] || res?.equiliser_config_v2_2 || res?.equiliser_config_v2;
+    if (raw) {
+      state = sanitizeConfig(raw);
       return;
     }
   }
-  const raw = localStorage.getItem("equiliser_config_v2_2");
-  if (raw) {
+  const localRaw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("equiliser_config_v2_2");
+  if (localRaw) {
     try {
-      state = sanitizeConfig(JSON.parse(raw));
+      state = sanitizeConfig(JSON.parse(localRaw));
     } catch {
       state = defaultConfig();
     }
   }
 }
 
-async function persistState() {
+async function persistState({ skipRender = false } = {}) {
   state = sanitizeConfig(state);
-  if (api && api.storage && api.storage.local) {
-    await api.storage.local.set({ equiliser_config_v2_2: state });
-    if (api.runtime && api.runtime.sendMessage) {
-      api.runtime.sendMessage({ type: "EQUILISER_BADGE_SYNC", dspEnabled: state.dspEnabled }).catch(() => {});
+  if (api?.storage?.local) {
+    await api.storage.local.set({
+      [STORAGE_KEY]: state,
+      equiliser_config_v2_2: state
+    });
+    if (api.runtime?.sendMessage) {
+      api.runtime.sendMessage({
+        type: "EQUILISER_BADGE_SYNC",
+        dspEnabled: state.dspEnabled,
+        karaokeEnabled: state.karaokeEnabled,
+        volumeBoostPercent: state.volumeBoostPercent
+      }).catch(() => {});
     }
   } else {
-    localStorage.setItem("equiliser_config_v2_2", JSON.stringify(state));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   }
-  renderUI();
-}
-
-function rebuildPresetDropdown() {
-  els.presetSelect.innerHTML = "";
-  for (const p of allPresets()) {
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    opt.textContent = p.id === state.activePresetId && state.isModifiedFromPreset ? `${p.name} • Edited` : p.name;
-    if (p.id === state.activePresetId) opt.selected = true;
-    els.presetSelect.appendChild(opt);
+  if (!skipRender) {
+    renderUI();
+  } else {
+    recomputeTargetCurve();
   }
 }
 
-function rebuildAutoEqDropdown() {
-  const matches = searchAutoEqProfiles(els.autoEqSearchInput.value || "");
-  els.autoEqSelect.innerHTML = "";
-  const noneOpt = document.createElement("option");
-  noneOpt.value = "";
-  noneOpt.textContent = "None (Uncalibrated)";
-  if (!state.autoEqProfileId) noneOpt.selected = true;
-  els.autoEqSelect.appendChild(noneOpt);
-
-  for (const p of matches) {
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    opt.textContent = `${p.brand} ${p.model} (${p.category})`;
-    if (p.id === state.autoEqProfileId) opt.selected = true;
-    els.autoEqSelect.appendChild(opt);
-  }
-  if (state.autoEqProfileId && !matches.some((m) => m.id === state.autoEqProfileId)) {
-    const cur = getAutoEqProfile(state.autoEqProfileId);
-    if (cur) {
-      const opt = document.createElement("option");
-      opt.value = cur.id;
-      opt.textContent = `${cur.brand} ${cur.model} (${cur.category})`;
-      opt.selected = true;
-      els.autoEqSelect.appendChild(opt);
-    }
-  }
-}
-
-function rebuildThemeDropdown() {
-  els.themeSelect.innerHTML = "";
-  for (const t of BACKGROUND_THEMES) {
-    const opt = document.createElement("option");
-    opt.value = t.key;
-    opt.textContent = t.title;
-    if (t.key === state.backgroundTheme) opt.selected = true;
-    els.themeSelect.appendChild(opt);
-  }
+function applyLocalization() {
+  const lang = state.language === "hi" ? "hi" : "en";
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach((node) => {
+    const key = node.getAttribute("data-i18n");
+    if (key) node.textContent = translate(key, lang);
+  });
+  els.langToggleBtn.textContent = lang === "hi" ? "EN" : "हिंदी";
+  els.autoEqSearchInput.placeholder = t("autoeq_search_placeholder");
+  els.siteDomainInput.placeholder = t("sites_add_placeholder");
+  els.sleepCustomMinInput.placeholder = t("sleep_custom_placeholder");
+  els.communitySearchInput.placeholder = t("community_search_placeholder");
+  els.shareCodeInput.placeholder = t("paste_share_placeholder");
+  els.customNameInput.placeholder = t("custom_name_placeholder");
+  els.customSubInput.placeholder = t("custom_sub_placeholder");
 }
 
 function applyThemeTokens() {
@@ -179,116 +280,594 @@ function applyThemeTokens() {
   root.style.colorScheme = pal.isLight ? "light" : "dark";
   document.body.style.background = `linear-gradient(180deg, ${pal.bgTop}, ${pal.bgBottom})`;
   els.customThemePickers.hidden = state.backgroundTheme !== "CUSTOM_GRADIENT";
+  if (els.svgStop1) els.svgStop1.setAttribute("stop-color", pal.accent);
+  if (els.svgStop2) els.svgStop2.setAttribute("stop-color", pal.accent2);
+  if (els.svgAreaStop1) els.svgAreaStop1.setAttribute("stop-color", pal.accent);
   return pal;
 }
 
-function rebuildFaders() {
-  els.fadersGrid.innerHTML = "";
-  state.bands.forEach((band, idx) => {
-    const col = document.createElement("div");
-    col.className = `fader-col${idx === selectedBandIndex ? " selected" : ""}`;
+function selectPresetObject(chosen) {
+  if (!chosen) return;
+  state.activePresetId = chosen.id;
+  state.autoGenrePresetMode = false;
+  state.isModifiedFromPreset = false;
+  state.bands = chosen.bands.map((b) => ({ ...b }));
+  state.preampDb = chosen.preampDb;
+  state.autoPreamp = chosen.autoPreamp;
+  state.bassBoostPercent = chosen.bassBoostPercent;
+  state.virtualizerPercent = chosen.virtualizerPercent;
+  state.limiterEnabled = chosen.limiterEnabled;
+  state.stageMode = chosen.stageMode || "DUAL_PRE_POST";
+  persistState();
+}
 
-    const val = document.createElement("span");
-    val.className = "fader-val";
-    val.textContent = `${band.gainDb >= 0 ? "+" : ""}${band.gainDb.toFixed(1)}`;
+function rebuildPresetDropdowns() {
+  const presets = allPresets();
+  els.presetSelect.innerHTML = "";
+  for (const p of presets) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    const prefix = p.isBuiltIn ? "" : "★ ";
+    opt.textContent = p.id === state.activePresetId && state.isModifiedFromPreset
+      ? `${prefix}${p.name} • Edited`
+      : `${prefix}${p.name}`;
+    if (p.id === state.activePresetId) opt.selected = true;
+    els.presetSelect.appendChild(opt);
+  }
 
-    const wrap = document.createElement("div");
-    wrap.className = "v-slider-wrap";
+  const prevSiteVal = els.sitePresetSelect.value;
+  els.sitePresetSelect.innerHTML = "";
+  for (const p of presets) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.name;
+    if (prevSiteVal ? p.id === prevSiteVal : p.id === state.activePresetId) {
+      opt.selected = true;
+    }
+    els.sitePresetSelect.appendChild(opt);
+  }
 
-    const input = document.createElement("input");
-    input.type = "range";
-    input.className = "v-slider";
-    input.min = "-12";
-    input.max = "12";
-    input.step = "0.1";
-    input.value = String(band.gainDb);
+  const activeCustom = getActiveCustomPreset();
+  els.editCustomBtn.hidden = !activeCustom;
+  els.deleteCustomBtn.hidden = !activeCustom;
+}
 
-    input.addEventListener("input", (e) => {
-      selectedBandIndex = idx;
-      state.bands[idx].gainDb = parseFloat(e.target.value);
+function rebuildGenreChips() {
+  els.genreChipsRow.innerHTML = "";
+  for (const g of SIGNATURE_GENRE_SHORTCUTS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `chip-pill micro-btn${state.activePresetId === g.id ? " active" : ""}`;
+    chip.textContent = t(g.labelKey);
+    chip.addEventListener("click", () => {
+      const preset = allPresets().find((p) => p.id === g.id);
+      if (preset) selectPresetObject(preset);
+    });
+    els.genreChipsRow.appendChild(chip);
+  }
+}
+
+function rebuildAutoEqTab() {
+  els.autoEqCatRow.innerHTML = "";
+  const catKeyMap = {
+    All: "cat_all",
+    TWS: "cat_tws",
+    "Over-Ear": "cat_over_ear",
+    IEM: "cat_iem",
+    Gaming: "cat_gaming",
+    "In-Ear": "cat_in_ear"
+  };
+  for (const cat of AUTOEQ_CATEGORIES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `chip-pill micro-btn${activeAutoEqCat === cat ? " active" : ""}`;
+    btn.textContent = t(catKeyMap[cat] || "cat_all");
+    btn.addEventListener("click", () => {
+      activeAutoEqCat = cat;
+      rebuildAutoEqTab();
+    });
+    els.autoEqCatRow.appendChild(btn);
+  }
+
+  const query = els.autoEqSearchInput.value || "";
+  const matches = searchAutoEqProfiles(query, activeAutoEqCat);
+
+  els.autoEqSelect.innerHTML = "";
+  const noneOpt = document.createElement("option");
+  noneOpt.value = "";
+  noneOpt.textContent = t("autoeq_none");
+  if (!state.autoEqProfileId) noneOpt.selected = true;
+  els.autoEqSelect.appendChild(noneOpt);
+
+  for (const p of matches) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = `${p.brand} ${p.model} (${p.category})`;
+    if (p.id === state.autoEqProfileId) opt.selected = true;
+    els.autoEqSelect.appendChild(opt);
+  }
+
+  els.autoEqCardsList.innerHTML = "";
+  for (const p of matches) {
+    const row = document.createElement("div");
+    row.className = `list-row-card${p.id === state.autoEqProfileId ? " active" : ""}`;
+
+    const meta = document.createElement("div");
+    meta.className = "row-meta";
+    const strong = document.createElement("strong");
+    strong.textContent = `${p.brand} ${p.model}`;
+    const sub = document.createElement("span");
+    sub.textContent = `${p.category} • Harman Preamp ${p.preampDb.toFixed(1)} dB`;
+    meta.appendChild(strong);
+    meta.appendChild(sub);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `ghost-btn tiny micro-btn${p.id === state.autoEqProfileId ? " accent" : ""}`;
+    btn.textContent = p.id === state.autoEqProfileId ? "✓" : t("community_apply");
+    btn.addEventListener("click", () => {
+      state.autoEqProfileId = state.autoEqProfileId === p.id ? null : p.id;
+      persistState();
+    });
+
+    row.appendChild(meta);
+    row.appendChild(btn);
+    els.autoEqCardsList.appendChild(row);
+  }
+}
+
+function rebuildPerSiteTab() {
+  const normActive = normalizeDomainRuleKey(activeHostname);
+  els.activeDomainLabel.textContent = normActive || "safari";
+  if (normActive && !els.siteDomainInput.value) {
+    els.siteDomainInput.value = normActive;
+  }
+
+  els.popularDomainTemplates.innerHTML = "";
+  for (const tpl of POPULAR_DOMAIN_TEMPLATES) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    const bound = state.siteProfileMemory?.[tpl.domain]?.activePresetId === tpl.presetId;
+    chip.className = `chip-pill micro-btn${bound ? " active" : ""}`;
+    chip.textContent = tpl.label;
+    chip.addEventListener("click", () => {
+      const preset = findPresetById(tpl.presetId, state.customPresets);
+      if (!preset) return;
+      state.siteProfileMemory = state.siteProfileMemory || {};
+      state.siteProfileMemory[tpl.domain] = {
+        activePresetId: preset.id,
+        bands: preset.bands.map((b) => ({ ...b })),
+        preampDb: preset.preampDb,
+        autoPreamp: preset.autoPreamp,
+        bassBoostPercent: preset.bassBoostPercent,
+        virtualizerPercent: preset.virtualizerPercent
+      };
+      persistState();
+    });
+    els.popularDomainTemplates.appendChild(chip);
+  }
+
+  els.savedSiteRulesList.innerHTML = "";
+  const entries = Object.entries(state.siteProfileMemory || {});
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.fontSize = "10px";
+    empty.style.color = "var(--text-dim)";
+    empty.style.padding = "6px 2px";
+    empty.textContent = t("sites_empty");
+    els.savedSiteRulesList.appendChild(empty);
+    return;
+  }
+
+  for (const [domain, prof] of entries) {
+    const row = document.createElement("div");
+    const isCurrent = normActive && (normActive === domain || normActive.endsWith(`.${domain}`));
+    row.className = `list-row-card${isCurrent ? " active" : ""}`;
+
+    const preset = findPresetById(prof.activePresetId, state.customPresets);
+    const meta = document.createElement("div");
+    meta.className = "row-meta";
+    const strong = document.createElement("strong");
+    strong.textContent = domain;
+    const sub = document.createElement("span");
+    sub.textContent = preset ? preset.name : (prof.activePresetId || "Custom Curve");
+    meta.appendChild(strong);
+    meta.appendChild(sub);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ghost-btn tiny danger micro-btn";
+    delBtn.textContent = t("sites_remove");
+    delBtn.addEventListener("click", () => {
+      delete state.siteProfileMemory[domain];
+      persistState();
+    });
+
+    row.appendChild(meta);
+    row.appendChild(delBtn);
+    els.savedSiteRulesList.appendChild(row);
+  }
+}
+
+function rebuildCommunityList() {
+  const q = (els.communitySearchInput.value || "").trim().toLowerCase();
+  const filtered = q
+    ? COMMUNITY_PRESETS.filter((c) =>
+        `${c.name} ${c.author} ${c.description} ${c.tags.join(" ")}`.toLowerCase().includes(q)
+      )
+    : COMMUNITY_PRESETS;
+
+  els.communityList.innerHTML = "";
+  for (const item of filtered) {
+    const row = document.createElement("div");
+    row.className = "list-row-card";
+
+    const meta = document.createElement("div");
+    meta.className = "row-meta";
+    const strong = document.createElement("strong");
+    strong.textContent = `${item.name} • ▲ ${item.upvotes}`;
+    const sub = document.createElement("span");
+    sub.textContent = `${item.author} — ${item.description}`;
+    meta.appendChild(strong);
+    meta.appendChild(sub);
+
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.gap = "4px";
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "ghost-btn tiny accent micro-btn";
+    applyBtn.textContent = t("community_apply");
+    applyBtn.addEventListener("click", () => {
+      const obj = sanitizePresetObject({
+        id: item.id,
+        name: item.name,
+        subtitle: `${item.author} • ${item.description}`,
+        bands: item.bands,
+        preampDb: item.preampDb,
+        bassBoostPercent: item.bassBoostPercent,
+        virtualizerPercent: item.virtualizerPercent
+      });
+      state.bands = obj.bands;
+      state.preampDb = obj.preampDb;
+      state.bassBoostPercent = obj.bassBoostPercent;
+      state.virtualizerPercent = obj.virtualizerPercent;
       state.isModifiedFromPreset = true;
       persistState();
     });
 
-    col.addEventListener("click", () => {
-      selectedBandIndex = idx;
-      renderUI();
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "ghost-btn tiny micro-btn";
+    saveBtn.textContent = t("community_save");
+    saveBtn.addEventListener("click", () => {
+      const obj = sanitizePresetObject({
+        id: `custom_${item.id}`,
+        name: item.name,
+        subtitle: `${item.author} • ${item.description}`,
+        bands: item.bands,
+        preampDb: item.preampDb,
+        bassBoostPercent: item.bassBoostPercent,
+        virtualizerPercent: item.virtualizerPercent
+      });
+      const existingIdx = state.customPresets.findIndex((p) => p.id === obj.id);
+      if (existingIdx >= 0) state.customPresets[existingIdx] = obj;
+      else state.customPresets.push(obj);
+      selectPresetObject(obj);
     });
 
-    const freq = document.createElement("span");
-    freq.className = "fader-freq";
-    freq.textContent = ISO_SHORT_LABELS[idx];
-
-    wrap.appendChild(input);
-    col.appendChild(val);
-    col.appendChild(wrap);
-    col.appendChild(freq);
-    els.fadersGrid.appendChild(col);
-  });
+    actions.appendChild(applyBtn);
+    actions.appendChild(saveBtn);
+    row.appendChild(meta);
+    row.appendChild(actions);
+    els.communityList.appendChild(row);
+  }
 }
 
-function drawGraph() {
+function rebuildThemeDropdown() {
+  els.themeSelect.innerHTML = "";
+  for (const th of BACKGROUND_THEMES) {
+    const opt = document.createElement("option");
+    opt.value = th.key;
+    opt.textContent = th.title;
+    if (th.key === state.backgroundTheme) opt.selected = true;
+    els.themeSelect.appendChild(opt);
+  }
+}
+
+function rebuildFaders() {
+  if (els.fadersGrid.children.length !== 10) {
+    els.fadersGrid.innerHTML = "";
+    state.bands.forEach((band, idx) => {
+      const col = document.createElement("div");
+      col.className = `fader-col${idx === selectedBandIndex ? " selected" : ""}`;
+
+      const val = document.createElement("span");
+      val.className = "fader-val";
+
+      const wrap = document.createElement("div");
+      wrap.className = "v-slider-wrap";
+
+      const input = document.createElement("input");
+      input.type = "range";
+      input.className = "v-slider";
+      input.min = "-12";
+      input.max = "12";
+      input.step = "0.1";
+
+      input.addEventListener("input", (e) => {
+        selectedBandIndex = idx;
+        state.bands[idx].gainDb = parseFloat(e.target.value);
+        state.isModifiedFromPreset = true;
+        updateFaderDomValues();
+        updateHeaderReadouts();
+        persistState({ skipRender: true });
+      });
+
+      col.addEventListener("click", () => {
+        selectedBandIndex = idx;
+        updateFaderDomValues();
+        updateHeaderReadouts();
+      });
+
+      const freq = document.createElement("span");
+      freq.className = "fader-freq";
+      freq.textContent = ISO_SHORT_LABELS[idx];
+
+      wrap.appendChild(input);
+      col.appendChild(val);
+      col.appendChild(wrap);
+      col.appendChild(freq);
+      els.fadersGrid.appendChild(col);
+    });
+  }
+  updateFaderDomValues();
+}
+
+function updateFaderDomValues() {
+  const cols = els.fadersGrid.children;
+  for (let idx = 0; idx < cols.length; idx++) {
+    const col = cols[idx];
+    const band = state.bands[idx];
+    if (!band) continue;
+    col.classList.toggle("selected", idx === selectedBandIndex);
+    const valEl = col.querySelector(".fader-val");
+    const inputEl = col.querySelector(".v-slider");
+    if (valEl) valEl.textContent = `${band.gainDb >= 0 ? "+" : ""}${band.gainDb.toFixed(1)}`;
+    if (inputEl && document.activeElement !== inputEl) {
+      inputEl.value = String(band.gainDb);
+    }
+  }
+}
+
+function recomputeTargetCurve() {
+  const curve = compositeResponseCurve(state.bands, state.bassBoostPercent, CURVE_POINTS, 48000, state.autoEqProfileId);
+  for (let i = 0; i < CURVE_POINTS; i++) {
+    const g = state.dspEnabled ? Math.max(-15, Math.min(15, curve[i]?.gainDb || 0)) : 0;
+    targetCurveDb[i] = g;
+    if (!curveAnimInitialized) {
+      animCurveDb[i] = g;
+    }
+  }
+  curveAnimInitialized = true;
+  ensure60fpsCurveLoop();
+}
+
+function buildSmoothSvgPath(points) {
+  if (points.length === 0) return "";
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[Math.max(0, i - 1)];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[Math.min(points.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function drawAnimatedFrame() {
   const pal = resolveThemePalette(state);
   const ctx = els.canvas.getContext("2d");
   const w = els.canvas.width;
   const h = els.canvas.height;
   ctx.clearRect(0, 0, w, h);
 
+  let needsMoreFrames = false;
+
+  // 1. Interpolate spectrum bars at 60fps
   const barW = w / 32;
   for (let i = 0; i < 32; i++) {
-    const bh = liveBins[i] * (h - 14);
+    const diff = liveBins[i] - smoothBins[i];
+    if (Math.abs(diff) > 0.002) {
+      smoothBins[i] += diff * 0.28;
+      needsMoreFrames = true;
+    } else {
+      smoothBins[i] = liveBins[i];
+    }
+    const bh = smoothBins[i] * (h - 14);
     if (bh > 1) {
       ctx.fillStyle = pal.accent2 + "44";
-      ctx.fillRect(i * barW + 1, h - bh, Math.max(2, barW - 2), bh);
+      ctx.fillRect(i * barW + 1.5, h - bh, Math.max(2, barW - 3), bh);
     }
   }
 
+  // 2. Subtle dB gridlines on canvas
   const midY = h * 0.5;
-  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.strokeStyle = "rgba(255,255,255,0.10)";
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, midY);
   ctx.lineTo(w, midY);
+  ctx.moveTo(0, h * 0.22);
+  ctx.lineTo(w, h * 0.22);
+  ctx.moveTo(0, h * 0.78);
+  ctx.lineTo(w, h * 0.78);
   ctx.stroke();
 
-  const curve = compositeResponseCurve(state.bands, state.bassBoostPercent, 140, 48000, state.autoEqProfileId);
-  ctx.beginPath();
-  curve.forEach((pt, idx) => {
-    const x = (idx / (curve.length - 1)) * w;
-    const g = state.dspEnabled ? Math.max(-15, Math.min(15, pt.gainDb)) : 0;
-    const y = midY - (g / 15) * (h * 0.43);
-    if (idx === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
+  // 3. Interpolate SVG EQ spline curve at 60fps
+  const pts = [];
+  for (let i = 0; i < CURVE_POINTS; i++) {
+    const delta = targetCurveDb[i] - animCurveDb[i];
+    if (Math.abs(delta) > 0.015) {
+      animCurveDb[i] += delta * 0.24;
+      needsMoreFrames = true;
+    } else {
+      animCurveDb[i] = targetCurveDb[i];
+    }
+    const x = (i / (CURVE_POINTS - 1)) * w;
+    const y = midY - (animCurveDb[i] / 15) * (h * 0.42);
+    pts.push({ x, y });
+  }
 
-  const grad = ctx.createLinearGradient(0, 0, w, 0);
-  grad.addColorStop(0, pal.accent);
-  grad.addColorStop(1, pal.accent2);
-  ctx.strokeStyle = grad;
-  ctx.lineWidth = 2.4;
-  ctx.stroke();
+  const lineD = buildSmoothSvgPath(pts);
+  const areaD = `${lineD} L ${w} ${h} L 0 ${h} Z`;
+  els.eqSvgPath.setAttribute("d", lineD);
+  els.eqSvgArea.setAttribute("d", areaD);
+
+  // Render 10 interactive band anchor dots along the animated curve
+  const lnMin = Math.log(20);
+  const lnMax = Math.log(20000);
+  let dotsMarkup = "";
+  for (let b = 0; b < 10; b++) {
+    const tNorm = (Math.log(ISO_FREQUENCIES[b]) - lnMin) / (lnMax - lnMin);
+    const idx = Math.min(CURVE_POINTS - 1, Math.max(0, Math.round(tNorm * (CURVE_POINTS - 1))));
+    const px = pts[idx].x.toFixed(1);
+    const py = pts[idx].y.toFixed(1);
+    const r = b === selectedBandIndex ? "3.8" : "2.3";
+    const fill = b === selectedBandIndex ? pal.accent : pal.accent2;
+    dotsMarkup += `<circle cx="${px}" cy="${py}" r="${r}" fill="${fill}" />`;
+  }
+  els.eqSvgDots.innerHTML = dotsMarkup;
+
+  return needsMoreFrames;
 }
 
-function renderUI() {
-  applyThemeTokens();
+function ensure60fpsCurveLoop() {
+  if (animRafId !== null || document.hidden) return;
+  const step = () => {
+    const keepGoing = drawAnimatedFrame();
+    if (keepGoing && !document.hidden) {
+      animRafId = requestAnimationFrame(step);
+    } else {
+      animRafId = null;
+    }
+  };
+  animRafId = requestAnimationFrame(step);
+}
+
+function updateHeaderReadouts() {
   els.powerBtn.classList.toggle("active", state.dspEnabled);
   els.statusPill.classList.toggle("active", state.dspEnabled);
-  els.statusPill.textContent = state.dspEnabled ? "SAFARI vDSP ON" : "BYPASSED";
+  els.statusPill.textContent = state.dspEnabled ? t("status_on") : t("status_bypassed");
+
+  // Context badge (Auto Call Clarity / Karaoke / Boost / Domain Pin)
+  let badgeText = "";
+  if (state.dspEnabled) {
+    if (activeTabContext?.kind === "web_call" && state.autoCallClarityEnabled) {
+      badgeText = t("status_call_clarity");
+    } else if (state.karaokeEnabled) {
+      badgeText = t("status_karaoke");
+    } else if (state.volumeBoostPercent > 100) {
+      badgeText = `${t("status_boost")} ${state.volumeBoostPercent}%`;
+    } else if (state.sleepTimerEndEpochMs) {
+      badgeText = t("status_sleep");
+    }
+  }
+  els.contextBadge.hidden = !badgeText;
+  els.contextBadge.textContent = badgeText;
 
   const activePreset = allPresets().find((p) => p.id === state.activePresetId);
   const autoEq = getAutoEqProfile(state.autoEqProfileId);
   const baseSub = activePreset ? activePreset.subtitle : "Custom 10-band curve";
   els.subtitle.textContent = autoEq ? `AutoEQ: ${autoEq.brand} ${autoEq.model} • ${baseSub}` : baseSub;
 
-  const effPre = effectivePreampDb(state.preampDb, state.autoPreamp, state.bands, state.bassBoostPercent, state.autoEqProfileId);
+  const effPre = effectivePreampDb(
+    state.preampDb,
+    state.autoPreamp,
+    state.bands,
+    state.bassBoostPercent,
+    state.autoEqProfileId
+  );
   els.preampReadout.textContent = `Preamp ${effPre >= 0 ? "+" : ""}${effPre.toFixed(1)} dB • ${state.limiterEnabled ? "-0.1 dBFS SAFE" : "UNLIMITED"}`;
 
   const selBand = state.bands[selectedBandIndex] || state.bands[0];
   els.selectedBandLabel.textContent = `${ISO_FULL_LABELS[selectedBandIndex]} Q: ${selBand.qFactor.toFixed(2)}`;
   els.qSlider.value = String(selBand.qFactor);
 
-  els.bassSlider.value = String(state.bassBoostPercent);
-  els.bassVal.textContent = `${Math.round(state.bassBoostPercent)}%`;
+  // Quick Sliders on Main Screen
+  els.bassQuickSlider.value = String(state.bassBoostPercent);
+  els.bassQuickVal.textContent = `${Math.round(state.bassBoostPercent)}%`;
+  els.preampQuickSlider.value = String(state.preampDb);
+  els.preampQuickVal.textContent = `${state.preampDb >= 0 ? "+" : ""}${Number(state.preampDb).toFixed(1)} dB`;
+  els.autoPreampQuickChk.checked = Boolean(state.autoPreamp);
+}
+
+function updateSleepCountdownUI() {
+  if (!state.sleepTimerEndEpochMs) {
+    els.sleepCountdownReadout.textContent = t("sleep_off");
+    return;
+  }
+  const fade = computeSleepTimerFadeGain(state.sleepTimerEndEpochMs, Date.now());
+  if (fade.expired) {
+    state.sleepTimerEndEpochMs = null;
+    state.sleepTimerDurationMin = 0;
+    els.sleepCountdownReadout.textContent = t("sleep_off");
+    return;
+  }
+  const totalSec = Math.max(0, Math.ceil(fade.remainingMs / 1000));
+  const mm = String(Math.floor(totalSec / 60)).padStart(2, "0");
+  const ss = String(totalSec % 60).padStart(2, "0");
+  els.sleepCountdownReadout.textContent = fade.isFading ? `${t("sleep_fading")} (${ss}s)` : `${mm}:${ss}`;
+}
+
+function switchTab(tabName) {
+  activeTabName = tabName;
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabName);
+  });
+  els.tabPanelMain.hidden = tabName !== "main";
+  els.tabPanelAutoeq.hidden = tabName !== "autoeq";
+  els.tabPanelSites.hidden = tabName !== "sites";
+  els.tabPanelTools.hidden = tabName !== "tools";
+  els.tabPanelHub.hidden = tabName !== "hub";
+  if (tabName === "main") {
+    ensure60fpsCurveLoop();
+  }
+}
+
+function renderUI() {
+  applyThemeTokens();
+  applyLocalization();
+  updateHeaderReadouts();
+
+  // What's New Version 3 Changelog Banner
+  els.whatsNewBanner.hidden = (Number(state.whatsNewDismissedVersion) || 0) >= APP_BUILD_VERSION;
+
+  // 3-Day / 5-Session Rating Banner
+  els.ratingBanner.hidden = !shouldShowRatingPrompt(state, Date.now());
+
+  // Main Toggles
+  els.autoModeChk.checked = Boolean(state.autoGenrePresetMode);
+  els.autoCallChk.checked = Boolean(state.autoCallClarityEnabled);
+  els.nightChk.checked = Boolean(state.nightModeEnabled);
+  els.limiterChk.checked = Boolean(state.limiterEnabled);
+  els.limiterChk.disabled = state.volumeBoostPercent > 100;
+
+  // FX & Tools Tab
+  els.karaokeChk.checked = Boolean(state.karaokeEnabled);
+  els.karaokeDepthSlider.value = String(state.karaokeVocalCutPercent ?? 78);
+  els.karaokeDepthVal.textContent = `${Math.round(state.karaokeVocalCutPercent ?? 78)}%`;
+
+  els.volumeBoostSlider.value = String(state.volumeBoostPercent || 100);
+  els.volumeBoostVal.textContent = `${Math.round(state.volumeBoostPercent || 100)}%`;
+  els.boosterSafeNote.hidden = (state.volumeBoostPercent || 100) <= 100;
+
   els.subPunchSlider.value = String(state.subBassPunchPercent || 0);
   els.subPunchVal.textContent = `${Math.round(state.subBassPunchPercent || 0)}%`;
   els.fidelitySlider.value = String(state.fidelityEnhancerPercent || 0);
@@ -302,27 +881,359 @@ function renderUI() {
   els.balanceSlider.value = String(state.stereoBalance || 0);
   els.balanceVal.textContent = `${Math.round(state.stereoBalance || 0)}%`;
 
-  els.autoModeChk.checked = Boolean(state.autoGenrePresetMode);
   els.binauralChk.checked = Boolean(state.binaural3dEnabled);
   els.orbitChk.checked = Boolean(state.orbit3dEnabled);
-  els.nightChk.checked = Boolean(state.nightModeEnabled);
   els.autoPreampChk.checked = Boolean(state.autoPreamp);
-  els.limiterChk.checked = Boolean(state.limiterEnabled);
   els.edgeGlowChk.checked = Boolean(state.edgeLightingEnabled);
   els.orbitSpeedSlider.value = String(state.orbit3dSpeedHz || 0.14);
   els.orbitSpeedVal.textContent = `${Number(state.orbit3dSpeedHz || 0.14).toFixed(2)} Hz`;
 
-  const hasPinnedSite = Boolean(activeHostname && state.siteProfileMemory && state.siteProfileMemory[activeHostname]);
+  const siteMatch = resolveSiteProfileForHost(activeHostname, state.siteProfileMemory);
+  const hasPinnedSite = Boolean(siteMatch);
   els.pinSiteBtn.classList.toggle("accent", hasPinnedSite);
-  els.pinSiteBtn.textContent = hasPinnedSite ? "Pinned" : "Pin Site";
+  els.pinSiteBtn.textContent = hasPinnedSite ? t("btn_pinned_site") : t("btn_pin_site");
 
-  rebuildPresetDropdown();
-  rebuildAutoEqDropdown();
+  updateSleepCountdownUI();
+  rebuildPresetDropdowns();
+  rebuildGenreChips();
+  rebuildAutoEqTab();
+  rebuildPerSiteTab();
+  rebuildCommunityList();
   rebuildThemeDropdown();
   rebuildFaders();
-  drawGraph();
+  recomputeTargetCurve();
 }
 
+// Navigation Tab Clicks
+document.querySelectorAll(".nav-tab").forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
+// Language Toggle (English <-> Hindi)
+els.langToggleBtn.addEventListener("click", () => {
+  state.language = state.language === "hi" ? "en" : "hi";
+  persistState();
+});
+
+// Power Toggle
+els.powerBtn.addEventListener("click", () => {
+  state.dspEnabled = !state.dspEnabled;
+  persistState();
+});
+
+// What's New Banner & Modal
+els.whatsNewBtn.addEventListener("click", () => {
+  els.whatsNewModal.hidden = false;
+});
+els.openWhatsNewBannerBtn.addEventListener("click", () => {
+  els.whatsNewModal.hidden = false;
+});
+els.dismissWhatsNewBannerBtn.addEventListener("click", () => {
+  state.whatsNewDismissedVersion = APP_BUILD_VERSION;
+  persistState();
+});
+const closeWhatsNew = () => {
+  els.whatsNewModal.hidden = true;
+  if ((state.whatsNewDismissedVersion || 0) < APP_BUILD_VERSION) {
+    state.whatsNewDismissedVersion = APP_BUILD_VERSION;
+    persistState();
+  }
+};
+els.closeWhatsNewModalBtn.addEventListener("click", closeWhatsNew);
+els.gotItWhatsNewBtn.addEventListener("click", closeWhatsNew);
+
+// Rating Banner (3-day / 5-session)
+els.rateYesBtn.addEventListener("click", () => {
+  state.ratingSubmitted = true;
+  state.ratingPromptDismissed = true;
+  els.ratingBodyText.textContent = t("rate_thanks");
+  setTimeout(() => persistState(), 900);
+});
+els.rateLaterBtn.addEventListener("click", () => {
+  state.sessionCount = Math.max(0, (state.sessionCount || 0) - 3);
+  els.ratingBanner.hidden = true;
+  persistState({ skipRender: true });
+});
+els.rateDismissBtn.addEventListener("click", () => {
+  state.ratingPromptDismissed = true;
+  persistState();
+});
+
+// Preset Bar + Custom Preset Save / Edit / Delete
+els.presetSelect.addEventListener("change", (e) => {
+  const chosen = allPresets().find((p) => p.id === e.target.value);
+  if (chosen) selectPresetObject(chosen);
+});
+
+els.resetFlatBtn.addEventListener("click", () => {
+  state.bands.forEach((b) => {
+    b.gainDb = 0;
+    b.qFactor = 1.41;
+  });
+  state.isModifiedFromPreset = true;
+  persistState();
+});
+
+els.saveCustomBtn.addEventListener("click", () => {
+  editingCustomPresetId = null;
+  els.customDrawerTitle.textContent = t("custom_modal_new");
+  els.customNameInput.value = "";
+  els.customSubInput.value = "";
+  els.customPresetDrawer.hidden = false;
+  els.customNameInput.focus();
+});
+
+els.editCustomBtn.addEventListener("click", () => {
+  const cur = getActiveCustomPreset();
+  if (!cur) return;
+  editingCustomPresetId = cur.id;
+  els.customDrawerTitle.textContent = t("custom_modal_edit");
+  els.customNameInput.value = cur.name;
+  els.customSubInput.value = cur.subtitle || "";
+  els.customPresetDrawer.hidden = false;
+  els.customNameInput.focus();
+});
+
+els.deleteCustomBtn.addEventListener("click", () => {
+  const cur = getActiveCustomPreset();
+  if (!cur) return;
+  state.customPresets = (state.customPresets || []).filter((p) => p.id !== cur.id);
+  selectPresetObject(BUILT_IN_PRESETS[0]);
+});
+
+els.cancelCustomBtn.addEventListener("click", () => {
+  editingCustomPresetId = null;
+  els.customPresetDrawer.hidden = true;
+});
+
+els.confirmSaveBtn.addEventListener("click", () => {
+  const name = (els.customNameInput.value || "").trim();
+  if (!name) return;
+  const sub = (els.customSubInput.value || "").trim() || "Custom Safari 10-band curve";
+
+  if (editingCustomPresetId) {
+    const idx = state.customPresets.findIndex((p) => p.id === editingCustomPresetId);
+    if (idx >= 0) {
+      state.customPresets[idx] = sanitizePresetObject({
+        ...state.customPresets[idx],
+        id: editingCustomPresetId,
+        name,
+        subtitle: sub,
+        bands: state.bands.map((b) => ({ ...b })),
+        preampDb: state.preampDb,
+        autoPreamp: state.autoPreamp,
+        bassBoostPercent: state.bassBoostPercent,
+        virtualizerPercent: state.virtualizerPercent,
+        limiterEnabled: state.limiterEnabled,
+        stageMode: state.stageMode
+      });
+      state.activePresetId = editingCustomPresetId;
+    }
+  } else {
+    const id = `custom_${Math.random().toString(16).slice(2, 10)}`;
+    state.customPresets.push(
+      sanitizePresetObject({
+        id,
+        name,
+        subtitle: sub,
+        bands: state.bands.map((b) => ({ ...b })),
+        preampDb: state.preampDb,
+        autoPreamp: state.autoPreamp,
+        bassBoostPercent: state.bassBoostPercent,
+        virtualizerPercent: state.virtualizerPercent,
+        limiterEnabled: state.limiterEnabled,
+        stageMode: state.stageMode
+      })
+    );
+    state.activePresetId = id;
+  }
+  editingCustomPresetId = null;
+  state.isModifiedFromPreset = false;
+  els.customPresetDrawer.hidden = true;
+  persistState();
+});
+
+// Pin Domain Quick Action
+els.pinSiteBtn.addEventListener("click", () => {
+  const domain = normalizeDomainRuleKey(activeHostname);
+  if (!domain) {
+    switchTab("sites");
+    return;
+  }
+  state.siteProfileMemory = state.siteProfileMemory || {};
+  const existing = resolveSiteProfileForHost(domain, state.siteProfileMemory);
+  if (existing) {
+    delete state.siteProfileMemory[existing.matchedDomain];
+  } else {
+    state.siteProfileMemory[domain] = {
+      activePresetId: state.activePresetId,
+      bands: state.bands.map((b) => ({ ...b })),
+      preampDb: state.preampDb,
+      autoPreamp: state.autoPreamp,
+      bassBoostPercent: state.bassBoostPercent,
+      virtualizerPercent: state.virtualizerPercent,
+      autoEqProfileId: state.autoEqProfileId,
+      binaural3dEnabled: state.binaural3dEnabled,
+      nightModeEnabled: state.nightModeEnabled
+    };
+  }
+  persistState();
+});
+
+// Direct Quick Sliders on Main Screen (Bass Boost & Preamp Gain)
+els.bassQuickSlider.addEventListener("input", (e) => {
+  state.bassBoostPercent = parseFloat(e.target.value);
+  updateHeaderReadouts();
+  persistState({ skipRender: true });
+});
+
+els.preampQuickSlider.addEventListener("input", (e) => {
+  state.preampDb = parseFloat(e.target.value);
+  updateHeaderReadouts();
+  persistState({ skipRender: true });
+});
+
+els.autoPreampQuickChk.addEventListener("change", (e) => {
+  state.autoPreamp = e.target.checked;
+  persistState();
+});
+
+els.qSlider.addEventListener("input", (e) => {
+  state.bands[selectedBandIndex].qFactor = parseFloat(e.target.value);
+  state.isModifiedFromPreset = true;
+  updateHeaderReadouts();
+  persistState({ skipRender: true });
+});
+
+// Main Toggles
+els.autoModeChk.addEventListener("change", (e) => {
+  state.autoGenrePresetMode = e.target.checked;
+  persistState();
+});
+
+els.autoCallChk.addEventListener("change", (e) => {
+  state.autoCallClarityEnabled = e.target.checked;
+  persistState();
+});
+
+els.nightChk.addEventListener("change", (e) => {
+  state.nightModeEnabled = e.target.checked;
+  persistState();
+});
+
+els.limiterChk.addEventListener("change", (e) => {
+  if (state.volumeBoostPercent > 100) {
+    e.target.checked = true;
+    return;
+  }
+  state.limiterEnabled = e.target.checked;
+  persistState();
+});
+
+// 50 AutoEq Tab Listeners
+els.autoEqSearchInput.addEventListener("input", () => rebuildAutoEqTab());
+els.autoEqSelect.addEventListener("change", (e) => {
+  state.autoEqProfileId = e.target.value || null;
+  persistState();
+});
+els.clearAutoEqBtn.addEventListener("click", () => {
+  state.autoEqProfileId = null;
+  els.autoEqSearchInput.value = "";
+  activeAutoEqCat = "All";
+  persistState();
+});
+
+// Per-Website EQ Tab Listeners
+els.saveSiteRuleBtn.addEventListener("click", () => {
+  const domain = normalizeDomainRuleKey(els.siteDomainInput.value || activeHostname);
+  if (!domain) return;
+  const presetId = els.sitePresetSelect.value || state.activePresetId;
+  const preset = findPresetById(presetId, state.customPresets);
+  if (!preset) return;
+  state.siteProfileMemory = state.siteProfileMemory || {};
+  state.siteProfileMemory[domain] = {
+    activePresetId: preset.id,
+    bands: preset.bands.map((b) => ({ ...b })),
+    preampDb: preset.preampDb,
+    autoPreamp: preset.autoPreamp,
+    bassBoostPercent: preset.bassBoostPercent,
+    virtualizerPercent: preset.virtualizerPercent
+  };
+  els.siteDomainInput.value = "";
+  persistState();
+});
+
+// Sleep Timer Listeners (15 / 30 / 60 / Custom min with fade-out)
+function startSleepTimerMinutes(minutes) {
+  const mins = Math.max(1, Math.min(480, Math.round(Number(minutes) || 15)));
+  state.sleepTimerDurationMin = mins;
+  state.sleepTimerEndEpochMs = Date.now() + mins * 60 * 1000;
+  persistState();
+}
+
+document.querySelectorAll(".sleep-preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => startSleepTimerMinutes(Number(btn.dataset.min)));
+});
+
+els.sleepStartCustomBtn.addEventListener("click", () => {
+  const val = Number(els.sleepCustomMinInput.value);
+  if (Number.isFinite(val) && val >= 1) {
+    startSleepTimerMinutes(val);
+  }
+});
+
+els.sleepCancelBtn.addEventListener("click", () => {
+  state.sleepTimerEndEpochMs = null;
+  state.sleepTimerDurationMin = 0;
+  persistState();
+});
+
+setInterval(updateSleepCountdownUI, 1000);
+
+// Karaoke Vocal Remover & Safe Volume Booster (+ Warning Modal)
+els.karaokeChk.addEventListener("change", (e) => {
+  state.karaokeEnabled = e.target.checked;
+  persistState();
+});
+
+els.karaokeDepthSlider.addEventListener("input", (e) => {
+  state.karaokeVocalCutPercent = parseFloat(e.target.value);
+  els.karaokeDepthVal.textContent = `${Math.round(state.karaokeVocalCutPercent)}%`;
+  persistState({ skipRender: true });
+});
+
+els.volumeBoostSlider.addEventListener("input", (e) => {
+  const requested = Math.round(parseFloat(e.target.value) || 100);
+  if (requested > 100 && !state.volumeBoostWarningAccepted) {
+    pendingVolumeBoostPercent = requested;
+    e.target.value = "100";
+    els.boosterWarnModal.hidden = false;
+    return;
+  }
+  state.volumeBoostPercent = requested;
+  if (requested > 100) state.limiterEnabled = true;
+  els.volumeBoostVal.textContent = `${requested}%`;
+  els.boosterSafeNote.hidden = requested <= 100;
+  updateHeaderReadouts();
+  persistState({ skipRender: true });
+});
+
+els.acceptBoosterWarnBtn.addEventListener("click", () => {
+  state.volumeBoostWarningAccepted = true;
+  state.volumeBoostPercent = Math.max(105, pendingVolumeBoostPercent);
+  state.limiterEnabled = true;
+  els.boosterWarnModal.hidden = true;
+  persistState();
+});
+
+els.cancelBoosterWarnBtn.addEventListener("click", () => {
+  pendingVolumeBoostPercent = 100;
+  state.volumeBoostPercent = 100;
+  els.boosterWarnModal.hidden = true;
+  renderUI();
+});
+
+// Spatial, Harmonic & Theme Listeners
 function hexToArgbNum(hex) {
   const clean = String(hex || "#00e5ff").replace("#", "");
   return (0xff000000 | parseInt(clean, 16)) >>> 0;
@@ -345,149 +1256,46 @@ els.customAccentInput.addEventListener("input", (e) => {
   persistState();
 });
 
-els.powerBtn.addEventListener("click", () => {
-  state.dspEnabled = !state.dspEnabled;
-  persistState();
-});
-
-els.pinSiteBtn.addEventListener("click", () => {
-  if (!activeHostname) return;
-  state.siteProfileMemory = state.siteProfileMemory || {};
-  if (state.siteProfileMemory[activeHostname]) {
-    delete state.siteProfileMemory[activeHostname];
-  } else {
-    state.siteProfileMemory[activeHostname] = {
-      activePresetId: state.activePresetId,
-      bands: state.bands.map((b) => ({ ...b })),
-      preampDb: state.preampDb,
-      autoPreamp: state.autoPreamp,
-      bassBoostPercent: state.bassBoostPercent,
-      virtualizerPercent: state.virtualizerPercent,
-      autoEqProfileId: state.autoEqProfileId,
-      binaural3dEnabled: state.binaural3dEnabled,
-      nightModeEnabled: state.nightModeEnabled
-    };
-  }
-  persistState();
-});
-
-els.autoEqSearchInput.addEventListener("input", () => {
-  rebuildAutoEqDropdown();
-});
-
-els.autoEqSelect.addEventListener("change", (e) => {
-  state.autoEqProfileId = e.target.value || null;
-  persistState();
-});
-
-els.clearAutoEqBtn.addEventListener("click", () => {
-  state.autoEqProfileId = null;
-  els.autoEqSearchInput.value = "";
-  persistState();
-});
-
-els.presetSelect.addEventListener("change", (e) => {
-  const chosen = allPresets().find((p) => p.id === e.target.value);
-  if (!chosen) return;
-  state.activePresetId = chosen.id;
-  state.autoGenrePresetMode = false;
-  state.isModifiedFromPreset = false;
-  state.bands = chosen.bands.map((b) => ({ ...b }));
-  state.preampDb = chosen.preampDb;
-  state.autoPreamp = chosen.autoPreamp;
-  state.bassBoostPercent = chosen.bassBoostPercent;
-  state.virtualizerPercent = chosen.virtualizerPercent;
-  state.limiterEnabled = chosen.limiterEnabled;
-  persistState();
-});
-
-els.resetFlatBtn.addEventListener("click", () => {
-  state.bands.forEach((b) => { b.gainDb = 0; b.qFactor = 1.41; });
-  state.isModifiedFromPreset = true;
-  persistState();
-});
-
-els.saveCustomBtn.addEventListener("click", () => {
-  els.customNameRow.hidden = !els.customNameRow.hidden;
-  if (!els.customNameRow.hidden) {
-    els.customNameInput.value = "Safari Custom Curve";
-    els.customNameInput.focus();
-  }
-});
-
-els.confirmSaveBtn.addEventListener("click", () => {
-  const name = (els.customNameInput.value || "").trim();
-  if (!name) return;
-  const id = `custom_${Math.random().toString(16).slice(2, 10)}`;
-  state.customPresets.push({
-    id,
-    name,
-    subtitle: "Custom Safari 10-band curve",
-    category: "Custom",
-    isBuiltIn: false,
-    bands: state.bands.map((b) => ({ ...b })),
-    preampDb: state.preampDb,
-    autoPreamp: state.autoPreamp,
-    bassBoostPercent: state.bassBoostPercent,
-    virtualizerPercent: state.virtualizerPercent,
-    limiterEnabled: state.limiterEnabled,
-    stageMode: state.stageMode
-  });
-  state.activePresetId = id;
-  state.isModifiedFromPreset = false;
-  els.customNameRow.hidden = true;
-  persistState();
-});
-
-els.qSlider.addEventListener("input", (e) => {
-  state.bands[selectedBandIndex].qFactor = parseFloat(e.target.value);
-  state.isModifiedFromPreset = true;
-  persistState();
-});
-
-els.bassSlider.addEventListener("input", (e) => {
-  state.bassBoostPercent = parseFloat(e.target.value);
-  persistState();
-});
-
 els.subPunchSlider.addEventListener("input", (e) => {
   state.subBassPunchPercent = parseFloat(e.target.value);
-  persistState();
+  els.subPunchVal.textContent = `${Math.round(state.subBassPunchPercent)}%`;
+  persistState({ skipRender: true });
 });
 
 els.fidelitySlider.addEventListener("input", (e) => {
   state.fidelityEnhancerPercent = parseFloat(e.target.value);
-  persistState();
+  els.fidelityVal.textContent = `${Math.round(state.fidelityEnhancerPercent)}%`;
+  persistState({ skipRender: true });
 });
 
 els.spatialSlider.addEventListener("input", (e) => {
   state.virtualizerPercent = parseFloat(e.target.value);
-  persistState();
+  els.spatialVal.textContent = `${Math.round(state.virtualizerPercent)}%`;
+  persistState({ skipRender: true });
 });
 
 els.binauralIntSlider.addEventListener("input", (e) => {
   state.binauralSurroundIntensityPercent = parseFloat(e.target.value);
-  persistState();
+  els.binauralIntVal.textContent = `${Math.round(state.binauralSurroundIntensityPercent)}%`;
+  persistState({ skipRender: true });
 });
 
 els.binauralRoomSlider.addEventListener("input", (e) => {
   state.binauralRoomSizePercent = parseFloat(e.target.value);
-  persistState();
+  els.binauralRoomVal.textContent = `${Math.round(state.binauralRoomSizePercent)}%`;
+  persistState({ skipRender: true });
 });
 
 els.balanceSlider.addEventListener("input", (e) => {
   state.stereoBalance = parseFloat(e.target.value);
-  persistState();
+  els.balanceVal.textContent = `${Math.round(state.stereoBalance)}%`;
+  persistState({ skipRender: true });
 });
 
 els.orbitSpeedSlider.addEventListener("input", (e) => {
   state.orbit3dSpeedHz = parseFloat(e.target.value);
-  persistState();
-});
-
-els.autoModeChk.addEventListener("change", (e) => {
-  state.autoGenrePresetMode = e.target.checked;
-  persistState();
+  els.orbitSpeedVal.textContent = `${Number(state.orbit3dSpeedHz).toFixed(2)} Hz`;
+  persistState({ skipRender: true });
 });
 
 els.binauralChk.addEventListener("change", (e) => {
@@ -500,18 +1308,8 @@ els.orbitChk.addEventListener("change", (e) => {
   persistState();
 });
 
-els.nightChk.addEventListener("change", (e) => {
-  state.nightModeEnabled = e.target.checked;
-  persistState();
-});
-
 els.autoPreampChk.addEventListener("change", (e) => {
   state.autoPreamp = e.target.checked;
-  persistState();
-});
-
-els.limiterChk.addEventListener("change", (e) => {
-  state.limiterEnabled = e.target.checked;
   persistState();
 });
 
@@ -520,17 +1318,79 @@ els.edgeGlowChk.addEventListener("change", (e) => {
   persistState();
 });
 
+// Community Hub + .eqpro Export/Import + Full JSON Backup/Restore
+els.communitySearchInput.addEventListener("input", () => rebuildCommunityList());
+
+function getCurrentPresetSnapshotForExport() {
+  const active = allPresets().find((p) => p.id === state.activePresetId);
+  return {
+    id: active ? active.id : "custom_export",
+    name: active ? active.name : "Equiliser Safari Preset",
+    subtitle: active ? active.subtitle : "Exported from Equiliser Pro Safari Version 3",
+    bands: state.bands.map((b) => ({ ...b })),
+    preampDb: state.preampDb,
+    autoPreamp: state.autoPreamp,
+    bassBoostPercent: state.bassBoostPercent,
+    virtualizerPercent: state.virtualizerPercent,
+    limiterEnabled: state.limiterEnabled,
+    stageMode: state.stageMode
+  };
+}
+
+els.exportEqProBtn.addEventListener("click", () => {
+  const snap = getCurrentPresetSnapshotForExport();
+  const json = encodePresetToEqProJson(snap);
+  const safeFile = snap.name.replace(/[^a-z0-9_-]+/gi, "_").toLowerCase() || "preset";
+  const blob = new Blob([json], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${safeFile}.eqpro`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+els.copyShareLinkBtn.addEventListener("click", async () => {
+  const link = encodePresetToShareLink(getCurrentPresetSnapshotForExport());
+  els.shareCodeInput.value = link;
+  try {
+    await navigator.clipboard.writeText(link);
+    els.copyShareLinkBtn.textContent = "✓ Copied";
+    setTimeout(() => renderUI(), 1200);
+  } catch {
+    els.shareCodeInput.select();
+  }
+});
+
+function handleRawPresetOrBackupImport(rawText, suggestedName = "Imported Preset") {
+  const res = parseIncomingPresetOrBackup(rawText, suggestedName);
+  if (res.kind === "backup") {
+    state = mergeBackupPayload(state, res.backup);
+    return persistState();
+  }
+  state.customPresets.push(res.preset);
+  selectPresetObject(res.preset);
+}
+
+els.importShareCodeBtn.addEventListener("click", async () => {
+  const raw = (els.shareCodeInput.value || "").trim();
+  if (!raw) return;
+  try {
+    await handleRawPresetOrBackupImport(raw, "Shared .eqpro Preset");
+    els.shareCodeInput.value = "";
+    switchTab("main");
+  } catch (err) {
+    els.subtitle.textContent = `Import error: ${err.message}`;
+  }
+});
+
 els.autoEqInput.addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
   try {
     const text = await file.text();
-    const preset = parseAutoEqText(text, file.name);
-    state.customPresets.push(preset);
-    state.activePresetId = preset.id;
-    state.bands = preset.bands.map((b) => ({ ...b }));
-    state.isModifiedFromPreset = false;
-    await persistState();
+    await handleRawPresetOrBackupImport(text, file.name);
+    switchTab("main");
   } catch (err) {
     els.subtitle.textContent = `Import error: ${err.message}`;
   }
@@ -542,7 +1402,7 @@ els.exportJsonBtn.addEventListener("click", () => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "equiliser_safari_backup.json";
+  a.download = "equiliser_pro_v3_safari_backup.json";
   a.click();
   URL.revokeObjectURL(url);
 });
@@ -559,8 +1419,19 @@ els.importJsonInput.addEventListener("change", async (e) => {
   }
 });
 
-let pollTimerId = null;
-let wasSilent = true;
+// 3-Step First-Run Onboarding Tour
+function renderOnboardingStep() {
+  for (let i = 0; i < 3; i++) {
+    const slide = document.getElementById(`obSlide${i}`);
+    if (slide) slide.hidden = i !== onboardingStep;
+  }
+  document.querySelectorAll(".ob-dot").forEach((dot) => {
+    dot.classList.toggle("active", Number(dot.dataset.step) === onboardingStep);
+  });
+  els.obBackBtn.hidden = onboardingStep === 0;
+  els.obNextBtn.hidden = onboardingStep >= 2;
+  els.completeQuickGuideBtn.hidden = onboardingStep < 2;
+}
 
 function openQuickGuide(defaultTab = "tour") {
   if (!els.quickGuideModal) return;
@@ -569,6 +1440,14 @@ function openQuickGuide(defaultTab = "tour") {
   els.guideTabSetup.classList.toggle("active", isSetup);
   els.guidePanelTour.hidden = isSetup;
   els.guidePanelSetup.hidden = !isSetup;
+  if (!isSetup) {
+    onboardingStep = 0;
+    renderOnboardingStep();
+  } else {
+    els.obBackBtn.hidden = true;
+    els.obNextBtn.hidden = true;
+    els.completeQuickGuideBtn.hidden = false;
+  }
   els.quickGuideModal.hidden = false;
 }
 
@@ -582,19 +1461,24 @@ async function closeQuickGuide(markCompleted = true) {
   }
 }
 
-if (els.quickGuideBtn) {
-  els.quickGuideBtn.addEventListener("click", () => openQuickGuide("tour"));
-}
-if (els.closeQuickGuideBtn) {
-  els.closeQuickGuideBtn.addEventListener("click", () => closeQuickGuide(true));
-}
-if (els.completeQuickGuideBtn) {
-  els.completeQuickGuideBtn.addEventListener("click", () => closeQuickGuide(true));
-}
-if (els.guideTabTour && els.guideTabSetup) {
-  els.guideTabTour.addEventListener("click", () => openQuickGuide("tour"));
-  els.guideTabSetup.addEventListener("click", () => openQuickGuide("setup"));
-}
+els.quickGuideBtn?.addEventListener("click", () => openQuickGuide("tour"));
+els.closeQuickGuideBtn?.addEventListener("click", () => closeQuickGuide(true));
+els.obSkipBtn?.addEventListener("click", () => closeQuickGuide(true));
+els.completeQuickGuideBtn?.addEventListener("click", () => closeQuickGuide(true));
+els.obBackBtn?.addEventListener("click", () => {
+  onboardingStep = Math.max(0, onboardingStep - 1);
+  renderOnboardingStep();
+});
+els.obNextBtn?.addEventListener("click", () => {
+  onboardingStep = Math.min(2, onboardingStep + 1);
+  renderOnboardingStep();
+});
+els.guideTabTour?.addEventListener("click", () => openQuickGuide("tour"));
+els.guideTabSetup?.addEventListener("click", () => openQuickGuide("setup"));
+
+// Live Active Tab Spectrum Polling
+let pollTimerId = null;
+let wasSilent = true;
 
 function stopSpectrumPolling() {
   if (pollTimerId !== null) {
@@ -614,11 +1498,12 @@ async function pollActiveTabSpectrum() {
     stopSpectrumPolling();
     return;
   }
-  let nextDelayMs = 600;
-  if (api && api.tabs && api.tabs.query) {
+  let nextDelayMs = 550;
+  if (api?.tabs?.query) {
     try {
       const tabs = await api.tabs.query({ active: true, currentWindow: true });
       if (tabs && tabs[0]) {
+        let prevHost = activeHostname;
         if (tabs[0].url) {
           try {
             activeHostname = new URL(tabs[0].url).hostname.toLowerCase();
@@ -630,6 +1515,7 @@ async function pollActiveTabSpectrum() {
           const resp = await api.tabs.sendMessage(tabs[0].id, { type: "EQUILISER_GET_TAB_SPECTRUM" });
           if (resp) {
             if (resp.hostname) activeHostname = String(resp.hostname).toLowerCase();
+            if (resp.tabContext) activeTabContext = resp.tabContext;
             if (resp.active && Array.isArray(resp.bins) && resp.bins.length === 32) {
               let peak = 0;
               for (let i = 0; i < 32; i++) {
@@ -638,19 +1524,23 @@ async function pollActiveTabSpectrum() {
               if (peak >= 0.01) {
                 liveBins = resp.bins;
                 wasSilent = false;
-                nextDelayMs = 75;
-                drawGraph();
+                nextDelayMs = 65;
+                ensure60fpsCurveLoop();
               } else if (!wasSilent) {
                 liveBins.fill(0);
                 wasSilent = true;
-                drawGraph();
+                ensure60fpsCurveLoop();
               }
             } else if (!wasSilent) {
               liveBins.fill(0);
               wasSilent = true;
-              drawGraph();
+              ensure60fpsCurveLoop();
             }
           }
+        }
+        if (prevHost !== activeHostname) {
+          updateHeaderReadouts();
+          if (activeTabName === "sites") rebuildPerSiteTab();
         }
       }
     } catch {
@@ -664,13 +1554,19 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopSpectrumPolling();
   } else {
+    ensure60fpsCurveLoop();
     pollActiveTabSpectrum();
   }
 });
 window.addEventListener("pagehide", stopSpectrumPolling);
 window.addEventListener("unload", stopSpectrumPolling);
 
-loadState().then(() => {
+loadState().then(async () => {
+  if (!state.firstLaunchEpochMs) {
+    state.firstLaunchEpochMs = Date.now();
+  }
+  state.sessionCount = (state.sessionCount || 0) + 1;
+  await persistState({ skipRender: true });
   renderUI();
   if (!state.hasCompletedOnboarding) {
     openQuickGuide("tour");

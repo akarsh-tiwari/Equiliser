@@ -1,4 +1,7 @@
 import {
+  STORAGE_KEY,
+  LEGACY_STORAGE_KEYS,
+  RAMP_TIME_CONSTANT_SEC,
   ISO_FREQUENCIES,
   BUILT_IN_PRESETS,
   DEFAULT_Q,
@@ -6,23 +9,70 @@ import {
   sanitizeConfig,
   getAutoEqProfile,
   effectivePreampDb,
+  resolveSiteProfileForHost,
+  findPresetById,
+  classifyTabAudioContext,
+  computeMidSideKaraokeMatrix,
+  computeSleepTimerFadeGain,
   SmartAutoPresetTracker
 } from "../shared/dsp_core.mjs";
 
 (() => {
-  if (window.__equiliserSafariHookInstalled) return;
+  if (window.__equiliserSafariHookInstalledV3) return;
+  window.__equiliserSafariHookInstalledV3 = true;
   window.__equiliserSafariHookInstalled = true;
 
   const api = typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null);
   const attachedElements = new WeakMap();
   const activeChains = new Set();
+  const observedShadowRoots = new WeakSet();
   const autoTracker = new SmartAutoPresetTracker();
 
   let currentConfig = defaultConfig();
+  let autoOverridePresetId = null;
+  let tabContextInfo = { kind: "streaming_media", recommendedPresetId: null, reason: "init" };
   let sharedAudioCtx = null;
   let edgeOverlayEl = null;
   let rafId = null;
   let autoEvalTimer = null;
+  let sleepTimerInterval = null;
+  let idleSuspendTimer = null;
+
+  // 1. Intercept new Audio(...) & Element.attachShadow so detached <audio>/<video> (Spotify Web, Hotstar, Prime, Netflix) and Shadow DOM media elements never slip by
+  try {
+    const NativeAudio = window.Audio;
+    if (typeof NativeAudio === "function") {
+      const PatchedAudio = function (...args) {
+        const el = new NativeAudio(...args);
+        watchMediaCandidate(el);
+        return el;
+      };
+      PatchedAudio.prototype = NativeAudio.prototype;
+      Object.setPrototypeOf(PatchedAudio, NativeAudio);
+      window.Audio = PatchedAudio;
+    }
+
+    const origCreateElement = Document.prototype.createElement;
+    Document.prototype.createElement = function (tagName, options) {
+      const el = origCreateElement.call(this, tagName, options);
+      const t = String(tagName || "").toLowerCase();
+      if (t === "audio" || t === "video") {
+        watchMediaCandidate(el);
+      }
+      return el;
+    };
+
+    if (Element.prototype.attachShadow) {
+      const origAttachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (init) {
+        const root = origAttachShadow.call(this, init);
+        observeRootForMedia(root);
+        return root;
+      };
+    }
+  } catch {
+    // Non-fatal in locked frames
+  }
 
   function makeSubShaperCurve() {
     const curve = new Float32Array(257);
@@ -43,7 +93,7 @@ import {
   }
 
   function makeCeilingCurve() {
-    const ceiling = 0.988553;
+    const ceiling = 0.988553; // -0.10 dBFS Brickwall Soft-Clipper
     const curve = new Float32Array(513);
     for (let i = 0; i < 513; i++) {
       const x = (i * 2) / 512 - 1;
@@ -62,11 +112,16 @@ import {
   const EXCITER_CURVE = makeExciterCurve();
   const CEILING_CURVE = makeCeilingCurve();
 
-  function isCorsSafeForWebAudio(mediaEl) {
+  function isMediaStreamOrMse(mediaEl) {
+    if (mediaEl.srcObject) return true;
     const src = mediaEl.currentSrc || mediaEl.src || "";
-    if (!src) return true;
-    if (src.startsWith("blob:") || src.startsWith("data:")) return true;
+    return src.startsWith("blob:") || src.startsWith("data:") || src === "";
+  }
+
+  function isCorsSafeForWebAudio(mediaEl) {
+    if (isMediaStreamOrMse(mediaEl)) return true;
     if (mediaEl.crossOrigin) return true;
+    const src = mediaEl.currentSrc || mediaEl.src || "";
     try {
       const u = new URL(src, window.location.href);
       return u.origin === window.location.origin;
@@ -87,19 +142,133 @@ import {
     return sharedAudioCtx;
   }
 
+  function detectActiveWebRtcCallInDom() {
+    for (const chain of activeChains) {
+      if (chain.mediaEl.srcObject && !chain.mediaEl.paused) {
+        return true;
+      }
+    }
+    const mediaNodes = document.querySelectorAll("audio, video");
+    for (const el of mediaNodes) {
+      if (el.srcObject && !el.paused) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function refreshTabAudioContext() {
+    const hostname = window.location?.hostname || "";
+    const pathname = window.location?.pathname || "";
+    const title = document.title || "";
+    tabContextInfo = classifyTabAudioContext({
+      hostname,
+      pathname,
+      title,
+      hasActiveWebRtcCall: detectActiveWebRtcCallInDom()
+    });
+    return tabContextInfo;
+  }
+
   function resolveEffectiveConfigForPage(rawCfg) {
     const clean = sanitizeConfig(rawCfg);
-    const host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : "";
-    if (host && clean.siteProfileMemory && clean.siteProfileMemory[host]) {
-      const mem = clean.siteProfileMemory[host];
-      return sanitizeConfig({ ...clean, ...mem });
+    const host = window.location?.hostname ? window.location.hostname.toLowerCase() : "";
+    refreshTabAudioContext();
+
+    // Priority 1: Explicit Per-Website (Per-Domain) EQ Profile set by user
+    const siteMatch = resolveSiteProfileForHost(host, clean.siteProfileMemory);
+    if (siteMatch && siteMatch.profile) {
+      const prof = siteMatch.profile;
+      const linkedPreset = prof.activePresetId ? findPresetById(prof.activePresetId, clean.customPresets) : null;
+      const merged = {
+        ...clean,
+        ...(linkedPreset
+          ? {
+              activePresetId: linkedPreset.id,
+              bands: linkedPreset.bands.map((b) => ({ ...b })),
+              preampDb: linkedPreset.preampDb,
+              autoPreamp: linkedPreset.autoPreamp,
+              bassBoostPercent: linkedPreset.bassBoostPercent,
+              virtualizerPercent: linkedPreset.virtualizerPercent,
+              limiterEnabled: linkedPreset.limiterEnabled,
+              stageMode: linkedPreset.stageMode
+            }
+          : {}),
+        ...prof
+      };
+      return sanitizeConfig(merged);
     }
+
+    // Priority 2: Auto Call Clarity on Web Call tabs (Google Meet, Zoom Web, Teams Web, active WebRTC calls)
+    if ((clean.autoCallClarityEnabled || clean.autoGenrePresetMode) && tabContextInfo.kind === "web_call") {
+      const callPreset = BUILT_IN_PRESETS.find((p) => p.id === "call_voice_clarity");
+      if (callPreset) {
+        return sanitizeConfig({
+          ...clean,
+          activePresetId: callPreset.id,
+          bands: callPreset.bands.map((b) => ({ ...b })),
+          preampDb: callPreset.preampDb,
+          autoPreamp: true,
+          bassBoostPercent: 0,
+          virtualizerPercent: 0,
+          karaokeEnabled: false,
+          binaural3dEnabled: false,
+          orbit3dEnabled: false,
+          limiterEnabled: true,
+          stageMode: callPreset.stageMode
+        });
+      }
+    }
+
+    // Priority 3: Smart Auto Mode live override (speech/podcast vs cinema vs music genres)
+    if (clean.autoGenrePresetMode) {
+      const chosenId = autoOverridePresetId || tabContextInfo.recommendedPresetId;
+      if (chosenId) {
+        const autoPreset = findPresetById(chosenId, clean.customPresets);
+        if (autoPreset) {
+          return sanitizeConfig({
+            ...clean,
+            activePresetId: autoPreset.id,
+            bands: autoPreset.bands.map((b) => ({ ...b })),
+            preampDb: autoPreset.preampDb,
+            autoPreamp: autoPreset.autoPreamp,
+            bassBoostPercent: autoPreset.bassBoostPercent,
+            virtualizerPercent: autoPreset.virtualizerPercent,
+            limiterEnabled: autoPreset.limiterEnabled,
+            stageMode: autoPreset.stageMode
+          });
+        }
+      }
+    }
+
     return clean;
+  }
+
+  function watchMediaCandidate(el) {
+    if (!(el instanceof HTMLMediaElement)) return;
+    if (el.__equiliserWatchedV3) return;
+    el.__equiliserWatchedV3 = true;
+
+    const tryAttach = () => attachToMediaElement(el);
+    if (!el.paused && el.readyState >= 1) {
+      tryAttach();
+    }
+    el.addEventListener("play", tryAttach);
+    el.addEventListener("playing", tryAttach);
+    el.addEventListener("loadedmetadata", () => {
+      if (!el.paused) tryAttach();
+    });
   }
 
   function attachToMediaElement(mediaEl) {
     if (!(mediaEl instanceof HTMLMediaElement)) return;
-    if (attachedElements.has(mediaEl)) return;
+    if (attachedElements.has(mediaEl)) {
+      const existing = attachedElements.get(mediaEl);
+      if (existing && existing.ctx.state === "suspended" && !mediaEl.paused) {
+        existing.ctx.resume().catch(() => {});
+      }
+      return;
+    }
     if (!isCorsSafeForWebAudio(mediaEl)) return;
 
     const ctx = ensureAudioContext();
@@ -170,12 +339,23 @@ import {
       const nightMakeup = ctx.createGain();
       nightMakeup.gain.value = 1.0;
 
+      // Mid-Side Stereo Soundstage + Karaoke Vocal Remover Channel Splitter Matrix
       const splitter = ctx.createChannelSplitter(2);
       const merger = ctx.createChannelMerger(2);
       const lToL = ctx.createGain();
       const rToL = ctx.createGain();
       const lToR = ctx.createGain();
       const rToR = ctx.createGain();
+
+      // Parallel Center Bass (<185 Hz) Restore path so Karaoke vocal cancellation keeps mono kick & sub-bass
+      const karaokeMidSum = ctx.createGain();
+      karaokeMidSum.gain.value = 1.0;
+      const karaokeBassLp = ctx.createBiquadFilter();
+      karaokeBassLp.type = "lowpass";
+      karaokeBassLp.frequency.value = 185;
+      karaokeBassLp.Q.value = 0.707;
+      const karaokeBassRestore = ctx.createGain();
+      karaokeBassRestore.gain.value = 0.0;
 
       const crossDelayL = ctx.createDelay(0.05);
       const crossDelayR = ctx.createDelay(0.05);
@@ -215,6 +395,10 @@ import {
         orbitLfo.start();
       }
 
+      // Safe Volume Booster (100%–200%) feeding directly into -0.1 dBFS DynamicsCompressor + Brickwall Ceiling
+      const boosterGain = ctx.createGain();
+      boosterGain.gain.value = 1.0;
+
       const limiter = ctx.createDynamicsCompressor();
       limiter.threshold.value = -0.15;
       limiter.knee.value = 0.0;
@@ -224,6 +408,10 @@ import {
 
       const ceilingClipper = ctx.createWaveShaper();
       ceilingClipper.curve = CEILING_CURVE;
+
+      // Sleep Timer smooth 15s fade-out output stage
+      const sleepGain = ctx.createGain();
+      sleepGain.gain.value = 1.0;
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
@@ -271,6 +459,14 @@ import {
       lToR.connect(merger, 0, 1);
       rToR.connect(merger, 0, 1);
 
+      // Center bass restore for Karaoke vocal cancellation
+      splitter.connect(karaokeMidSum, 0);
+      splitter.connect(karaokeMidSum, 1);
+      karaokeMidSum.connect(karaokeBassLp);
+      karaokeBassLp.connect(karaokeBassRestore);
+      karaokeBassRestore.connect(merger, 0, 0);
+      karaokeBassRestore.connect(merger, 0, 1);
+
       splitter.connect(crossDelayR, 1);
       crossDelayR.connect(crossLpL);
       crossLpL.connect(crossGainL);
@@ -291,12 +487,14 @@ import {
 
       if (panner) {
         merger.connect(panner);
-        panner.connect(limiter);
+        panner.connect(boosterGain);
       } else {
-        merger.connect(limiter);
+        merger.connect(boosterGain);
       }
+      boosterGain.connect(limiter);
       limiter.connect(ceilingClipper);
-      ceilingClipper.connect(analyser);
+      ceilingClipper.connect(sleepGain);
+      sleepGain.connect(analyser);
       analyser.connect(ctx.destination);
 
       const chain = {
@@ -319,6 +517,7 @@ import {
         rToL,
         lToR,
         rToR,
+        karaokeBassRestore,
         crossGainL,
         crossGainR,
         roomDelayL,
@@ -328,69 +527,115 @@ import {
         panner,
         orbitLfo,
         orbitDepthGain,
+        boosterGain,
         limiter,
+        sleepGain,
         analyser,
-        fftBuf: new Uint8Array(analyser.frequencyBinCount)
+        fftBuf: new Uint8Array(analyser.frequencyBinCount),
+        isIdleBypassed: false
       };
 
       attachedElements.set(mediaEl, chain);
       activeChains.add(chain);
       applyConfigToChain(chain, resolveEffectiveConfigForPage(currentConfig));
 
-      mediaEl.addEventListener("play", () => {
+      const handleResumeOrPlay = () => {
+        clearIdleSuspendTimer();
         if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        applyConfigToChain(chain, resolveEffectiveConfigForPage(currentConfig));
         syncEdgeGlowLoop();
         syncAutoEvalLoop();
-      });
-      mediaEl.addEventListener("pause", () => {
+        syncSleepTimerLoop();
+      };
+
+      const handlePauseOrEnd = () => {
+        // Automatic idle bypass when media pauses
+        applyConfigToChain(chain, resolveEffectiveConfigForPage(currentConfig));
         syncEdgeGlowLoop();
         syncAutoEvalLoop();
-      });
-      mediaEl.addEventListener("ended", () => {
-        syncEdgeGlowLoop();
-        syncAutoEvalLoop();
-      });
+        scheduleIdleAudioContextSuspend();
+      };
+
+      mediaEl.addEventListener("play", handleResumeOrPlay);
+      mediaEl.addEventListener("playing", handleResumeOrPlay);
+      mediaEl.addEventListener("pause", handlePauseOrEnd);
+      mediaEl.addEventListener("ended", handlePauseOrEnd);
+      mediaEl.addEventListener("emptied", handlePauseOrEnd);
+
       syncEdgeGlowLoop();
       syncAutoEvalLoop();
+      syncSleepTimerLoop();
     } catch {
       return;
     }
   }
 
+  function clearIdleSuspendTimer() {
+    if (idleSuspendTimer !== null) {
+      clearTimeout(idleSuspendTimer);
+      idleSuspendTimer = null;
+    }
+  }
+
+  function scheduleIdleAudioContextSuspend() {
+    clearIdleSuspendTimer();
+    if (!currentConfig.idleBypassOnPause) return;
+    if (isAnyMediaPlaying()) return;
+    idleSuspendTimer = setTimeout(() => {
+      idleSuspendTimer = null;
+      if (!isAnyMediaPlaying() && sharedAudioCtx && sharedAudioCtx.state === "running") {
+        sharedAudioCtx.suspend().catch(() => {});
+      }
+    }, 1800);
+  }
+
+  function bypassChainWith150msRamp(chain, tau = RAMP_TIME_CONSTANT_SEC) {
+    const now = chain.ctx.currentTime;
+    chain.preamp.gain.setTargetAtTime(1.0, now, tau);
+    chain.lowShelf.gain.setTargetAtTime(0.0, now, tau);
+    for (const ab of chain.autoEqBands) ab.gain.setTargetAtTime(0.0, now, tau);
+    for (const node of chain.bands) node.gain.setTargetAtTime(0.0, now, tau);
+    chain.fidelityShelf.gain.setTargetAtTime(0.0, now, tau);
+    chain.fidelityGain.gain.setTargetAtTime(0.0, now, tau);
+    chain.subPunchGain.gain.setTargetAtTime(0.0, now, tau);
+    chain.nightCompressor.threshold.setTargetAtTime(0.0, now, tau);
+    chain.nightCompressor.ratio.setTargetAtTime(1.0, now, tau);
+    chain.nightMakeup.gain.setTargetAtTime(1.0, now, tau);
+    chain.lToL.gain.setTargetAtTime(1.0, now, tau);
+    chain.rToL.gain.setTargetAtTime(0.0, now, tau);
+    chain.lToR.gain.setTargetAtTime(0.0, now, tau);
+    chain.rToR.gain.setTargetAtTime(1.0, now, tau);
+    chain.karaokeBassRestore.gain.setTargetAtTime(0.0, now, tau);
+    chain.crossGainL.gain.setTargetAtTime(0.0, now, tau);
+    chain.crossGainR.gain.setTargetAtTime(0.0, now, tau);
+    chain.roomGainL.gain.setTargetAtTime(0.0, now, tau);
+    chain.roomGainR.gain.setTargetAtTime(0.0, now, tau);
+    chain.boosterGain.gain.setTargetAtTime(1.0, now, tau);
+    if (chain.panner && chain.orbitDepthGain) {
+      chain.panner.pan.setTargetAtTime(0.0, now, tau);
+      chain.orbitDepthGain.gain.setTargetAtTime(0.0, now, tau);
+    }
+  }
+
   function applyConfigToChain(chain, cfg) {
     const enabled = Boolean(cfg.dspEnabled);
+    const isMediaIdle = Boolean(cfg.idleBypassOnPause) && (chain.mediaEl.paused || chain.mediaEl.ended);
+    const tau = RAMP_TIME_CONSTANT_SEC; // 150ms smooth exponential settling (3 * 50ms = 150ms)
     const now = chain.ctx.currentTime;
 
-    if (!enabled) {
-      chain.preamp.gain.setTargetAtTime(1.0, now, 0.015);
-      chain.lowShelf.gain.setTargetAtTime(0.0, now, 0.015);
-      for (const ab of chain.autoEqBands) ab.gain.setTargetAtTime(0.0, now, 0.015);
-      for (const node of chain.bands) node.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.fidelityShelf.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.fidelityGain.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.subPunchGain.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.nightCompressor.threshold.setTargetAtTime(0.0, now, 0.015);
-      chain.nightCompressor.ratio.setTargetAtTime(1.0, now, 0.015);
-      chain.nightMakeup.gain.setTargetAtTime(1.0, now, 0.015);
-      chain.lToL.gain.setTargetAtTime(1.0, now, 0.015);
-      chain.rToL.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.lToR.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.rToR.gain.setTargetAtTime(1.0, now, 0.015);
-      chain.crossGainL.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.crossGainR.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.roomGainL.gain.setTargetAtTime(0.0, now, 0.015);
-      chain.roomGainR.gain.setTargetAtTime(0.0, now, 0.015);
-      if (chain.panner && chain.orbitDepthGain) {
-        chain.panner.pan.setTargetAtTime(0.0, now, 0.015);
-        chain.orbitDepthGain.gain.setTargetAtTime(0.0, now, 0.015);
-      }
+    chain.isIdleBypassed = !enabled || isMediaIdle;
+
+    if (!enabled || isMediaIdle) {
+      bypassChainWith150msRamp(chain, tau);
       return;
     }
 
     const autoProfile = getAutoEqProfile(cfg.autoEqProfileId);
     for (let i = 0; i < chain.autoEqBands.length; i++) {
       const g = autoProfile && Array.isArray(autoProfile.bandGainsDb) ? (Number(autoProfile.bandGainsDb[i]) || 0) : 0;
-      chain.autoEqBands[i].gain.setTargetAtTime(g, now, 0.015);
+      const q = autoProfile && Array.isArray(autoProfile.bandQs) ? (Number(autoProfile.bandQs[i]) || DEFAULT_Q) : DEFAULT_Q;
+      chain.autoEqBands[i].Q.setTargetAtTime(q, now, tau);
+      chain.autoEqBands[i].gain.setTargetAtTime(g, now, tau);
     }
 
     const preampDb = effectivePreampDb(
@@ -400,92 +645,154 @@ import {
       cfg.bassBoostPercent,
       cfg.autoEqProfileId
     );
-    chain.preamp.gain.setTargetAtTime(Math.pow(10, preampDb / 20), now, 0.015);
+    chain.preamp.gain.setTargetAtTime(Math.pow(10, preampDb / 20), now, tau);
 
     const shelfDb = ((Number(cfg.bassBoostPercent) || 0) / 100) * 7.5;
-    chain.lowShelf.gain.setTargetAtTime(shelfDb, now, 0.015);
+    chain.lowShelf.gain.setTargetAtTime(shelfDb, now, tau);
 
     for (let i = 0; i < chain.bands.length; i++) {
       const bCfg = (cfg.bands && cfg.bands[i]) || { gainDb: 0, qFactor: DEFAULT_Q, enabled: true };
       const node = chain.bands[i];
-      node.Q.setTargetAtTime(Math.max(0.5, Math.min(4.0, Number(bCfg.qFactor) || DEFAULT_Q)), now, 0.015);
-      node.gain.setTargetAtTime(bCfg.enabled !== false ? (Number(bCfg.gainDb) || 0) : 0, now, 0.015);
+      node.Q.setTargetAtTime(Math.max(0.5, Math.min(4.0, Number(bCfg.qFactor) || DEFAULT_Q)), now, tau);
+      node.gain.setTargetAtTime(bCfg.enabled !== false ? (Number(bCfg.gainDb) || 0) : 0, now, tau);
     }
 
     const fidNorm = Math.max(0, Math.min(100, Number(cfg.fidelityEnhancerPercent) || 0)) / 100;
-    chain.fidelityShelf.gain.setTargetAtTime(fidNorm * 4.5, now, 0.015);
-    chain.fidelityGain.gain.setTargetAtTime(fidNorm * 0.24, now, 0.015);
+    chain.fidelityShelf.gain.setTargetAtTime(fidNorm * 4.5, now, tau);
+    chain.fidelityGain.gain.setTargetAtTime(fidNorm * 0.24, now, tau);
 
     const subNorm = Math.max(0, Math.min(100, Number(cfg.subBassPunchPercent) || 0)) / 100;
-    chain.subPunchGain.gain.setTargetAtTime(subNorm * 0.38, now, 0.015);
+    chain.subPunchGain.gain.setTargetAtTime(subNorm * 0.38, now, tau);
 
     if (cfg.nightModeEnabled) {
-      chain.nightCompressor.threshold.setTargetAtTime(-24.0, now, 0.015);
-      chain.nightCompressor.ratio.setTargetAtTime(4.0, now, 0.015);
-      chain.nightMakeup.gain.setTargetAtTime(1.95, now, 0.015);
+      chain.nightCompressor.threshold.setTargetAtTime(-24.0, now, tau);
+      chain.nightCompressor.ratio.setTargetAtTime(4.0, now, tau);
+      chain.nightMakeup.gain.setTargetAtTime(1.95, now, tau);
     } else {
-      chain.nightCompressor.threshold.setTargetAtTime(0.0, now, 0.015);
-      chain.nightCompressor.ratio.setTargetAtTime(1.0, now, 0.015);
-      chain.nightMakeup.gain.setTargetAtTime(1.0, now, 0.015);
+      chain.nightCompressor.threshold.setTargetAtTime(0.0, now, tau);
+      chain.nightCompressor.ratio.setTargetAtTime(1.0, now, tau);
+      chain.nightMakeup.gain.setTargetAtTime(1.0, now, tau);
     }
+
+    // Mid-Side Soundstage + Karaoke Vocal Cancellation Matrix
+    const ms = computeMidSideKaraokeMatrix({
+      virtualizerPercent: cfg.virtualizerPercent,
+      binaural3dEnabled: cfg.binaural3dEnabled,
+      binauralSurroundIntensityPercent: cfg.binauralSurroundIntensityPercent ?? 60,
+      karaokeEnabled: cfg.karaokeEnabled,
+      karaokeVocalCutPercent: cfg.karaokeVocalCutPercent ?? 78
+    });
+    chain.lToL.gain.setTargetAtTime(ms.lToL, now, tau);
+    chain.rToL.gain.setTargetAtTime(ms.rToL, now, tau);
+    chain.lToR.gain.setTargetAtTime(ms.lToR, now, tau);
+    chain.rToR.gain.setTargetAtTime(ms.rToR, now, tau);
+    chain.karaokeBassRestore.gain.setTargetAtTime(ms.karaokeBassRestoreGain, now, tau);
 
     const surroundMix = cfg.binaural3dEnabled
       ? Math.max(0, Math.min(100, Number(cfg.binauralSurroundIntensityPercent ?? 60))) / 100
       : 0;
     const roomNorm = Math.max(0, Math.min(100, Number(cfg.binauralRoomSizePercent ?? 40))) / 100;
-    const baseW = 1.0 + (Math.max(0, Math.min(100, Number(cfg.virtualizerPercent) || 0)) / 100) * 0.85;
-    const binW = cfg.binaural3dEnabled ? 1.18 + surroundMix * 0.48 : 1.0;
-    const w = Math.max(baseW, binW);
-    const same = 0.5 * (1 + w);
-    const cross = 0.5 * (1 - w);
-    chain.lToL.gain.setTargetAtTime(same, now, 0.015);
-    chain.rToL.gain.setTargetAtTime(cross, now, 0.015);
-    chain.lToR.gain.setTargetAtTime(cross, now, 0.015);
-    chain.rToR.gain.setTargetAtTime(same, now, 0.015);
-
-    chain.crossGainL.gain.setTargetAtTime(0.22 * surroundMix, now, 0.015);
-    chain.crossGainR.gain.setTargetAtTime(0.22 * surroundMix, now, 0.015);
+    chain.crossGainL.gain.setTargetAtTime(0.22 * surroundMix, now, tau);
+    chain.crossGainR.gain.setTargetAtTime(0.22 * surroundMix, now, tau);
     const baseRoomSec = 0.003 + roomNorm * 0.021;
-    chain.roomDelayL.delayTime.setTargetAtTime(baseRoomSec, now, 0.02);
-    chain.roomDelayR.delayTime.setTargetAtTime(Math.min(0.048, baseRoomSec * 1.25), now, 0.02);
+    chain.roomDelayL.delayTime.setTargetAtTime(baseRoomSec, now, tau);
+    chain.roomDelayR.delayTime.setTargetAtTime(Math.min(0.048, baseRoomSec * 1.25), now, tau);
     const roomGain = 0.16 * (0.4 + 0.6 * roomNorm) * surroundMix;
-    chain.roomGainL.gain.setTargetAtTime(roomGain, now, 0.015);
-    chain.roomGainR.gain.setTargetAtTime(roomGain, now, 0.015);
+    chain.roomGainL.gain.setTargetAtTime(roomGain, now, tau);
+    chain.roomGainR.gain.setTargetAtTime(roomGain, now, tau);
 
     if (chain.panner && chain.orbitLfo && chain.orbitDepthGain) {
       const bal = Math.max(-1, Math.min(1, (Number(cfg.stereoBalance) || 0) / 100));
-      chain.panner.pan.setTargetAtTime(bal, now, 0.02);
+      chain.panner.pan.setTargetAtTime(bal, now, tau);
       if (cfg.orbit3dEnabled) {
         const speed = Math.max(0.05, Math.min(0.5, Number(cfg.orbit3dSpeedHz) || 0.14));
         const depth = Math.max(0, Math.min(1, (Number(cfg.orbit3dDepthPercent) || 80) / 100)) * (1 - Math.abs(bal) * 0.5);
-        chain.orbitLfo.frequency.setTargetAtTime(speed, now, 0.02);
-        chain.orbitDepthGain.gain.setTargetAtTime(depth, now, 0.02);
+        chain.orbitLfo.frequency.setTargetAtTime(speed, now, tau);
+        chain.orbitDepthGain.gain.setTargetAtTime(depth, now, tau);
       } else {
-        chain.orbitDepthGain.gain.setTargetAtTime(0.0, now, 0.02);
+        chain.orbitDepthGain.gain.setTargetAtTime(0.0, now, tau);
       }
     }
 
-    chain.limiter.threshold.setTargetAtTime(cfg.limiterEnabled !== false ? -0.15 : 0.0, now, 0.015);
-    chain.limiter.ratio.setTargetAtTime(cfg.limiterEnabled !== false ? 20.0 : 1.0, now, 0.015);
+    // Safe Volume Booster (100% - 200%) + locked -0.1 dBFS Limiter
+    const boostPct = cfg.volumeBoostWarningAccepted
+      ? Math.max(100, Math.min(200, Number(cfg.volumeBoostPercent) || 100))
+      : 100;
+    const boostGainLin = boostPct / 100;
+    chain.boosterGain.gain.setTargetAtTime(boostGainLin, now, tau);
+
+    const limiterOn = boostPct > 100 || cfg.limiterEnabled !== false;
+    chain.limiter.threshold.setTargetAtTime(limiterOn ? -0.15 : 0.0, now, tau);
+    chain.limiter.ratio.setTargetAtTime(limiterOn ? 20.0 : 1.0, now, tau);
   }
 
   function applyConfigAll(rawCfg) {
     currentConfig = sanitizeConfig(rawCfg);
+    if (!currentConfig.autoGenrePresetMode) {
+      autoOverridePresetId = null;
+    }
     const pageCfg = resolveEffectiveConfigForPage(currentConfig);
     for (const chain of activeChains) {
       applyConfigToChain(chain, pageCfg);
     }
     syncEdgeGlowLoop();
     syncAutoEvalLoop();
+    syncSleepTimerLoop();
   }
 
   function isAnyMediaPlaying() {
     for (const chain of activeChains) {
-      if (!chain.mediaEl.paused && !chain.mediaEl.ended && chain.mediaEl.readyState >= 2) {
+      if (!chain.mediaEl.paused && !chain.mediaEl.ended && chain.mediaEl.readyState >= 1) {
         return chain;
       }
     }
     return null;
+  }
+
+  function syncSleepTimerLoop() {
+    if (!currentConfig.sleepTimerEndEpochMs) {
+      if (sleepTimerInterval !== null) {
+        clearInterval(sleepTimerInterval);
+        sleepTimerInterval = null;
+      }
+      for (const chain of activeChains) {
+        chain.sleepGain.gain.setTargetAtTime(1.0, chain.ctx.currentTime, RAMP_TIME_CONSTANT_SEC);
+      }
+      return;
+    }
+
+    const tickSleep = () => {
+      const fade = computeSleepTimerFadeGain(currentConfig.sleepTimerEndEpochMs, Date.now());
+      for (const chain of activeChains) {
+        chain.sleepGain.gain.setTargetAtTime(fade.gain, chain.ctx.currentTime, 0.08);
+      }
+      if (fade.expired) {
+        for (const chain of activeChains) {
+          if (!chain.mediaEl.paused) {
+            try {
+              chain.mediaEl.pause();
+            } catch {
+              // ignore
+            }
+          }
+          chain.sleepGain.gain.setTargetAtTime(1.0, chain.ctx.currentTime + 0.2, 0.05);
+        }
+        if (sleepTimerInterval !== null) {
+          clearInterval(sleepTimerInterval);
+          sleepTimerInterval = null;
+        }
+        currentConfig.sleepTimerEndEpochMs = null;
+        currentConfig.sleepTimerDurationMin = 0;
+        if (api?.runtime?.sendMessage) {
+          api.runtime.sendMessage({ type: "EQUILISER_SLEEP_TIMER_EXPIRED" }).catch(() => {});
+        }
+      }
+    };
+
+    tickSleep();
+    if (sleepTimerInterval === null) {
+      sleepTimerInterval = setInterval(tickSleep, 250);
+    }
   }
 
   function extractBinsFromAnalyser(analyser, buf) {
@@ -501,7 +808,11 @@ import {
 
   function syncAutoEvalLoop() {
     const playing = isAnyMediaPlaying();
-    if (document.hidden || !currentConfig.dspEnabled || !currentConfig.autoGenrePresetMode || !playing) {
+    const host = window.location?.hostname ? window.location.hostname.toLowerCase() : "";
+    const hasExplicitDomainRule = Boolean(resolveSiteProfileForHost(host, currentConfig.siteProfileMemory));
+    const wantsAuto = currentConfig.dspEnabled && !hasExplicitDomainRule && (currentConfig.autoGenrePresetMode || currentConfig.autoCallClarityEnabled);
+
+    if (document.hidden || !wantsAuto || !playing) {
       if (autoEvalTimer !== null) {
         clearInterval(autoEvalTimer);
         autoEvalTimer = null;
@@ -510,38 +821,40 @@ import {
       return;
     }
     if (autoEvalTimer !== null) return;
+
     autoEvalTimer = setInterval(() => {
       const active = isAnyMediaPlaying();
-      if (document.hidden || !active || !currentConfig.dspEnabled || !currentConfig.autoGenrePresetMode) {
+      if (document.hidden || !active || !currentConfig.dspEnabled) {
         clearInterval(autoEvalTimer);
         autoEvalTimer = null;
         return;
       }
+
+      const ctxInfo = refreshTabAudioContext();
+
+      // Web Call Auto Call Clarity takes immediate priority without requiring genre mode
+      if (ctxInfo.kind === "web_call" && currentConfig.autoCallClarityEnabled) {
+        if (autoOverridePresetId !== "call_voice_clarity") {
+          autoOverridePresetId = "call_voice_clarity";
+          const pageCfg = resolveEffectiveConfigForPage(currentConfig);
+          for (const ch of activeChains) applyConfigToChain(ch, pageCfg);
+        }
+        return;
+      }
+
+      if (!currentConfig.autoGenrePresetMode) return;
+
       active.preAnalyser.getFloatTimeDomainData(active.preTimeBuf);
+      const effectiveCurrentId = autoOverridePresetId || currentConfig.activePresetId;
       const matchedId = autoTracker.evaluate(
         { pcm: active.preTimeBuf, sampleRate: active.ctx.sampleRate || 48000 },
-        currentConfig.activePresetId
+        effectiveCurrentId,
+        { tabContext: ctxInfo }
       );
-      if (matchedId) {
-        const preset = BUILT_IN_PRESETS.find((p) => p.id === matchedId);
-        if (preset) {
-          currentConfig = sanitizeConfig({
-            ...currentConfig,
-            activePresetId: preset.id,
-            isModifiedFromPreset: false,
-            bands: preset.bands.map((b) => ({ ...b })),
-            preampDb: preset.preampDb,
-            autoPreamp: preset.autoPreamp,
-            bassBoostPercent: preset.bassBoostPercent,
-            virtualizerPercent: preset.virtualizerPercent,
-            limiterEnabled: preset.limiterEnabled,
-            stageMode: preset.stageMode
-          });
-          applyConfigAll(currentConfig);
-          if (api && api.storage && api.storage.local) {
-            api.storage.local.set({ equiliser_config_v2_2: currentConfig }).catch(() => {});
-          }
-        }
+      if (matchedId && matchedId !== autoOverridePresetId) {
+        autoOverridePresetId = matchedId;
+        const pageCfg = resolveEffectiveConfigForPage(currentConfig);
+        for (const ch of activeChains) applyConfigToChain(ch, pageCfg);
       }
     }, 800);
   }
@@ -565,7 +878,7 @@ import {
       return;
     }
 
-    if (!edgeOverlayEl) {
+    if (!edgeOverlayEl && document.documentElement) {
       edgeOverlayEl = document.createElement("div");
       edgeOverlayEl.style.cssText = [
         "position:fixed",
@@ -580,7 +893,7 @@ import {
       document.documentElement.appendChild(edgeOverlayEl);
     }
 
-    if (rafId === null) {
+    if (rafId === null && edgeOverlayEl) {
       let silentFrames = 0;
       const renderTick = () => {
         const playingChain = isAnyMediaPlaying();
@@ -603,7 +916,6 @@ import {
             edgeOverlayEl.style.boxShadow = "none";
           }
           if (silentFrames > 45) {
-            // Audio is silent: pause 60fps rAF to save battery; resume on next timeupdate/play
             rafId = null;
             playingChain.mediaEl.addEventListener("timeupdate", () => syncEdgeGlowLoop(), { once: true });
             return;
@@ -638,15 +950,36 @@ import {
     syncAutoEvalLoop();
   });
 
-  function scanMediaElements() {
-    const mediaNodes = document.querySelectorAll("video, audio");
-    mediaNodes.forEach((el) => {
-      if (!el.paused) {
-        attachToMediaElement(el);
-      } else {
-        el.addEventListener("play", () => attachToMediaElement(el), { once: true });
+  function scanRootMediaElements(root) {
+    if (!root || !root.querySelectorAll) return;
+    const mediaNodes = root.querySelectorAll("video, audio");
+    mediaNodes.forEach((el) => watchMediaCandidate(el));
+    // Scan open shadow roots
+    const allEls = root.querySelectorAll("*");
+    for (const node of allEls) {
+      if (node.shadowRoot) {
+        observeRootForMedia(node.shadowRoot);
+      }
+    }
+  }
+
+  function observeRootForMedia(root) {
+    if (!root || observedShadowRoots.has(root)) return;
+    observedShadowRoots.add(root);
+    scanRootMediaElements(root);
+    const obs = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const added of m.addedNodes) {
+          if (added instanceof HTMLMediaElement) {
+            watchMediaCandidate(added);
+          } else if (added && added.querySelectorAll) {
+            scanRootMediaElements(added);
+            if (added.shadowRoot) observeRootForMedia(added.shadowRoot);
+          }
+        }
       }
     });
+    obs.observe(root, { childList: true, subtree: true });
   }
 
   document.addEventListener(
@@ -659,36 +992,82 @@ import {
     true
   );
 
-  const observer = new MutationObserver(() => scanMediaElements());
-  if (document.documentElement) {
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-  }
-  scanMediaElements();
+  document.addEventListener(
+    "playing",
+    (e) => {
+      if (e.target instanceof HTMLMediaElement) {
+        attachToMediaElement(e.target);
+      }
+    },
+    true
+  );
 
-  if (api && api.storage && api.storage.local) {
-    api.storage.local.get("equiliser_config_v2_2").then((res) => {
-      if (res && res.equiliser_config_v2_2) {
-        applyConfigAll(res.equiliser_config_v2_2);
+  // SPA navigation listener (YouTube, Spotify Web, Netflix, Hotstar, Meet)
+  window.addEventListener("yt-navigate-finish", () => {
+    scanRootMediaElements(document);
+    applyConfigAll(currentConfig);
+  });
+  window.addEventListener("popstate", () => {
+    applyConfigAll(currentConfig);
+  });
+
+  if (document.documentElement) {
+    observeRootForMedia(document.documentElement);
+  } else {
+    document.addEventListener("DOMContentLoaded", () => {
+      if (document.documentElement) observeRootForMedia(document.documentElement);
+    });
+  }
+
+  if (api?.storage?.local) {
+    api.storage.local.get([STORAGE_KEY, ...LEGACY_STORAGE_KEYS]).then((res) => {
+      const raw = res?.[STORAGE_KEY] || res?.equiliser_config_v2_2 || res?.equiliser_config_v2;
+      if (raw) {
+        applyConfigAll(raw);
       }
     }).catch(() => {});
 
     api.storage.onChanged.addListener((changes) => {
-      if (changes.equiliser_config_v2_2 && changes.equiliser_config_v2_2.newValue) {
-        applyConfigAll(changes.equiliser_config_v2_2.newValue);
+      const ch = changes[STORAGE_KEY] || changes.equiliser_config_v2_2;
+      if (ch && ch.newValue) {
+        applyConfigAll(ch.newValue);
       }
     });
   }
 
-  if (api && api.runtime && api.runtime.onMessage) {
+  if (api?.runtime?.onMessage) {
     api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg && msg.type === "EQUILISER_GET_TAB_SPECTRUM") {
         const playing = isAnyMediaPlaying();
+        const ctxInfo = refreshTabAudioContext();
+        const pageCfg = resolveEffectiveConfigForPage(currentConfig);
+        const host = window.location?.hostname || "";
+        const siteMatch = resolveSiteProfileForHost(host, currentConfig.siteProfileMemory);
+
         if (!playing) {
-          sendResponse({ active: false, bins: [], hostname: window.location.hostname || "" });
+          sendResponse({
+            active: false,
+            bins: [],
+            hostname: host,
+            tabContext: ctxInfo,
+            effectivePresetId: pageCfg.activePresetId,
+            matchedSiteDomain: siteMatch?.matchedDomain || null,
+            attachedCount: activeChains.size,
+            idleBypassed: activeChains.size > 0
+          });
           return false;
         }
         const bins = extractBinsFromAnalyser(playing.analyser, playing.fftBuf);
-        sendResponse({ active: true, bins, hostname: window.location.hostname || "" });
+        sendResponse({
+          active: true,
+          bins,
+          hostname: host,
+          tabContext: ctxInfo,
+          effectivePresetId: pageCfg.activePresetId,
+          matchedSiteDomain: siteMatch?.matchedDomain || null,
+          attachedCount: activeChains.size,
+          idleBypassed: Boolean(playing.isIdleBypassed)
+        });
         return false;
       }
       return false;

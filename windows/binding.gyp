@@ -41,7 +41,7 @@
             "OTHER_LDFLAGS": [ "-Wl,-dead_strip" ]
           }
         }],
-        ["OS=='linux'", {
+        ["OS=='linux' or OS=='android'", {
           "cflags_cc": [ "-std=c++17", "-O3", "-fno-exceptions", "-fvisibility=hidden", "-Wall", "-Wextra" ],
           "ldflags": [ "-Wl,-s", "-Wl,--gc-sections" ]
         }]

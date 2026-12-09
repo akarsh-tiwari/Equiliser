@@ -42,6 +42,7 @@ private enum BundleIntegrityVerifier {
 @MainActor
 final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
     weak var store: EquiliserStore?
+    private var pendingOpenedURLs: [URL] = []
     let bezelGlowController = MacBezelEdgeGlowController()
     private var cancellables = Set<AnyCancellable>()
     private var closeObserver: NSObjectProtocol?
@@ -57,6 +58,14 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
     func bind(store: EquiliserStore) {
         guard self.store == nil else { return }
         self.store = store
+        if !pendingOpenedURLs.isEmpty {
+            let queued = pendingOpenedURLs
+            pendingOpenedURLs.removeAll()
+            for url in queued {
+                store.handleIncomingOpenURL(url)
+            }
+        }
+
         Publishers.CombineLatest(store.$config, store.visualizerModel.$frame)
             .receive(on: RunLoop.main)
             .sink { [weak self] cfg, frame in
@@ -171,6 +180,16 @@ final class EquiliserAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let store = store {
+            for url in urls {
+                store.handleIncomingOpenURL(url)
+            }
+        } else {
+            pendingOpenedURLs.append(contentsOf: urls)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
@@ -225,9 +244,9 @@ struct EquiliserMacApp: App {
     }
 
     var body: some Scene {
-        Window("Equiliser DSP — Apple Silicon M-Series", id: "studio") {
+        Window("Equiliser Pro — Version 3 (Apple Silicon vDSP)", id: "studio") {
             SafariTranslucentMainView(store: store)
-                .frame(minWidth: 980, minHeight: 680)
+                .frame(minWidth: 1020, minHeight: 700)
                 .onAppear {
                     appDelegate.bind(store: store)
                     NSApp.setActivationPolicy(.regular)
@@ -237,8 +256,10 @@ struct EquiliserMacApp: App {
         .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra(
-            "Equiliser DSP",
-            systemImage: store.config.dspEnabled ? "waveform.circle.fill" : "waveform.circle",
+            "Equiliser Pro",
+            systemImage: store.isCallClarityActive
+                ? "phone.wave.2.fill"
+                : (store.config.dspEnabled ? "waveform.circle.fill" : "waveform.circle"),
             isInserted: Binding(
                 get: { store.config.permanentBackgroundMode },
                 set: { newValue in
@@ -261,18 +282,38 @@ private struct StatsMenuBarPopoverView: View {
 
     var body: some View {
         let tokens = store.themeTokens
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("EQUILISER DSP")
-                        .font(.system(size: 13, weight: .heavy, design: .rounded))
-                    Text("\(store.connectedOutput.deviceName) • \(Int(store.connectedOutput.sampleRateHz / 1000)) kHz")
-                        .font(.system(size: 11))
+                    HStack(spacing: 6) {
+                        Text(store.tr("app_title"))
+                            .font(.system(size: 13, weight: .heavy, design: .rounded))
+                        Text(DspConstants.aboutVersionDisplay)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(tokens.accentPrimary.opacity(0.18)))
+                            .foregroundStyle(tokens.accentPrimary)
+                    }
+                    Text("\(store.connectedOutput.deviceName) • \(store.connectedOutput.profile.displayName)")
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
-                Text(store.isAutoIdleSleeping ? "Auto-Sleep" : (store.isAppNapActive ? "0.0% Idle" : "vDSP 64-bit"))
+
+                Button {
+                    store.toggleAppLanguage()
+                } label: {
+                    Text(store.config.appLanguage.shortBadge)
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                }
+                .buttonStyle(.plain)
+
+                Text(store.isAutoIdleSleeping ? "15m Idle" : (store.isCallClarityActive ? "Call Boost" : (store.isAppNapActive ? "0.0% Idle" : "vDSP 64-bit")))
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
@@ -296,71 +337,101 @@ private struct StatsMenuBarPopoverView: View {
                 .font(.system(size: 12, weight: .semibold))
             }
 
-            Toggle("Auto-Adaptive EQ (Studio)", isOn: Binding(
+            Toggle(store.tr("smart_auto_title"), isOn: Binding(
                 get: { store.config.autoGenrePresetMode },
                 set: { store.setAutoGenrePresetMode($0) }
             ))
             .toggleStyle(.switch)
             .font(.system(size: 11.5, weight: .medium))
 
+            // Quick Menu Bar Bass Boost & Preamp Sliders
+            VStack(spacing: 4) {
+                HStack {
+                    Text(store.tr("bass_boost"))
+                        .font(.system(size: 10.5))
+                    Slider(
+                        value: Binding(get: { store.config.bassBoostPercent }, set: { store.setBassBoost($0) }),
+                        in: 0...100
+                    )
+                    .controlSize(.small)
+                    Text("\(Int(store.config.bassBoostPercent))%")
+                        .font(.system(size: 10, design: .monospaced))
+                        .frame(width: 32, alignment: .trailing)
+                }
+                HStack {
+                    Text(store.tr("preamp_gain"))
+                        .font(.system(size: 10.5))
+                    Slider(
+                        value: Binding(get: { store.config.preampDb }, set: { store.setPreampDb($0) }),
+                        in: DspConstants.minPreampDb...DspConstants.maxPreampDb
+                    )
+                    .controlSize(.small)
+                    Text(String(format: "%+.1f", store.effectivePreampDb))
+                        .font(.system(size: 10, design: .monospaced))
+                        .frame(width: 32, alignment: .trailing)
+                }
+            }
+
             HStack {
                 Text(store.config.autoGenrePresetMode ? "Adaptive" : "Preset")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(store.config.autoGenrePresetMode ? store.adaptiveModeLabel : (store.activePreset?.name ?? "Custom"))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(tokens.accentPrimary)
-            }
-
-            HStack(spacing: 6) {
-                ForEach(MacBuiltInPresets.all.prefix(4)) { preset in
-                    let sel = preset.id == store.config.activePresetId
-                    Button {
-                        store.selectPreset(preset.id)
-                    } label: {
-                        Text(preset.name.components(separatedBy: " (").first ?? preset.name)
-                            .font(.system(size: 10, weight: sel ? .bold : .medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule().fill(sel ? tokens.accentPrimary.opacity(0.22) : Color.secondary.opacity(0.12))
-                            )
+                Menu {
+                    ForEach(store.allPresets) { preset in
+                        Button(preset.name) {
+                            store.selectPreset(preset.id)
+                        }
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    Text(store.config.autoGenrePresetMode ? store.adaptiveModeLabel : (store.activePreset?.name ?? "Custom"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tokens.accentPrimary)
+                        .lineLimit(1)
                 }
             }
 
-            HStack(spacing: 6) {
-                Text("Theme:")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Picker("Theme", selection: Binding(
-                    get: { store.config.backgroundTheme },
-                    set: { store.setBackgroundTheme($0) }
-                )) {
-                    ForEach(AppBackgroundTheme.allCases) { theme in
-                        Text(theme.shortLabel).tag(theme)
+            HStack(spacing: 8) {
+                Toggle("Karaoke", isOn: Binding(
+                    get: { store.config.karaokeEnabled },
+                    set: { store.setKaraokeEnabled($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.system(size: 11))
+
+                Spacer()
+
+                Menu {
+                    Button("15 min") { store.startSleepTimer(minutes: 15) }
+                    Button("30 min") { store.startSleepTimer(minutes: 30) }
+                    Button("60 min") { store.startSleepTimer(minutes: 60) }
+                    if store.sleepRemainingSeconds > 0 {
+                        Divider()
+                        Button("Cancel Sleep Timer") { store.cancelSleepTimer() }
                     }
+                } label: {
+                    Label(
+                        store.sleepRemainingSeconds > 0 ? "Sleep \(store.sleepFormattedRemaining)" : store.tr("sleep_timer"),
+                        systemImage: "moon.zzz.fill"
+                    )
+                    .font(.system(size: 10.5, weight: .semibold))
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
             }
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 Toggle("Keep running in Menu Bar", isOn: Binding(
                     get: { store.config.permanentBackgroundMode },
                     set: { store.setKeepAliveInMenuBar($0) }
                 ))
-                .font(.system(size: 11.5))
+                .font(.system(size: 11))
 
                 Toggle("Launch at Login", isOn: Binding(
                     get: { store.config.launchAtLogin },
                     set: { store.setLaunchAtLogin($0) }
                 ))
-                .font(.system(size: 11.5))
+                .font(.system(size: 11))
             }
 
             Divider()
@@ -377,7 +448,7 @@ private struct StatsMenuBarPopoverView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(tokens.accentPrimary)
 
-                Button("? Quick Guide") {
+                Button(store.tr("quick_guide")) {
                     NSApp.setActivationPolicy(.regular)
                     openWindow(id: "studio")
                     store.openSetupGuide()
@@ -394,6 +465,6 @@ private struct StatsMenuBarPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 310)
+        .frame(width: 335)
     }
 }

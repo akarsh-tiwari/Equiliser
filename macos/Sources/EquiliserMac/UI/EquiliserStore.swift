@@ -148,6 +148,18 @@ public final class VisualizerModel: ObservableObject {
     @Published public var frame: VisualizerFrame = VisualizerFrame()
 }
 
+private struct CurveRevertSnapshot: Equatable {
+    let activePresetId: String
+    let isModifiedFromPreset: Bool
+    let bands: [EqBandConfig]
+    let preampDb: Double
+    let autoPreamp: Bool
+    let bassBoostPercent: Double
+    let virtualizerPercent: Double
+    let autoEqProfileId: String?
+    let nightModeEnabled: Bool
+}
+
 @MainActor
 public final class EquiliserStore: ObservableObject {
 
@@ -155,8 +167,10 @@ public final class EquiliserStore: ObservableObject {
     @Published public private(set) var connectedOutput: ConnectedMacOutput = ConnectedMacOutput()
     public let visualizerModel = VisualizerModel()
     @Published public var selectedBandIndex: Int = 1
+    @Published public var workspaceTab: StudioWorkspaceTab = .all
     @Published public var bannerMessage: String?
     @Published public private(set) var isPlayingReferenceFile: Bool = false
+    @Published public private(set) var isPlayingOnboardingSample: Bool = false
     @Published public private(set) var isSystemLoopbackActive: Bool = false
     @Published public private(set) var isAutoIdleSleeping: Bool = false
     @Published public private(set) var isAppNapActive: Bool = true
@@ -165,16 +179,50 @@ public final class EquiliserStore: ObservableObject {
     @Published public private(set) var activeAudioProcesses: [AudioAppProcessInfo] = []
     @Published public private(set) var physicalOutputOptions: [(uid: String, name: String)] = []
     @Published public private(set) var adaptiveModeLabel: String = "Studio Reference Baseline"
-    @Published public private(set) var adaptiveBandOffsetsDb: [Double] = Array(repeating: 0.0, count: 10)
+
+    // Automation & Live Context Status
+    @Published public private(set) var isCallClarityActive: Bool = false
+    @Published public private(set) var activeCallAppName: String? = nil
+    @Published public private(set) var isBluetoothAutoPresetActive: Bool = false
+    @Published public private(set) var activePerAppProfileBanner: String? = nil
+
+    // Sleep Timer State (15 / 30 / 60 / Custom min with 15s smooth fade-out)
+    @Published public private(set) var sleepRemainingSeconds: Int = 0
+    @Published public private(set) var sleepTotalSeconds: Int = 0
+    @Published public private(set) var isSleepFadingOut: Bool = false
+
+    // Community Presets Hub State
+    @Published public private(set) var communityPresets: [CommunityPresetItem] = []
+    @Published public private(set) var isCommunityFromLiveNetwork: Bool = false
+    @Published public private(set) var communityUpdatedAt: String = "2026-12-08"
+
+    // Modals & Engagement Prompts
     @Published public var showSetupGuideSheet: Bool = false
     @Published public var setupGuideHighlightPermission: Bool = false
+    @Published public var showOnboardingModal: Bool = false
+    @Published public var showWhatsNewModal: Bool = false
+    @Published public var showRatingBanner: Bool = false
+    @Published public var showVolumeBoostWarningAlert: Bool = false
+
+    private var pendingVolumeBoostPercent: Double = 100.0
+    private var preBluetoothSnapshot: CurveRevertSnapshot? = nil
+    private var prePerAppSnapshot: CurveRevertSnapshot? = nil
+    private var currentForegroundBoundAppId: String? = nil
+    private var callReleaseCounter: Int = 0
 
     private var audioEngine: CoreAudioSystemEngine!
     private let hotkeyManager = GlobalHotkeyManager()
+    private let communityService = MacCommunityPresetService()
+    public let engagementManager = MacEngagementManager()
+
     private var displayTimer: Timer?
-    private var currentTimerMode: Int = 0 // 0=off, 1=15Hz visual, 2=4Hz auto-only, 3=1Hz silent sleep probe
+    private var automationMonitorTimer: Timer?
+    private var sleepTimer: Timer?
+    private var sleepEndDate: Date? = nil
+    private var currentTimerMode: Int = 0
     private var isDisplayAwake: Bool = true
     private let configFileURL: URL
+
     private var autoEmaSub: Float = 0.20
     private var autoEmaMidBass: Float = 0.20
     private var autoEmaVocal: Float = 0.22
@@ -184,7 +232,6 @@ public final class EquiliserStore: ObservableObject {
     private var autoEmaCrest: Float = 0.30
     private var autoEmaCentroid: Float = 0.45
     private var autoInitialized: Bool = false
-    private var adaptiveCommittedOffsets: [Double] = Array(repeating: 0.0, count: 10)
     private var autoTickCounter: Int = 0
     private var silentLoopbackFrameCount: Int = 0
     private var pendingAutoPresetId: String?
@@ -194,18 +241,27 @@ public final class EquiliserStore: ObservableObject {
         MacThemeTokens.resolve(config)
     }
 
+    public func tr(_ key: String) -> String {
+        MacL10n.tr(key, language: config.appLanguage)
+    }
+
     public var allPresets: [EqPreset] {
         MacBuiltInPresets.all + config.customPresets
     }
 
     public var activePreset: EqPreset? {
-        MacBuiltInPresets.findById(config.activePresetId)
+        if isCallClarityActive {
+            return MacBuiltInPresets.findById("call_voice_clarity")
+        }
+        return MacBuiltInPresets.findById(config.activePresetId)
             ?? config.customPresets.first { $0.id == config.activePresetId }
     }
 
-    /// Bands shown in the Frequency Response graph & sliders.
     public var displayBands: [EqBandConfig] {
-        config.bands
+        if isCallClarityActive, let callPreset = MacBuiltInPresets.findById("call_voice_clarity") {
+            return callPreset.bands
+        }
+        return config.bands
     }
 
     public var effectivePreampDb: Double {
@@ -213,7 +269,7 @@ public final class EquiliserStore: ObservableObject {
             manualPreampDb: config.preampDb,
             autoPreamp: config.autoPreamp,
             bands: displayBands,
-            bassBoostPercent: config.bassBoostPercent,
+            bassBoostPercent: isCallClarityActive ? 0.0 : config.bassBoostPercent,
             autoEqProfileId: config.autoEqProfileId
         )
     }
@@ -221,7 +277,7 @@ public final class EquiliserStore: ObservableObject {
     public var maxBoostDb: Double {
         BiquadTransferMath.maxPositivePeakDb(
             bands: displayBands,
-            bassBoostPercent: config.bassBoostPercent,
+            bassBoostPercent: isCallClarityActive ? 0.0 : config.bassBoostPercent,
             autoEqProfileId: config.autoEqProfileId
         )
     }
@@ -230,20 +286,38 @@ public final class EquiliserStore: ObservableObject {
         effectivePreampDb + maxBoostDb
     }
 
+    public var sleepFormattedRemaining: String {
+        guard sleepRemainingSeconds > 0 else { return tr("sleep_off") }
+        let hrs = sleepRemainingSeconds / 3600
+        let mins = (sleepRemainingSeconds % 3600) / 60
+        let secs = sleepRemainingSeconds % 60
+        if hrs > 0 {
+            return String(format: "%d:%02d:%02d", hrs, mins, secs)
+        }
+        return String(format: "%02d:%02d", mins, secs)
+    }
+
     public init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         let folder = appSupport.appendingPathComponent("EquiliserDSP", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.configFileURL = folder.appendingPathComponent("config_v2_3.json")
-        let legacyFileURL = folder.appendingPathComponent("config_v2_2.json")
+        self.configFileURL = folder.appendingPathComponent("config_v3.json")
+        let v23URL = folder.appendingPathComponent("config_v2_3.json")
+        let v22URL = folder.appendingPathComponent("config_v2_2.json")
 
         if let data = try? Data(contentsOf: configFileURL),
            let decoded = try? JSONDecoder().decode(PersistedDspConfig.self, from: data) {
             self.config = Self.sanitized(decoded)
-        } else if let legacyData = try? Data(contentsOf: legacyFileURL),
-                  var migrated = try? JSONDecoder().decode(PersistedDspConfig.self, from: legacyData) {
+        } else if let v23Data = try? Data(contentsOf: v23URL),
+                  var migrated = try? JSONDecoder().decode(PersistedDspConfig.self, from: v23Data) {
             migrated.permanentBackgroundMode = true
+            migrated.idleAutoSuspendMinutes = 15
+            self.config = Self.sanitized(migrated)
+        } else if let v22Data = try? Data(contentsOf: v22URL),
+                  var migrated = try? JSONDecoder().decode(PersistedDspConfig.self, from: v22Data) {
+            migrated.permanentBackgroundMode = true
+            migrated.idleAutoSuspendMinutes = 15
             self.config = Self.sanitized(migrated)
         } else {
             let m4Preset = MacBuiltInPresets.findById("m4_air_speakers_master") ?? MacBuiltInPresets.all[0]
@@ -265,6 +339,11 @@ public final class EquiliserStore: ObservableObject {
             }
         }
 
+        _ = engagementManager.recordSessionLaunch()
+        let initialCommunity = communityService.loadCachedOrBundled()
+        self.communityPresets = initialCommunity.presets
+        self.communityUpdatedAt = initialCommunity.updatedAt
+
         self.audioEngine = CoreAudioSystemEngine { [weak self] newOutput in
             Task { @MainActor in
                 self?.handleOutputRouteChange(newOutput)
@@ -285,6 +364,7 @@ public final class EquiliserStore: ObservableObject {
             Task { @MainActor in
                 guard let self = self else { return }
                 self.activeAudioProcesses = self.audioEngine.listActiveAudioProcesses()
+                self.evaluateCallClarityAndPerAppProfiles()
             }
         }
         self.audioEngine.onTapHealthFailure = { [weak self] message in
@@ -300,9 +380,7 @@ public final class EquiliserStore: ObservableObject {
         self.audioEngine.onAudioCapturePermissionRequired = { [weak self] in
             Task { @MainActor in
                 guard let self = self else { return }
-                // Non-blocking hint: do not shut down running DSP or hijack the screen with a red modal,
-                // because paused browsers/apps can emit silent frames while permission is already granted.
-                self.bannerMessage = "DSP waiting for live audio — if Mac sound is silent, enable 'System Audio Recording Only' & relaunch Equiliser DSP."
+                self.bannerMessage = "DSP waiting for live audio — if Mac sound is silent, enable 'System Audio Recording Only' & relaunch Equiliser Pro."
             }
         }
         self.audioEngine.onActiveAudioSignalConfirmed = { [weak self] in
@@ -323,12 +401,21 @@ public final class EquiliserStore: ObservableObject {
         if config.autoGenrePresetMode {
             self.adaptiveModeLabel = "Auto • Listening..."
         }
-        audioEngine.syncParameters(config)
+        syncEffectiveEngineParameters()
         registerHotkeys()
+        startAutomationMonitor()
         reconcileDisplayTimer()
-        if !config.hasCompletedOnboarding {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                self?.showSetupGuideSheet = true
+        refreshCommunityPresets()
+
+        // First-install 3-step onboarding vs Update Version 3 What's New vs Delayed 3d/5-session Rating
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self else { return }
+            if !self.config.hasCompletedOnboarding {
+                self.showOnboardingModal = true
+            } else if self.engagementManager.shouldShowWhatsNewForVersion3(hasCompletedOnboarding: true) {
+                self.showWhatsNewModal = true
+            } else if self.engagementManager.shouldShowRatingPrompt(hasCompletedOnboarding: true) {
+                self.showRatingBanner = true
             }
         }
     }
@@ -345,9 +432,10 @@ public final class EquiliserStore: ObservableObject {
             }
         }
         copy.activePresetId = MacBuiltInPresets.resolveCanonicalId(copy.activePresetId)
+        copy.idleAutoSuspendMinutes = min(max(copy.idleAutoSuspendMinutes, 1), 120)
         copy.visualizerSensitivity = min(max(copy.visualizerSensitivity, 0.4), 2.5)
         copy.visualizerSmoothing = min(max(copy.visualizerSmoothing, 0.15), 0.85)
-        copy.edgeThicknessDp = min(max(copy.edgeThicknessDp, 1.5), 6.0)
+        copy.edgeThicknessDp = min(max(copy.edgeThicknessDp, 1.5), 14.0)
         copy.edgeGlowBlurDp = min(max(copy.edgeGlowBlurDp, 0.0), 24.0)
         copy.edgeOpacity = min(max(copy.edgeOpacity, 0.15), 1.0)
         copy.edgeSpeed = min(max(copy.edgeSpeed, 0.3), 2.5)
@@ -355,7 +443,11 @@ public final class EquiliserStore: ObservableObject {
         copy.binauralSurroundIntensityPercent = min(max(copy.binauralSurroundIntensityPercent, 0.0), 100.0)
         copy.subBassPunchPercent = min(max(copy.subBassPunchPercent, 0.0), 100.0)
         copy.fidelityEnhancerPercent = min(max(copy.fidelityEnhancerPercent, 0.0), 100.0)
-        // Strip stale private tap UIDs saved by earlier runs from perAppRules
+        copy.karaokeVocalCutPercent = min(max(copy.karaokeVocalCutPercent, 0.0), 100.0)
+        copy.volumeBoostPercent = min(max(copy.volumeBoostPercent, 100.0), 200.0)
+        if copy.volumeBoostPercent > 100.5 {
+            copy.limiterEnabled = true
+        }
         var cleanedRules: [String: PerAppAudioRule] = [:]
         for (k, var rule) in copy.perAppRules {
             if let uid = rule.outputDeviceUID, uid.hasPrefix("com.equiliser.dsp.mac.tap.") {
@@ -374,12 +466,31 @@ public final class EquiliserStore: ObservableObject {
         return copy
     }
 
+    private func buildEngineConfig(from base: PersistedDspConfig) -> PersistedDspConfig {
+        var effective = base
+        if isCallClarityActive, let callPreset = MacBuiltInPresets.findById("call_voice_clarity") {
+            effective.bands = callPreset.bands
+            effective.bassBoostPercent = 0.0
+            effective.virtualizerPercent = 0.0
+            effective.karaokeEnabled = false
+            effective.orbit3dEnabled = false
+            effective.nightModeEnabled = true
+            effective.limiterEnabled = true
+            effective.stageMode = .PRE_EQ_ONLY
+        }
+        return effective
+    }
+
+    private func syncEffectiveEngineParameters() {
+        audioEngine.syncParameters(buildEngineConfig(from: config))
+    }
+
     private func persistAndSync(_ mutate: (inout PersistedDspConfig) -> Void) {
         var next = config
         mutate(&next)
         next = Self.sanitized(next)
         let devKey = connectedOutput.deviceName
-        if !devKey.isEmpty && !connectedOutput.isVirtualLoopback {
+        if !devKey.isEmpty && !connectedOutput.isVirtualLoopback && !isBluetoothAutoPresetActive {
             next.deviceProfileMemory[devKey] = DeviceAudioMemory(
                 deviceKey: devKey,
                 activePresetId: next.activePresetId,
@@ -400,16 +511,434 @@ public final class EquiliserStore: ObservableObject {
         }
         guard next != config else { return }
         config = next
-        audioEngine.syncParameters(next)
+        syncEffectiveEngineParameters()
         reconcileDisplayTimer()
+        writeConfigToDisk(next)
+    }
 
-        let url = configFileURL
+    private func writeConfigToDisk(_ cfg: PersistedDspConfig) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let encoded = try? encoder.encode(next) {
-            try? encoded.write(to: url, options: .atomic)
+        if let encoded = try? encoder.encode(cfg) {
+            try? encoded.write(to: configFileURL, options: .atomic)
         }
     }
+
+    // MARK: - Background Automation Monitor (Call Clarity & Per-App EQ)
+
+    private func startAutomationMonitor() {
+        automationMonitorTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.evaluateCallClarityAndPerAppProfiles()
+            }
+        }
+        timer.tolerance = 0.6
+        automationMonitorTimer = timer
+    }
+
+    private func evaluateCallClarityAndPerAppProfiles() {
+        guard config.dspEnabled else {
+            if isCallClarityActive {
+                isCallClarityActive = false
+                activeCallAppName = nil
+                syncEffectiveEngineParameters()
+            }
+            return
+        }
+
+        let procs = audioEngine.listActiveAudioProcesses()
+        if procs != activeAudioProcesses {
+            activeAudioProcesses = procs
+        }
+
+        // 1. Auto Call Clarity (Zoom, FaceTime, Meet, Teams, Discord, VoIP)
+        let shouldForceCall = config.callClarityMode == .alwaysOn
+        let detectedCallProc = (config.callClarityMode == .autoVoip)
+            ? audioEngine.detectActiveCallProcess(from: procs)
+            : nil
+
+        if shouldForceCall || detectedCallProc != nil {
+            callReleaseCounter = 0
+            let nextApp = detectedCallProc?.name ?? (shouldForceCall ? "Voice Boost" : "Call")
+            if !isCallClarityActive || activeCallAppName != nextApp {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    isCallClarityActive = true
+                    activeCallAppName = nextApp
+                }
+                syncEffectiveEngineParameters()
+                bannerMessage = "Call Clarity ON (\(nextApp)) — 1–4 kHz Speech Boost • 150ms Crossfade"
+            }
+            return
+        } else if isCallClarityActive {
+            callReleaseCounter += 1
+            if callReleaseCounter >= 2 || config.callClarityMode == .off {
+                callReleaseCounter = 0
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    isCallClarityActive = false
+                    activeCallAppName = nil
+                }
+                syncEffectiveEngineParameters()
+                bannerMessage = "Call ended — restored '\(activePreset?.name ?? "Music EQ")' over 150ms crossfade"
+            }
+            return
+        }
+
+        // 2. Per-App EQ Auto-Profile Switching (Spotify, Apple Music, Safari, Chrome, VLC, etc.)
+        guard config.perAppAutoProfileSwitch else {
+            activePerAppProfileBanner = nil
+            return
+        }
+
+        let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let playingBound = procs.filter { proc in
+            proc.isRunningOutput && config.perAppRules[proc.bundleId]?.eqPresetId != nil
+        }
+        let chosenProc = playingBound.first(where: { $0.bundleId == frontBundle }) ?? playingBound.first
+
+        if let proc = chosenProc,
+           let presetId = config.perAppRules[proc.bundleId]?.eqPresetId,
+           let targetPreset = MacBuiltInPresets.findById(presetId) ?? config.customPresets.first(where: { $0.id == presetId }) {
+            activePerAppProfileBanner = "\(proc.name) • \(targetPreset.name)"
+            if currentForegroundBoundAppId != proc.bundleId {
+                if prePerAppSnapshot == nil {
+                    prePerAppSnapshot = captureCurrentSnapshot()
+                }
+                currentForegroundBoundAppId = proc.bundleId
+                if config.activePresetId != targetPreset.id {
+                    applyPresetCurveInternal(targetPreset, disableAutoMode: false)
+                    bannerMessage = "Per-App EQ: '\(targetPreset.name)' for \(proc.name)"
+                }
+            }
+        } else if currentForegroundBoundAppId != nil {
+            currentForegroundBoundAppId = nil
+            activePerAppProfileBanner = nil
+            if let snap = prePerAppSnapshot {
+                prePerAppSnapshot = nil
+                restoreSnapshot(snap)
+            }
+        }
+    }
+
+    private func captureCurrentSnapshot() -> CurveRevertSnapshot {
+        CurveRevertSnapshot(
+            activePresetId: config.activePresetId,
+            isModifiedFromPreset: config.isModifiedFromPreset,
+            bands: config.bands,
+            preampDb: config.preampDb,
+            autoPreamp: config.autoPreamp,
+            bassBoostPercent: config.bassBoostPercent,
+            virtualizerPercent: config.virtualizerPercent,
+            autoEqProfileId: config.autoEqProfileId,
+            nightModeEnabled: config.nightModeEnabled
+        )
+    }
+
+    private func restoreSnapshot(_ snap: CurveRevertSnapshot) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            persistAndSync { cfg in
+                cfg.activePresetId = snap.activePresetId
+                cfg.isModifiedFromPreset = snap.isModifiedFromPreset
+                cfg.bands = snap.bands
+                cfg.preampDb = snap.preampDb
+                cfg.autoPreamp = snap.autoPreamp
+                cfg.bassBoostPercent = snap.bassBoostPercent
+                cfg.virtualizerPercent = snap.virtualizerPercent
+                cfg.autoEqProfileId = snap.autoEqProfileId
+                cfg.nightModeEnabled = snap.nightModeEnabled
+            }
+        }
+    }
+
+    private func applyPresetCurveInternal(_ preset: EqPreset, disableAutoMode: Bool) {
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            persistAndSync { cfg in
+                cfg.activePresetId = preset.id
+                if disableAutoMode {
+                    cfg.autoGenrePresetMode = false
+                }
+                cfg.isModifiedFromPreset = false
+                cfg.bands = preset.bands.map { $0.clamped() }
+                cfg.preampDb = preset.preampDb
+                cfg.autoPreamp = preset.autoPreamp
+                cfg.bassBoostPercent = preset.bassBoostPercent
+                cfg.virtualizerPercent = preset.virtualizerPercent
+                cfg.limiterEnabled = preset.limiterEnabled || cfg.volumeBoostPercent > 100.5
+                cfg.stageMode = preset.stageMode
+            }
+        }
+    }
+
+    // MARK: - Bluetooth Auto-Preset & Output Route Handling
+
+    private func normalizeBluetoothKey(_ output: ConnectedMacOutput) -> String {
+        let uid = output.deviceUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uid.isEmpty && uid != "BuiltInSpeakerDevice" {
+            return uid
+        }
+        return output.deviceName.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private func handleOutputRouteChange(_ output: ConnectedMacOutput) {
+        let previousOutput = connectedOutput
+        connectedOutput = output
+        availableDevices = audioEngine.listAudioDevices()
+        physicalOutputOptions = audioEngine.listPhysicalOutputDevices()
+        guard !output.isVirtualLoopback else { return }
+
+        let routeChanged = previousOutput.deviceName != output.deviceName || previousOutput.profile != output.profile
+        guard routeChanged else { return }
+
+        // 1. Bluetooth Headphones Connected -> Apply Linked Bluetooth Preset & AutoEQ
+        if output.profile == .BLUETOOTH && config.bluetoothAutoPresetEnabled {
+            if previousOutput.profile != .BLUETOOTH {
+                preBluetoothSnapshot = captureCurrentSnapshot()
+            }
+            let btKey = normalizeBluetoothKey(output)
+            let nameKey = output.deviceName.lowercased().filter { $0.isLetter || $0.isNumber }
+            if let binding = config.bluetoothPresetBindings[btKey] ?? config.bluetoothPresetBindings[nameKey] {
+                isBluetoothAutoPresetActive = true
+                if let preset = MacBuiltInPresets.findById(binding.presetId)
+                    ?? config.customPresets.first(where: { $0.id == binding.presetId }) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                        persistAndSync { cfg in
+                            cfg.activePresetId = preset.id
+                            cfg.bands = preset.bands.map { $0.clamped() }
+                            cfg.preampDb = preset.preampDb
+                            cfg.autoPreamp = preset.autoPreamp
+                            cfg.bassBoostPercent = preset.bassBoostPercent
+                            cfg.virtualizerPercent = preset.virtualizerPercent
+                            cfg.autoEqProfileId = binding.autoEqProfileId
+                            cfg.isModifiedFromPreset = false
+                        }
+                    }
+                    bannerMessage = "Bluetooth Auto-Preset: '\(preset.name)' applied for \(output.deviceName)"
+                    return
+                }
+            }
+
+            // Auto-match from 50-profile AutoEqDatabase if headphone model is recognized
+            if let suggestedAutoEq = AutoEqDatabase.suggestForDeviceName(output.deviceName) {
+                isBluetoothAutoPresetActive = true
+                let btPresetId = config.devicePresetMap[MacOutputProfile.BLUETOOTH.rawValue] ?? "harman_ie_tws"
+                let btPreset = MacBuiltInPresets.findById(btPresetId) ?? MacBuiltInPresets.all[0]
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    persistAndSync { cfg in
+                        cfg.autoEqProfileId = suggestedAutoEq.id
+                        cfg.activePresetId = btPreset.id
+                        cfg.bands = btPreset.bands
+                        cfg.bassBoostPercent = btPreset.bassBoostPercent
+                        cfg.virtualizerPercent = btPreset.virtualizerPercent
+                        cfg.isModifiedFromPreset = false
+                    }
+                }
+                bannerMessage = "Bluetooth Auto-Calibrated: \(suggestedAutoEq.displayName) + \(btPreset.name)"
+                return
+            }
+        }
+
+        // 2. Bluetooth Headphones Disconnected -> Revert to Pre-Bluetooth Curve
+        if previousOutput.profile == .BLUETOOTH && output.profile != .BLUETOOTH {
+            isBluetoothAutoPresetActive = false
+            if let snap = preBluetoothSnapshot {
+                preBluetoothSnapshot = nil
+                restoreSnapshot(snap)
+                bannerMessage = "Bluetooth disconnected — reverted to '\(activePreset?.name ?? "Speaker Profile")'"
+                return
+            }
+        }
+
+        if config.autoGenrePresetMode {
+            resetAdaptiveToStudioBaseline()
+            return
+        }
+        guard config.autoDeviceSwitch else { return }
+
+        if let memory = config.deviceProfileMemory[output.deviceName] {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                persistAndSync { cfg in
+                    cfg.activePresetId = memory.activePresetId
+                    cfg.bands = memory.bands
+                    cfg.preampDb = memory.preampDb
+                    cfg.autoPreamp = memory.autoPreamp
+                    cfg.bassBoostPercent = memory.bassBoostPercent
+                    cfg.virtualizerPercent = memory.virtualizerPercent
+                    cfg.autoEqProfileId = memory.autoEqProfileId
+                    cfg.binaural3dEnabled = memory.binaural3dEnabled
+                    cfg.binauralRoomSizePercent = memory.binauralRoomSizePercent
+                    cfg.binauralSurroundIntensityPercent = memory.binauralSurroundIntensityPercent
+                    cfg.subBassPunchPercent = memory.subBassPunchPercent
+                    cfg.fidelityEnhancerPercent = memory.fidelityEnhancerPercent
+                    cfg.nightModeEnabled = memory.nightModeEnabled
+                    cfg.orbit3dEnabled = memory.orbit3dEnabled
+                }
+            }
+            bannerMessage = "Restored saved profile for \(output.deviceName)"
+            return
+        }
+
+        persistAndSync { cfg in
+            cfg.autoEqProfileId = nil
+        }
+        let targetId = config.devicePresetMap[output.profile.rawValue] ?? output.profile.defaultPresetId
+        selectPreset(targetId)
+        bannerMessage = "Switched to '\(activePreset?.name ?? targetId)' for \(output.deviceName)"
+    }
+
+    public func setBluetoothAutoPresetEnabled(_ enabled: Bool) {
+        persistAndSync { $0.bluetoothAutoPresetEnabled = enabled }
+    }
+
+    public func bindCurrentToConnectedBluetoothDevice() {
+        let key = normalizeBluetoothKey(connectedOutput)
+        let devName = connectedOutput.profile == .BLUETOOTH ? connectedOutput.deviceName : "\(connectedOutput.deviceName) (BT)"
+        let binding = BluetoothDeviceBinding(
+            deviceKey: key,
+            deviceName: devName,
+            presetId: config.activePresetId,
+            autoEqProfileId: config.autoEqProfileId
+        )
+        persistAndSync { cfg in
+            cfg.bluetoothPresetBindings[key] = binding
+            cfg.bluetoothAutoPresetEnabled = true
+        }
+        if connectedOutput.profile == .BLUETOOTH {
+            isBluetoothAutoPresetActive = true
+        }
+        bannerMessage = "Linked '\(activePreset?.name ?? config.activePresetId)' to \(devName)"
+    }
+
+    public func removeBluetoothBinding(key: String) {
+        persistAndSync { cfg in
+            cfg.bluetoothPresetBindings.removeValue(forKey: key)
+        }
+    }
+
+    // MARK: - Sleep Timer (15 / 30 / 60 / Custom Min + 15s Smooth Fade-Out)
+
+    public func startSleepTimer(minutes: Int) {
+        let clampedMin = min(max(minutes, 1), 720)
+        let totalSec = clampedMin * 60
+        sleepTimer?.invalidate()
+        sleepTotalSeconds = totalSec
+        sleepRemainingSeconds = totalSec
+        isSleepFadingOut = false
+        sleepEndDate = Date().addingTimeInterval(TimeInterval(totalSec))
+        audioEngine.setSleepFadeMultiplier(1.0)
+
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleSleepTimerTick()
+            }
+        }
+        bannerMessage = "Sleep Timer started (\(clampedMin) min • 15s smooth fade-out)"
+    }
+
+    public func extendSleepTimerFiveMinutes() {
+        guard let currentEnd = sleepEndDate else {
+            startSleepTimer(minutes: 15)
+            return
+        }
+        let nextEnd = currentEnd.addingTimeInterval(5 * 60)
+        sleepEndDate = nextEnd
+        sleepTotalSeconds += 5 * 60
+        isSleepFadingOut = false
+        audioEngine.setSleepFadeMultiplier(1.0)
+        handleSleepTimerTick()
+    }
+
+    public func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepEndDate = nil
+        sleepRemainingSeconds = 0
+        sleepTotalSeconds = 0
+        isSleepFadingOut = false
+        audioEngine.setSleepFadeMultiplier(1.0)
+        bannerMessage = "Sleep Timer cancelled"
+    }
+
+    private func handleSleepTimerTick() {
+        guard let end = sleepEndDate else {
+            cancelSleepTimer()
+            return
+        }
+        let remExact = end.timeIntervalSinceNow
+        if remExact <= 0.05 {
+            sleepTimer?.invalidate()
+            sleepTimer = nil
+            sleepEndDate = nil
+            sleepRemainingSeconds = 0
+            sleepTotalSeconds = 0
+            isSleepFadingOut = false
+            if isPlayingReferenceFile {
+                audioEngine.stopPlayback()
+                isPlayingReferenceFile = false
+            }
+            setDspEnabled(false)
+            audioEngine.setSleepFadeMultiplier(1.0)
+            bannerMessage = "Sleep Timer finished — DSP faded out smoothly over 15s"
+            return
+        }
+
+        sleepRemainingSeconds = Int(ceil(remExact))
+        if remExact <= DspConstants.sleepFadeOutDurationSec {
+            isSleepFadingOut = true
+            let fadeGain = min(max(remExact / DspConstants.sleepFadeOutDurationSec, 0.0), 1.0)
+            audioEngine.setSleepFadeMultiplier(fadeGain)
+        } else {
+            isSleepFadingOut = false
+            audioEngine.setSleepFadeMultiplier(1.0)
+        }
+    }
+
+    // MARK: - Karaoke Vocal Remover & Safe Volume Booster
+
+    public func setKaraokeEnabled(_ enabled: Bool) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            persistAndSync { $0.karaokeEnabled = enabled }
+        }
+        bannerMessage = enabled
+            ? "Karaoke / Vocal Remover ON (300 Hz – 3.5 kHz center vocals attenuated)"
+            : "Karaoke / Vocal Remover OFF"
+    }
+
+    public func setKaraokeVocalCutPercent(_ percent: Double) {
+        persistAndSync { $0.karaokeVocalCutPercent = min(max(percent, 0.0), 100.0) }
+    }
+
+    public func requestVolumeBoost(_ percent: Double) {
+        let clamped = min(max(percent, 100.0), 200.0)
+        if clamped > 100.5 && !config.volumeBoostWarningAccepted {
+            pendingVolumeBoostPercent = clamped
+            showVolumeBoostWarningAlert = true
+            return
+        }
+        persistAndSync { cfg in
+            cfg.volumeBoostPercent = clamped
+            if clamped > 100.5 {
+                cfg.limiterEnabled = true
+            }
+        }
+    }
+
+    public func acceptVolumeBoostWarning() {
+        showVolumeBoostWarningAlert = false
+        let target = max(pendingVolumeBoostPercent, 115.0)
+        persistAndSync { cfg in
+            cfg.volumeBoostWarningAccepted = true
+            cfg.volumeBoostPercent = min(max(target, 100.0), 200.0)
+            cfg.limiterEnabled = true
+        }
+        bannerMessage = "Safe Volume Booster active (-0.1 dBFS Lookahead Limiter engaged)"
+    }
+
+    public func cancelVolumeBoostWarning() {
+        showVolumeBoostWarningAlert = false
+        pendingVolumeBoostPercent = 100.0
+    }
+
+    // MARK: - Display & Smart Auto Scheduler
 
     public func setDisplayAwake(_ awake: Bool) {
         guard isDisplayAwake != awake else { return }
@@ -424,7 +953,6 @@ public final class EquiliserStore: ObservableObject {
         reconcileDisplayTimer()
     }
 
-    /// Adaptive UI and DSP telemetry timer scheduler.
     private func reconcileDisplayTimer() {
         let audioSourceRunning = isPlayingReferenceFile || (isSystemLoopbackActive && !isAutoIdleSleeping)
         let hasVisibleWindow = isDisplayAwake && NSApp.windows.contains {
@@ -469,8 +997,8 @@ public final class EquiliserStore: ObservableObject {
         let tolerance: TimeInterval
         switch desiredMode {
         case 1:
-            interval = 1.0 / 12.0
-            tolerance = 0.03
+            interval = 1.0 / 15.0
+            tolerance = 0.02
         case 2:
             interval = 1.0
             tolerance = 0.35
@@ -502,7 +1030,7 @@ public final class EquiliserStore: ObservableObject {
             (hasVisibleWindow && (config.visualizerEnabled || config.edgeLightingEnabled)) ||
             (config.edgeLightingEnabled && config.edgeOverlayOverOtherApps)
         )
-        let needsAutoAdaptive = config.dspEnabled && config.autoGenrePresetMode
+        let needsAutoAdaptive = config.dspEnabled && config.autoGenrePresetMode && !isCallClarityActive
 
         if currentTimerMode == 3 {
             if audioEngine.kernel.isAudioCurrentlyActive() {
@@ -526,7 +1054,7 @@ public final class EquiliserStore: ObservableObject {
             visualizerModel.frame = VisualizerFrame()
         }
 
-        let shouldRunAutoStep = needsAutoAdaptive && (currentTimerMode == 2 || autoTickCounter % 10 == 0)
+        let shouldRunAutoStep = needsAutoAdaptive && (currentTimerMode == 2 || autoTickCounter % 12 == 0)
         if shouldRunAutoStep {
             if isActiveAudio {
                 let preFeatures = audioEngine.kernel.snapshotPreEqFeatures()
@@ -544,7 +1072,6 @@ public final class EquiliserStore: ObservableObject {
                     visualizerModel.frame = VisualizerFrame()
                     audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: false)
                 }
-                // Drop down to 1 Hz zero-FFT standby probe until audio resumes
                 reconcileDisplayTimer()
             }
         } else {
@@ -553,7 +1080,6 @@ public final class EquiliserStore: ObservableObject {
                 isAppNapActive = false
                 audioEngine.enforceStrictAppNapWhenSilent(isAudioSignalActive: true)
             }
-            // Dynamically switch between 15 Hz visual and 4 Hz auto-only if window visibility changed
             let expectedMode = needsUiFrame ? 1 : 2
             if currentTimerMode != expectedMode {
                 reconcileDisplayTimer()
@@ -561,52 +1087,223 @@ public final class EquiliserStore: ObservableObject {
         }
     }
 
-    private func handleOutputRouteChange(_ output: ConnectedMacOutput) {
-        let previousDeviceName = connectedOutput.deviceName
-        let previousProfile = connectedOutput.profile
-        connectedOutput = output
-        availableDevices = audioEngine.listAudioDevices()
-        physicalOutputOptions = audioEngine.listPhysicalOutputDevices()
-        guard !output.isVirtualLoopback else { return }
+    // MARK: - Enhanced Smart Auto Mode (Active App + Output Device + 10-Genre Spectral Classifier)
 
-        if config.autoGenrePresetMode {
-            // Initialize cleanly to Studio Reference Baseline whenever a new audio device connects
-            resetAdaptiveToStudioBaseline(applyToEngine: true)
-            return
-        }
-        guard config.autoDeviceSwitch,
-              previousDeviceName != output.deviceName || previousProfile != output.profile else { return }
-
-        if let memory = config.deviceProfileMemory[output.deviceName] {
-            persistAndSync { cfg in
-                cfg.activePresetId = memory.activePresetId
-                cfg.bands = memory.bands
-                cfg.preampDb = memory.preampDb
-                cfg.autoPreamp = memory.autoPreamp
-                cfg.bassBoostPercent = memory.bassBoostPercent
-                cfg.virtualizerPercent = memory.virtualizerPercent
-                cfg.autoEqProfileId = memory.autoEqProfileId
-                cfg.binaural3dEnabled = memory.binaural3dEnabled
-                cfg.binauralRoomSizePercent = memory.binauralRoomSizePercent
-                cfg.binauralSurroundIntensityPercent = memory.binauralSurroundIntensityPercent
-                cfg.subBassPunchPercent = memory.subBassPunchPercent
-                cfg.fidelityEnhancerPercent = memory.fidelityEnhancerPercent
-                cfg.nightModeEnabled = memory.nightModeEnabled
-                cfg.orbit3dEnabled = memory.orbit3dEnabled
+    public func setAutoGenrePresetMode(_ enabled: Bool) {
+        autoInitialized = false
+        pendingAutoPresetId = nil
+        pendingAutoPresetVotes = 0
+        audioEngine.clearAdaptiveBandOffsets()
+        persistAndSync { $0.autoGenrePresetMode = enabled }
+        if enabled {
+            adaptiveModeLabel = "Auto • \(connectedOutput.profile.displayName)"
+            let features = audioEngine.kernel.snapshotPreEqFeatures()
+            if features.isActive {
+                evaluateAutoAdaptiveEq(from: features)
             }
-            bannerMessage = "Restored saved profile for \(output.deviceName)"
-            return
+        } else {
+            adaptiveModeLabel = activePreset?.name ?? "Manual Preset"
         }
-
-        persistAndSync { cfg in
-            cfg.autoEqProfileId = nil
-        }
-        let targetId = config.devicePresetMap[output.profile.rawValue] ?? output.profile.defaultPresetId
-        selectPreset(targetId)
-        bannerMessage = "Switched to '\(activePreset?.name ?? targetId)' for \(output.deviceName)"
+        bannerMessage = enabled
+            ? "Smart Auto Mode ON — adapts to active app, output device & song (150ms crossfade)"
+            : "Smart Auto Mode OFF — locked to selected preset"
     }
 
-    // MARK: - User Actions & Global Hotkeys
+    private func resetAdaptiveToStudioBaseline() {
+        autoInitialized = false
+        pendingAutoPresetId = nil
+        pendingAutoPresetVotes = 0
+        adaptiveModeLabel = config.autoGenrePresetMode
+            ? "Auto • \(connectedOutput.profile.displayName)"
+            : (activePreset?.name ?? "Manual")
+    }
+
+    private func relaxAdaptiveTowardStudioBaseline() {
+        if config.autoGenrePresetMode && pendingAutoPresetId == nil {
+            let currentName = activePreset?.name ?? "Auto"
+            let nextLabel = "Standby (\(currentName) • \(connectedOutput.profile.displayName))"
+            if adaptiveModeLabel != nextLabel {
+                adaptiveModeLabel = nextLabel
+            }
+        }
+    }
+
+    private func evaluateAutoAdaptiveEq(from features: PreEqAudioFeatures) {
+        guard features.isActive, !isCallClarityActive else {
+            relaxAdaptiveTowardStudioBaseline()
+            return
+        }
+
+        if !autoInitialized {
+            autoEmaSub = features.sub
+            autoEmaMidBass = features.midBass
+            autoEmaVocal = features.vocal
+            autoEmaPresence = features.presence
+            autoEmaAir = features.air
+            autoEmaRms = features.rms
+            autoEmaCrest = features.crest
+            autoEmaCentroid = features.centroid
+            autoInitialized = true
+        } else {
+            let a: Float = 0.36
+            autoEmaSub += a * (features.sub - autoEmaSub)
+            autoEmaMidBass += a * (features.midBass - autoEmaMidBass)
+            autoEmaVocal += a * (features.vocal - autoEmaVocal)
+            autoEmaPresence += a * (features.presence - autoEmaPresence)
+            autoEmaAir += a * (features.air - autoEmaAir)
+            autoEmaRms += a * (features.rms - autoEmaRms)
+            autoEmaCrest += a * (features.crest - autoEmaCrest)
+            autoEmaCentroid += a * (features.centroid - autoEmaCentroid)
+        }
+
+        let targetId = classifySongAndContextPresetId()
+        guard let matchedPreset = MacBuiltInPresets.findById(targetId) else { return }
+
+        if matchedPreset.id == config.activePresetId {
+            pendingAutoPresetId = nil
+            pendingAutoPresetVotes = 0
+            let expectedLabel = "Auto • \(matchedPreset.name) (\(connectedOutput.profile.displayName))"
+            if adaptiveModeLabel != expectedLabel {
+                adaptiveModeLabel = expectedLabel
+            }
+            return
+        }
+
+        if pendingAutoPresetId == matchedPreset.id {
+            pendingAutoPresetVotes += 1
+        } else {
+            pendingAutoPresetId = matchedPreset.id
+            pendingAutoPresetVotes = 1
+        }
+
+        let requiredVotes = (adaptiveModeLabel.contains("Listening") || adaptiveModeLabel.contains("Standby")) ? 1 : 2
+        if pendingAutoPresetVotes >= requiredVotes {
+            pendingAutoPresetId = nil
+            pendingAutoPresetVotes = 0
+            applyAutoDetectedPreset(matchedPreset)
+        }
+    }
+
+    private func classifySongAndContextPresetId() -> String {
+        // 1. Active audio app context awareness (Video/Cinema, Podcasts, Gaming)
+        let playingApps = activeAudioProcesses.filter(\.isRunningOutput)
+        for app in playingApps {
+            let bid = app.bundleId.lowercased()
+            let nm = app.name.lowercased()
+            if bid.contains("vlc") || bid.contains("quicktime") || bid.contains("apple.tv") || bid.contains("iina") {
+                return "dolby_cinema_pro"
+            }
+            if bid.contains("podcasts") || bid.contains("audible") || bid.contains("overcast") {
+                return "podcast_clear_speech"
+            }
+            if bid.contains("steam") || bid.contains("riotgames") || bid.contains("blizzard") || nm.contains("game") {
+                return "competitive_gaming_fps"
+            }
+        }
+
+        // 2. Spectral 10-genre prototype classifier + output device bias
+        let sub = Double(autoEmaSub)
+        let mid = Double(autoEmaMidBass)
+        let voc = Double(autoEmaVocal)
+        let pre = Double(autoEmaPresence)
+        let air = Double(autoEmaAir)
+        let rms = Double(autoEmaRms)
+        let crest = Double(autoEmaCrest)
+
+        let prototypes: [(id: String, target: (Double, Double, Double, Double, Double, Double, Double))] = [
+            ("hip_hop_808_boom",          (0.40, 0.23, 0.16, 0.12, 0.09, 0.56, 0.56)),
+            ("sub_bass_cannon_808",       (0.48, 0.24, 0.11, 0.09, 0.08, 0.55, 0.54)),
+            ("punchy_club_edm",           (0.32, 0.20, 0.14, 0.16, 0.18, 0.60, 0.50)),
+            ("pop_modern_radio",          (0.22, 0.20, 0.25, 0.19, 0.14, 0.52, 0.44)),
+            ("rock_metal_clarity",        (0.11, 0.22, 0.20, 0.30, 0.17, 0.62, 0.48)),
+            ("podcast_clear_speech",      (0.05, 0.14, 0.54, 0.22, 0.05, 0.35, 0.32)),
+            ("classical_orchestral_hall", (0.09, 0.16, 0.25, 0.23, 0.27, 0.32, 0.38)),
+            ("acoustic_ghazal_unplugged", (0.06, 0.15, 0.26, 0.24, 0.29, 0.34, 0.30)),
+            ("bollywood_hindi_vocals",    (0.14, 0.18, 0.30, 0.25, 0.13, 0.48, 0.36)),
+            ("lofi_chill_fletcher",       (0.20, 0.34, 0.28, 0.12, 0.06, 0.22, 0.24)),
+            ("dolby_cinema_pro",          (0.23, 0.18, 0.22, 0.19, 0.18, 0.45, 0.42))
+        ]
+
+        var scores = prototypes.map { entry -> (id: String, score: Double) in
+            let t = entry.target
+            let d2 =
+                2.2 * (sub - t.0) * (sub - t.0) +
+                1.4 * (mid - t.1) * (mid - t.1) +
+                1.8 * (voc - t.2) * (voc - t.2) +
+                1.8 * (pre - t.3) * (pre - t.3) +
+                1.6 * (air - t.4) * (air - t.4) +
+                0.35 * (rms - t.5) * (rms - t.5) +
+                0.35 * (crest - t.6) * (crest - t.6)
+            return (entry.id, -d2)
+        }
+
+        // Device-route acoustic awareness (protect Built-in Speakers from extreme 31 Hz excursion)
+        if connectedOutput.profile == .SPEAKER {
+            if let idx = scores.firstIndex(where: { $0.id == "sub_bass_cannon_808" }) {
+                scores[idx].score -= 0.015
+            }
+        } else if connectedOutput.profile == .USB_DAC {
+            if let idx = scores.firstIndex(where: { $0.id == "classical_orchestral_hall" }) {
+                scores[idx].score += 0.003
+            }
+        }
+
+        if let curIdx = scores.firstIndex(where: { $0.id == config.activePresetId }) {
+            scores[curIdx].score += 0.004
+        }
+
+        return scores.max(by: { $0.score < $1.score })?.id ?? connectedOutput.profile.defaultPresetId
+    }
+
+    private func applyAutoDetectedPreset(_ preset: EqPreset) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            var next = config
+            next.activePresetId = preset.id
+            next.autoGenrePresetMode = true
+            next.isModifiedFromPreset = false
+            next.bands = preset.bands.map { $0.clamped() }
+            next.preampDb = preset.preampDb
+            next.autoPreamp = preset.autoPreamp
+            next.bassBoostPercent = connectedOutput.profile == .SPEAKER ? min(preset.bassBoostPercent, 24.0) : preset.bassBoostPercent
+            next.virtualizerPercent = preset.virtualizerPercent
+            next.limiterEnabled = true
+            next.stageMode = preset.stageMode
+            self.config = next
+            self.adaptiveModeLabel = "Auto • \(preset.name) (\(connectedOutput.profile.displayName))"
+            self.syncEffectiveEngineParameters()
+            self.writeConfigToDisk(next)
+        }
+    }
+
+    // MARK: - User Actions, Hotkeys, Presets & Localization
+
+    public func setAppLanguage(_ lang: AppLanguage) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            persistAndSync { $0.appLanguage = lang }
+        }
+    }
+
+    public func toggleAppLanguage() {
+        setAppLanguage(config.appLanguage == .english ? .hindi : .english)
+    }
+
+    public func setCallClarityMode(_ mode: MacCallClarityMode) {
+        persistAndSync { $0.callClarityMode = mode }
+        evaluateCallClarityAndPerAppProfiles()
+    }
+
+    public func setPerAppAutoProfileSwitch(_ enabled: Bool) {
+        persistAndSync { $0.perAppAutoProfileSwitch = enabled }
+        evaluateCallClarityAndPerAppProfiles()
+    }
+
+    public func setIdleAutoSuspendEnabled(_ enabled: Bool) {
+        persistAndSync { $0.idleAutoSuspendEnabled = enabled }
+    }
+
+    public func setIdleAutoSuspendMinutes(_ minutes: Int) {
+        persistAndSync { $0.idleAutoSuspendMinutes = min(max(minutes, 1), 120) }
+    }
 
     private func registerHotkeys() {
         hotkeyManager.register(bindings: config.globalHotkeys) { [weak self] action in
@@ -615,7 +1312,7 @@ public final class EquiliserStore: ObservableObject {
                 switch action {
                 case .toggleBypass:
                     self.setDspEnabled(!self.config.dspEnabled)
-                    self.bannerMessage = self.config.dspEnabled ? "Equiliser DSP Enabled" : "Equiliser Bypassed"
+                    self.bannerMessage = self.config.dspEnabled ? "Equiliser Pro DSP Enabled" : "Equiliser Pro Bypassed"
                 case .toggleSurround:
                     self.setBinaural3dEnabled(!self.config.binaural3dEnabled)
                     self.bannerMessage = self.config.binaural3dEnabled ? "3D Binaural Surround ON" : "3D Binaural Surround OFF"
@@ -643,8 +1340,6 @@ public final class EquiliserStore: ObservableObject {
         bannerMessage = "Preset: \(next.name)"
     }
 
-    // MARK: - Spatial & Harmonic DSP Controls
-
     public func setBinaural3dEnabled(_ enabled: Bool) {
         persistAndSync { $0.binaural3dEnabled = enabled }
     }
@@ -669,12 +1364,12 @@ public final class EquiliserStore: ObservableObject {
         persistAndSync { $0.nightModeEnabled = enabled }
     }
 
-    // MARK: - AutoEQ Calibration & Per-App Mixer
-
     public func selectAutoEqProfile(_ id: String?) {
-        persistAndSync { $0.autoEqProfileId = id }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            persistAndSync { $0.autoEqProfileId = id }
+        }
         if let profile = AutoEqDatabase.profile(forId: id) {
-            bannerMessage = "AutoEQ Calibration: \(profile.displayName)"
+            bannerMessage = "AutoEQ Calibration: \(profile.displayName) (150ms crossfade)"
         } else {
             bannerMessage = "AutoEQ Headphone Calibration Off"
         }
@@ -683,6 +1378,7 @@ public final class EquiliserStore: ObservableObject {
     public func refreshAudioProcesses() {
         activeAudioProcesses = audioEngine.listActiveAudioProcesses()
         physicalOutputOptions = audioEngine.listPhysicalOutputDevices()
+        evaluateCallClarityAndPerAppProfiles()
     }
 
     public func updatePerAppRule(
@@ -704,10 +1400,13 @@ public final class EquiliserStore: ObservableObject {
             if let by = bypassEq { rule.bypassEq = by }
             cfg.perAppRules[bundleId] = rule
         }
+        evaluateCallClarityAndPerAppProfiles()
     }
 
     public func setDspEnabled(_ enabled: Bool) {
-        persistAndSync { $0.dspEnabled = enabled }
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+            persistAndSync { $0.dspEnabled = enabled }
+        }
     }
 
     public func setKeepAliveInMenuBar(_ enabled: Bool) {
@@ -717,8 +1416,8 @@ public final class EquiliserStore: ObservableObject {
             NSApp.setActivationPolicy(.regular)
         }
         bannerMessage = enabled
-            ? "Menu Bar Mode ON (closing window hides Dock icon & keeps DSP active in Menu Bar)"
-            : "Auto-Quit on Window Close ON • Zero background processes"
+            ? "Menu Bar Persistence ON (closing window hides Dock icon & keeps DSP active)"
+            : "Auto-Quit on Window Close ON"
     }
 
     public func setLaunchAtLogin(_ enabled: Bool) {
@@ -736,13 +1435,15 @@ public final class EquiliserStore: ObservableObject {
                     : "Launch at Login disabled"
             } catch {
                 persistAndSync { $0.launchAtLogin = enabled }
-                bannerMessage = "Launch at Login preference saved (install .app via install_m4_mac.sh to register with macOS Login Items)"
+                bannerMessage = "Launch at Login preference saved (install .app in /Applications to register)"
             }
         }
     }
 
     public func setBackgroundTheme(_ theme: AppBackgroundTheme) {
-        persistAndSync { $0.backgroundTheme = theme }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            persistAndSync { $0.backgroundTheme = theme }
+        }
     }
 
     public func setCustomBackgroundPrimary(_ color: Color) {
@@ -782,174 +1483,31 @@ public final class EquiliserStore: ObservableObject {
         guard let preset = MacBuiltInPresets.findById(canonical)
                 ?? config.customPresets.first(where: { $0.id == canonical }) else { return }
         audioEngine.clearAdaptiveBandOffsets()
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            persistAndSync { cfg in
+                cfg.activePresetId = preset.id
+                cfg.autoGenrePresetMode = false
+                cfg.isModifiedFromPreset = false
+                cfg.bands = preset.bands.map { $0.clamped() }
+                cfg.preampDb = preset.preampDb
+                cfg.autoPreamp = preset.autoPreamp
+                cfg.bassBoostPercent = preset.bassBoostPercent
+                cfg.virtualizerPercent = preset.virtualizerPercent
+                cfg.limiterEnabled = preset.limiterEnabled || cfg.volumeBoostPercent > 100.5
+                cfg.stageMode = preset.stageMode
+                cfg.devicePresetMap[connectedOutput.profile.rawValue] = preset.id
+            }
+        }
+    }
+
+    public func toggleFavoritePreset(_ id: String) {
         persistAndSync { cfg in
-            cfg.activePresetId = preset.id
-            cfg.autoGenrePresetMode = false
-            cfg.isModifiedFromPreset = false
-            cfg.bands = preset.bands.map { $0.clamped() }
-            cfg.preampDb = preset.preampDb
-            cfg.autoPreamp = preset.autoPreamp
-            cfg.bassBoostPercent = preset.bassBoostPercent
-            cfg.virtualizerPercent = preset.virtualizerPercent
-            cfg.limiterEnabled = preset.limiterEnabled
-            cfg.stageMode = preset.stageMode
-            cfg.devicePresetMap[connectedOutput.profile.rawValue] = preset.id
-        }
-    }
-
-    public func setAutoGenrePresetMode(_ enabled: Bool) {
-        autoInitialized = false
-        pendingAutoPresetId = nil
-        pendingAutoPresetVotes = 0
-        audioEngine.clearAdaptiveBandOffsets()
-        persistAndSync { $0.autoGenrePresetMode = enabled }
-        if enabled {
-            adaptiveModeLabel = "Analyzing Live Song..."
-            let features = audioEngine.kernel.snapshotPreEqFeatures()
-            if features.isActive {
-                evaluateAutoAdaptiveEq(from: features)
-            }
-        } else {
-            adaptiveModeLabel = activePreset?.name ?? "Manual Preset"
-        }
-        bannerMessage = enabled
-            ? "Smart Auto Preset ON — automatically picks the matching preset per song"
-            : "Smart Auto Preset OFF — locked to selected preset"
-    }
-
-    private func resetAdaptiveToStudioBaseline(applyToEngine: Bool) {
-        autoInitialized = false
-        pendingAutoPresetId = nil
-        pendingAutoPresetVotes = 0
-        adaptiveModeLabel = config.autoGenrePresetMode ? "Listening for Song..." : (activePreset?.name ?? "Manual")
-    }
-
-    private func relaxAdaptiveTowardStudioBaseline() {
-        if config.autoGenrePresetMode && pendingAutoPresetId == nil {
-            let currentName = activePreset?.name ?? "Auto"
-            let nextLabel = "Standby (\(currentName))"
-            if adaptiveModeLabel != nextLabel {
-                adaptiveModeLabel = nextLabel
+            if let idx = cfg.favoritePresetIds.firstIndex(of: id) {
+                cfg.favoritePresetIds.remove(at: idx)
+            } else {
+                cfg.favoritePresetIds.append(id)
             }
         }
-    }
-
-    /// Classifies real-time Pre-EQ spectral features into the matching built-in preset
-    /// with EMA smoothing + 2-vote dwell hysteresis (~2s) to prevent rapid jitter on single beats.
-    private func evaluateAutoAdaptiveEq(from features: PreEqAudioFeatures) {
-        guard features.isActive else {
-            relaxAdaptiveTowardStudioBaseline()
-            return
-        }
-
-        if !autoInitialized {
-            autoEmaSub = features.sub
-            autoEmaMidBass = features.midBass
-            autoEmaVocal = features.vocal
-            autoEmaPresence = features.presence
-            autoEmaAir = features.air
-            autoEmaRms = features.rms
-            autoEmaCrest = features.crest
-            autoEmaCentroid = features.centroid
-            autoInitialized = true
-        } else {
-            let a: Float = 0.36
-            autoEmaSub += a * (features.sub - autoEmaSub)
-            autoEmaMidBass += a * (features.midBass - autoEmaMidBass)
-            autoEmaVocal += a * (features.vocal - autoEmaVocal)
-            autoEmaPresence += a * (features.presence - autoEmaPresence)
-            autoEmaAir += a * (features.air - autoEmaAir)
-            autoEmaRms += a * (features.rms - autoEmaRms)
-            autoEmaCrest += a * (features.crest - autoEmaCrest)
-            autoEmaCentroid += a * (features.centroid - autoEmaCentroid)
-        }
-
-        let targetId = classifySongPresetId()
-        guard let matchedPreset = MacBuiltInPresets.findById(targetId) else { return }
-
-        if matchedPreset.id == config.activePresetId {
-            pendingAutoPresetId = nil
-            pendingAutoPresetVotes = 0
-            let expectedLabel = "Auto • \(matchedPreset.name)"
-            if adaptiveModeLabel != expectedLabel {
-                adaptiveModeLabel = expectedLabel
-            }
-            return
-        }
-
-        if pendingAutoPresetId == matchedPreset.id {
-            pendingAutoPresetVotes += 1
-        } else {
-            pendingAutoPresetId = matchedPreset.id
-            pendingAutoPresetVotes = 1
-        }
-
-        // Switch immediately when starting from standby/listening or after 2 confirming ticks (~1.7s) mid-playback
-        let requiredVotes = (adaptiveModeLabel.contains("Analyzing") || adaptiveModeLabel.contains("Listening") || adaptiveModeLabel.contains("Standby")) ? 1 : 2
-        if pendingAutoPresetVotes >= requiredVotes {
-            pendingAutoPresetId = nil
-            pendingAutoPresetVotes = 0
-            applyAutoDetectedPreset(matchedPreset)
-        }
-    }
-
-    private func classifySongPresetId() -> String {
-        let sub = Double(autoEmaSub)
-        let mid = Double(autoEmaMidBass)
-        let voc = Double(autoEmaVocal)
-        let pre = Double(autoEmaPresence)
-        let air = Double(autoEmaAir)
-        let rms = Double(autoEmaRms)
-        let crest = Double(autoEmaCrest)
-
-        // Prototype-distance matching against calibrated 5-band + dynamics song archetypes
-        let prototypes: [(id: String, target: (Double, Double, Double, Double, Double, Double, Double))] = [
-            ("sub_bass_cannon_808",       (0.46, 0.24, 0.12, 0.10, 0.08, 0.55, 0.55)),
-            ("punchy_club_edm",           (0.32, 0.20, 0.14, 0.16, 0.18, 0.60, 0.50)),
-            ("rock_metal_clarity",        (0.10, 0.22, 0.20, 0.30, 0.18, 0.62, 0.48)),
-            ("podcast_clear_speech",      (0.05, 0.14, 0.54, 0.22, 0.05, 0.35, 0.32)),
-            ("acoustic_ghazal_unplugged", (0.06, 0.15, 0.26, 0.24, 0.29, 0.34, 0.30)),
-            ("bollywood_hindi_vocals",    (0.12, 0.18, 0.30, 0.27, 0.13, 0.48, 0.35)),
-            ("lofi_chill_fletcher",       (0.20, 0.34, 0.28, 0.12, 0.06, 0.22, 0.24)),
-            ("dolby_cinema_pro",          (0.22, 0.18, 0.22, 0.19, 0.19, 0.45, 0.42))
-        ]
-
-        var scores = prototypes.map { entry -> (id: String, score: Double) in
-            let t = entry.target
-            let d2 =
-                2.2 * (sub - t.0) * (sub - t.0) +
-                1.4 * (mid - t.1) * (mid - t.1) +
-                1.8 * (voc - t.2) * (voc - t.2) +
-                1.8 * (pre - t.3) * (pre - t.3) +
-                1.6 * (air - t.4) * (air - t.4) +
-                0.35 * (rms - t.5) * (rms - t.5) +
-                0.35 * (crest - t.6) * (crest - t.6)
-            return (entry.id, -d2)
-        }
-
-        // Tiny sticky bonus prevents flip-flopping on borderline transitions without locking stale presets
-        if let curIdx = scores.firstIndex(where: { $0.id == config.activePresetId }) {
-            scores[curIdx].score += 0.004
-        }
-
-        return scores.max(by: { $0.score < $1.score })?.id ?? "m4_air_speakers_master"
-    }
-
-    private func applyAutoDetectedPreset(_ preset: EqPreset) {
-        var next = config
-        next.activePresetId = preset.id
-        next.autoGenrePresetMode = true
-        next.isModifiedFromPreset = false
-        next.bands = preset.bands.map { $0.clamped() }
-        next.preampDb = preset.preampDb
-        next.autoPreamp = preset.autoPreamp
-        next.bassBoostPercent = preset.bassBoostPercent
-        next.virtualizerPercent = preset.virtualizerPercent
-        next.limiterEnabled = preset.limiterEnabled
-        next.stageMode = preset.stageMode
-        self.config = next
-        self.adaptiveModeLabel = "Auto • \(preset.name)"
-        audioEngine.syncParameters(next)
     }
 
     public func updateBandGain(index: Int, gainDb: Double) {
@@ -977,11 +1535,13 @@ public final class EquiliserStore: ObservableObject {
     }
 
     public func resetFlat() {
-        persistAndSync { cfg in
-            cfg.bands = PersistedDspConfig.defaultFlatBands()
-            cfg.isModifiedFromPreset = true
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            persistAndSync { cfg in
+                cfg.bands = PersistedDspConfig.defaultFlatBands()
+                cfg.isModifiedFromPreset = true
+            }
         }
-        bannerMessage = "All 10 bands reset to 0.0 dB flat"
+        bannerMessage = "All 10 bands reset to 0.0 dB flat (150ms crossfade)"
     }
 
     public func setPreampDb(_ db: Double) {
@@ -996,7 +1556,9 @@ public final class EquiliserStore: ObservableObject {
     }
 
     public func setLimiterEnabled(_ enabled: Bool) {
-        persistAndSync { $0.limiterEnabled = enabled }
+        persistAndSync { cfg in
+            cfg.limiterEnabled = enabled || cfg.volumeBoostPercent > 100.5
+        }
     }
 
     public func setMbcEnabled(_ enabled: Bool) {
@@ -1107,14 +1669,17 @@ public final class EquiliserStore: ObservableObject {
         persistAndSync { $0.edgeSpeed = min(max(speed, 0.30), 2.50) }
     }
 
-    public func saveCustomPreset(name: String) {
+    // MARK: - Custom Presets Save / Edit / Delete
+
+    public func saveCustomPreset(name: String, subtitle: String = "Custom Apple Silicon 10-band curve") {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = clean.isEmpty ? "M4 Custom Profile" : clean
+        let cleanSub = subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = "custom_" + String(UUID().uuidString.prefix(8)).lowercased()
         let preset = EqPreset(
             id: id,
             name: finalName,
-            subtitle: "Custom Apple Silicon 10-band curve",
+            subtitle: cleanSub.isEmpty ? "Custom Apple Silicon 10-band curve" : cleanSub,
             category: "Custom",
             isBuiltIn: false,
             bands: config.bands,
@@ -1134,9 +1699,42 @@ public final class EquiliserStore: ObservableObject {
         bannerMessage = "Saved custom preset '\(finalName)'"
     }
 
+    public func updateCustomPreset(
+        id: String,
+        newName: String,
+        newSubtitle: String,
+        overwriteWithCurrentCurve: Bool = true
+    ) {
+        let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSub = newSubtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistAndSync { cfg in
+            guard let idx = cfg.customPresets.firstIndex(where: { $0.id == id }) else { return }
+            if !cleanName.isEmpty {
+                cfg.customPresets[idx].name = cleanName
+            }
+            if !cleanSub.isEmpty {
+                cfg.customPresets[idx].subtitle = cleanSub
+            }
+            if overwriteWithCurrentCurve {
+                cfg.customPresets[idx].bands = cfg.bands
+                cfg.customPresets[idx].preampDb = cfg.preampDb
+                cfg.customPresets[idx].autoPreamp = cfg.autoPreamp
+                cfg.customPresets[idx].bassBoostPercent = cfg.bassBoostPercent
+                cfg.customPresets[idx].virtualizerPercent = cfg.virtualizerPercent
+                cfg.customPresets[idx].limiterEnabled = cfg.limiterEnabled
+                cfg.customPresets[idx].stageMode = cfg.stageMode
+                if cfg.activePresetId == id {
+                    cfg.isModifiedFromPreset = false
+                }
+            }
+        }
+        bannerMessage = "Updated custom preset '\(cleanName.isEmpty ? id : cleanName)'"
+    }
+
     public func deleteCustomPreset(_ id: String) {
         persistAndSync { cfg in
             cfg.customPresets.removeAll { $0.id == id }
+            cfg.favoritePresetIds.removeAll { $0 == id }
             if cfg.activePresetId == id {
                 cfg.activePresetId = "m4_air_speakers_master"
                 if let fallback = MacBuiltInPresets.findById("m4_air_speakers_master") {
@@ -1144,6 +1742,274 @@ public final class EquiliserStore: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - Community Presets Hub
+
+    public func refreshCommunityPresets() {
+        communityService.refreshFromRemote { [weak self] items, isLive, updatedAt in
+            guard let self = self else { return }
+            self.communityPresets = items
+            self.isCommunityFromLiveNetwork = isLive
+            self.communityUpdatedAt = updatedAt
+        }
+    }
+
+    public func upvoteCommunityPreset(_ id: String) {
+        communityPresets = communityService.toggleUpvote(presetId: id, current: communityPresets)
+    }
+
+    public func applyCommunityPreset(_ item: CommunityPresetItem, saveToCustom: Bool) {
+        communityPresets = communityService.incrementDownload(presetId: item.id, current: communityPresets)
+        let preset = communityService.toEqPreset(item)
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            persistAndSync { cfg in
+                if saveToCustom {
+                    cfg.customPresets.append(preset)
+                    cfg.activePresetId = preset.id
+                }
+                cfg.autoGenrePresetMode = false
+                cfg.bands = preset.bands
+                cfg.preampDb = preset.preampDb
+                cfg.autoPreamp = preset.autoPreamp
+                cfg.bassBoostPercent = preset.bassBoostPercent
+                cfg.virtualizerPercent = preset.virtualizerPercent
+                cfg.isModifiedFromPreset = !saveToCustom
+            }
+        }
+        bannerMessage = saveToCustom
+            ? "Saved & applied community preset '\(item.name)'"
+            : "Applied community preset '\(item.name)'"
+    }
+
+    public func copyCommunitySubmissionJson(name: String, author: String) {
+        let json = communityService.encodeSubmissionJson(name: name, author: author, config: config)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(json, forType: .string)
+        bannerMessage = "Copied Community Preset submission JSON to clipboard"
+    }
+
+    // MARK: - .eqpro Share / Export-Import & Full JSON Backup/Restore
+
+    public func currentExportablePreset() -> EqPreset {
+        if let active = activePreset, !config.isModifiedFromPreset {
+            return active
+        }
+        return EqPreset(
+            id: "custom_live",
+            name: (activePreset?.name ?? "Studio Curve") + " (Custom)",
+            subtitle: "Exported from Equiliser Pro for macOS — Version 3",
+            category: "Custom",
+            isBuiltIn: false,
+            bands: config.bands,
+            preampDb: config.preampDb,
+            autoPreamp: config.autoPreamp,
+            bassBoostPercent: config.bassBoostPercent,
+            virtualizerPercent: config.virtualizerPercent,
+            limiterEnabled: config.limiterEnabled,
+            stageMode: config.stageMode
+        )
+    }
+
+    public func exportCurrentPresetAsEqProPanel(_ explicitPreset: EqPreset? = nil) {
+        let target = explicitPreset ?? currentExportablePreset()
+        let panel = NSSavePanel()
+        panel.title = "Export Equiliser Pro Preset (.eqpro)"
+        panel.nameFieldStringValue = MacPresetShareService.sanitizeFileName(target.name, ext: ".eqpro")
+        panel.allowedContentTypes = [UTType(filenameExtension: "eqpro") ?? .json, .json]
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let data = try MacPresetShareService.encodePresetToEqProData(target)
+                try data.write(to: url, options: .atomic)
+                bannerMessage = "Exported '\(target.name)' to \(url.lastPathComponent)"
+            } catch {
+                bannerMessage = "Export failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func copyCurrentPresetShareLink(_ explicitPreset: EqPreset? = nil) {
+        let target = explicitPreset ?? currentExportablePreset()
+        let link = MacPresetShareService.encodePresetToDeepLink(target)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link, forType: .string)
+        bannerMessage = "Copied eqpro:// share link for '\(target.name)' to clipboard"
+    }
+
+    public func importPresetOrBackupFilePanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Import .eqpro Preset, AutoEQ (.txt), or Full JSON Backup"
+        var types: [UTType] = [.json, .plainText, .text, .data]
+        if let eqType = UTType(filenameExtension: "eqpro") {
+            types.insert(eqType, at: 0)
+        }
+        panel.allowedContentTypes = types
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            handleIncomingOpenURL(url)
+        }
+    }
+
+    public func importFromShareCodeText(_ rawCode: String) {
+        do {
+            let result = try MacPresetShareService.parseIncomingPayload(rawCode, nameHint: "Shared Preset")
+            applyImportedResult(result)
+        } catch {
+            bannerMessage = "Import failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func handleIncomingOpenURL(_ url: URL) {
+        if url.scheme?.lowercased() == "eqpro" {
+            importFromShareCodeText(url.absoluteString)
+            return
+        }
+        do {
+            let rawText = try String(contentsOf: url, encoding: .utf8)
+            let hint = url.deletingPathExtension().lastPathComponent
+            let result = try MacPresetShareService.parseIncomingPayload(rawText, nameHint: hint)
+            applyImportedResult(result)
+        } catch {
+            bannerMessage = "Import error: \(error.localizedDescription)"
+        }
+    }
+
+    private func applyImportedResult(_ result: MacIncomingImportResult) {
+        switch result {
+        case .singlePreset(let preset):
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                persistAndSync { cfg in
+                    cfg.customPresets.append(preset)
+                    cfg.activePresetId = preset.id
+                    cfg.bands = preset.bands
+                    cfg.preampDb = preset.preampDb
+                    cfg.autoPreamp = preset.autoPreamp
+                    cfg.bassBoostPercent = preset.bassBoostPercent
+                    cfg.virtualizerPercent = preset.virtualizerPercent
+                    cfg.isModifiedFromPreset = false
+                }
+            }
+            bannerMessage = "Imported & applied preset '\(preset.name)'"
+
+        case .fullBackup(let payload):
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                persistAndSync { cfg in
+                    let existingIds = Set(cfg.customPresets.map(\.id))
+                    let fresh = payload.customPresets.filter { !existingIds.contains($0.id) }
+                    if let importedCfg = payload.currentConfig {
+                        cfg = Self.sanitized(importedCfg)
+                    }
+                    if let bt = payload.bluetoothBindings {
+                        for (k, v) in bt { cfg.bluetoothPresetBindings[k] = v }
+                    }
+                    if let apps = payload.perAppProfiles {
+                        for (k, v) in apps { cfg.perAppRules[k] = v }
+                    }
+                    if let favs = payload.favoritePresetIds, !favs.isEmpty {
+                        cfg.favoritePresetIds = favs
+                    }
+                    cfg.customPresets.append(contentsOf: fresh)
+                }
+            }
+            bannerMessage = "Restored full JSON backup (\(payload.customPresets.count) custom preset(s))"
+        }
+    }
+
+    public func importAutoEqFilePanel() {
+        importPresetOrBackupFilePanel()
+    }
+
+    public func exportCrossPlatformBackupPanel() {
+        let panel = NSSavePanel()
+        panel.title = "Export Full Equiliser Pro JSON Backup (Version 3)"
+        panel.nameFieldStringValue = "equiliser_pro_v3_full_backup.json"
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url {
+            let payload = EquiliserBackupPayload(
+                version: 3,
+                activePresetId: config.activePresetId,
+                autoDeviceSwitch: config.autoDeviceSwitch,
+                autoGenrePresetMode: config.autoGenrePresetMode,
+                devicePresetMap: config.devicePresetMap,
+                customPresets: config.customPresets,
+                bluetoothBindings: config.bluetoothPresetBindings,
+                perAppProfiles: config.perAppRules,
+                favoritePresetIds: config.favoritePresetIds,
+                currentConfig: config
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(payload) {
+                try? data.write(to: url, options: .atomic)
+                bannerMessage = "Full JSON backup saved (presets, Bluetooth & per-app rules included)"
+            }
+        }
+    }
+
+    public func importCrossPlatformBackupPanel() {
+        importPresetOrBackupFilePanel()
+    }
+
+    // MARK: - Onboarding, What's New & Rating Actions
+
+    public func toggleOnboardingTestSample() {
+        if isPlayingOnboardingSample {
+            audioEngine.stopOnboardingTestSample()
+            isPlayingOnboardingSample = false
+        } else {
+            isPlayingOnboardingSample = true
+            audioEngine.playOnboardingTestSample(config: buildEngineConfig(from: config)) { [weak self] in
+                Task { @MainActor in
+                    self?.isPlayingOnboardingSample = false
+                }
+            }
+        }
+    }
+
+    public func auditionPresetInOnboarding(_ presetId: String) {
+        selectPreset(presetId)
+        isPlayingOnboardingSample = true
+        audioEngine.playOnboardingTestSample(config: buildEngineConfig(from: config)) { [weak self] in
+            Task { @MainActor in
+                self?.isPlayingOnboardingSample = false
+            }
+        }
+    }
+
+    public func finishInteractiveOnboarding() {
+        audioEngine.stopOnboardingTestSample()
+        isPlayingOnboardingSample = false
+        showOnboardingModal = false
+        showSetupGuideSheet = false
+        setupGuideHighlightPermission = false
+        engagementManager.markWhatsNewSeen()
+        if !config.hasCompletedOnboarding {
+            persistAndSync { $0.hasCompletedOnboarding = true }
+        }
+    }
+
+    public func dismissWhatsNewModal() {
+        showWhatsNewModal = false
+        engagementManager.markWhatsNewSeen()
+    }
+
+    public func submitPositiveRatingOrFeedback() {
+        showRatingBanner = false
+        engagementManager.markRatingDoneOrDismissed()
+        if let url = URL(string: "https://github.com/akarsh-tiwari/Equiliser/releases") {
+            NSWorkspace.shared.open(url)
+        }
+        bannerMessage = "Thank you for supporting Equiliser Pro — Version 3!"
+    }
+
+    public func snoozeRatingBanner() {
+        showRatingBanner = false
+        engagementManager.snoozeRatingPrompt()
+    }
+
+    public func dismissRatingBannerPermanently() {
+        showRatingBanner = false
+        engagementManager.markRatingDoneOrDismissed()
     }
 
     // MARK: - Audio File Audition & System Loopback
@@ -1155,7 +2021,7 @@ public final class EquiliserStore: ObservableObject {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                try audioEngine.loadAndPlayAudioFile(url: url, config: config)
+                try audioEngine.loadAndPlayAudioFile(url: url, config: buildEngineConfig(from: config))
                 isPlayingReferenceFile = audioEngine.isPlayingFile
                 loadedTrackTitle = audioEngine.loadedTrackName
                 reconcileDisplayTimer()
@@ -1180,12 +2046,12 @@ public final class EquiliserStore: ObservableObject {
             }
         }
         do {
-            try audioEngine.setSystemLoopbackEnabled(next, config: config)
+            try audioEngine.setSystemLoopbackEnabled(next, config: buildEngineConfig(from: config))
             isSystemLoopbackActive = audioEngine.isLoopbackRunning
             reconcileDisplayTimer()
             if next {
                 setupGuideHighlightPermission = false
-                bannerMessage = "Driverless CoreAudio Process Tap Active (Zero Mic • 64-bit vDSP)"
+                bannerMessage = "Driverless CoreAudio Process Tap Active (Zero Mic • 64-bit vDSP • 15m Auto-Suspend)"
                 refreshAudioProcesses()
             } else {
                 bannerMessage = "System Audio DSP Stopped"
@@ -1215,11 +2081,7 @@ public final class EquiliserStore: ObservableObject {
     }
 
     public func completeOnboarding() {
-        setupGuideHighlightPermission = false
-        showSetupGuideSheet = false
-        if !config.hasCompletedOnboarding {
-            persistAndSync { $0.hasCompletedOnboarding = true }
-        }
+        finishInteractiveOnboarding()
     }
 
     public func openSystemAudioCapturePrivacySettings() {
@@ -1250,81 +2112,13 @@ public final class EquiliserStore: ObservableObject {
         }
     }
 
-    // MARK: - AutoEQ & Cross-Platform Android <-> Mac JSON Sync
-
-    public func importAutoEqFilePanel() {
-        let panel = NSOpenPanel()
-        panel.title = "Import AutoEQ (.txt) Curve"
-        panel.allowedContentTypes = [.plainText, .text]
-        if panel.runModal() == .OK, let url = panel.url {
-            do {
-                let raw = try String(contentsOf: url, encoding: .utf8)
-                let preset = try MacAutoEqParser.parseAutoEqText(
-                    raw,
-                    suggestedName: url.deletingPathExtension().lastPathComponent
-                )
-                persistAndSync { cfg in
-                    cfg.customPresets.append(preset)
-                    cfg.activePresetId = preset.id
-                    cfg.bands = preset.bands
-                    cfg.isModifiedFromPreset = false
-                }
-                bannerMessage = "Imported AutoEQ curve '\(preset.name)'"
-            } catch {
-                bannerMessage = "AutoEQ import failed: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    public func exportCrossPlatformBackupPanel() {
-        let panel = NSSavePanel()
-        panel.title = "Export Cross-Platform Backup (Mac + Safari + Android)"
-        panel.nameFieldStringValue = "equiliser_m4_backup.json"
-        panel.allowedContentTypes = [.json]
-        if panel.runModal() == .OK, let url = panel.url {
-            let payload = EquiliserBackupPayload(
-                version: 3,
-                activePresetId: config.activePresetId,
-                autoDeviceSwitch: config.autoDeviceSwitch,
-                devicePresetMap: config.devicePresetMap,
-                customPresets: config.customPresets,
-                currentConfig: config
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            if let data = try? encoder.encode(payload) {
-                try? data.write(to: url, options: .atomic)
-                bannerMessage = "Backup saved (compatible with Android & Safari)"
-            }
-        }
-    }
-
-    public func importCrossPlatformBackupPanel() {
-        let panel = NSOpenPanel()
-        panel.title = "Import Equiliser JSON Backup (from Android / Safari / Mac)"
-        panel.allowedContentTypes = [.json]
-        if panel.runModal() == .OK, let url = panel.url {
-            do {
-                let data = try Data(contentsOf: url)
-                let payload = try JSONDecoder().decode(EquiliserBackupPayload.self, from: data)
-                persistAndSync { cfg in
-                    let existingIds = Set(cfg.customPresets.map(\.id))
-                    let fresh = payload.customPresets.filter { !existingIds.contains($0.id) }
-                    if let importedCfg = payload.currentConfig {
-                        cfg = Self.sanitized(importedCfg)
-                    }
-                    cfg.customPresets.append(contentsOf: fresh)
-                }
-                bannerMessage = "Restored cross-platform backup (\(payload.customPresets.count) custom preset(s))"
-            } catch {
-                bannerMessage = "Backup restore failed: \(error.localizedDescription)"
-            }
-        }
-    }
-
     public func shutdownForTermination() {
         displayTimer?.invalidate()
         displayTimer = nil
+        automationMonitorTimer?.invalidate()
+        automationMonitorTimer = nil
+        sleepTimer?.invalidate()
+        sleepTimer = nil
         audioEngine.shutdownAll()
     }
 }

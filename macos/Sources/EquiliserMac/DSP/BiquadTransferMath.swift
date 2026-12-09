@@ -1,6 +1,6 @@
 import Foundation
 
-/// 64-bit RBJ Biquad Peaking & Sub-Bass Shelf coefficient generator for Accelerate `vDSP_biquad_CreateSetupD`.
+/// 64-bit RBJ Biquad Peaking, Sub-Bass Shelf & Karaoke Mid-Cut coefficient generator for Accelerate `vDSP_biquad_CreateSetupD`.
 public enum BiquadTransferMath {
 
     public struct NormalizedSection: Equatable {
@@ -22,7 +22,7 @@ public enum BiquadTransferMath {
         guard abs(gainDb) >= 0.005 else { return .identity }
         let fs = max(sampleRate, 8000.0)
         let fc = min(max(centerHz, 16.0), fs * 0.46)
-        let q = min(max(qFactor, DspConstants.minQFactor), DspConstants.maxQFactor)
+        let q = min(max(qFactor, 0.35), 6.0)
         let a = pow(10.0, gainDb / 40.0)
         let w0 = 2.0 * Double.pi * fc / fs
         let cosW0 = cos(w0)
@@ -75,6 +75,29 @@ public enum BiquadTransferMath {
         )
     }
 
+    /// Dual phase-coherent Mid-channel peaking cuts spanning 300 Hz – 3.5 kHz for Karaoke / Vocal Remover
+    /// while preserving < 250 Hz bass kick punch and > 4.5 kHz air shimmer.
+    public static func karaokeMidVocalCutSections(
+        suppressionPercent: Double,
+        sampleRate: Double
+    ) -> (lowMid: NormalizedSection, highMid: NormalizedSection) {
+        let depth = min(max(suppressionPercent, 0.0), 100.0) / 100.0
+        guard depth > 0.01 else { return (.identity, .identity) }
+        let lowMid = peakingSection(
+            centerHz: 620.0,
+            gainDb: -20.0 * depth,
+            qFactor: 0.62,
+            sampleRate: sampleRate
+        )
+        let highMid = peakingSection(
+            centerHz: 2050.0,
+            gainDb: -23.0 * depth,
+            qFactor: 0.64,
+            sampleRate: sampleRate
+        )
+        return (lowMid, highMid)
+    }
+
     public static func sectionMagnitudeDb(_ s: NormalizedSection, freqHz: Double, sampleRate: Double) -> Double {
         let w = 2.0 * Double.pi * min(max(freqHz, 16.0), sampleRate * 0.48) / sampleRate
         let c1 = cos(w)
@@ -104,10 +127,11 @@ public enum BiquadTransferMath {
         }
         let autoProfile = AutoEqDatabase.profile(forId: autoEqProfileId)
         let autoPeaks: [NormalizedSection] = autoProfile?.bandGainsDb.enumerated().map { idx, gain in
-            peakingSection(
+            let qVal = idx < (autoProfile?.bandQs.count ?? 0) ? (autoProfile?.bandQs[idx] ?? DspConstants.defaultQFactor) : DspConstants.defaultQFactor
+            return peakingSection(
                 centerHz: DspConstants.isoFrequencies[idx],
                 gainDb: gain,
-                qFactor: DspConstants.defaultQFactor,
+                qFactor: qVal,
                 sampleRate: sampleRate
             )
         } ?? []

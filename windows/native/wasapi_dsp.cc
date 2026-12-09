@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +25,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <avrt.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <ksmedia.h>
@@ -38,7 +40,9 @@ constexpr int kLookaheadFrames = 64;
 constexpr int kLookaheadMask = kLookaheadFrames - 1;
 constexpr int kBinauralDelayCap = 2048;
 constexpr int kBinauralDelayMask = kBinauralDelayCap - 1;
-constexpr double kCeilingLinear = 0.9885530946569389;
+constexpr double kCeilingLinear = 0.9885530946569389; // -0.1 dBFS
+constexpr double kCrossfadeDurationSec = 0.150;       // 150ms glitch-free crossfade
+constexpr double kIdleAutoSuspendSec = 15.0 * 60.0;   // 15 minutes silence auto-suspend
 constexpr double kIsoFreqs[kNumBands] = {31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0};
 
 struct Biquad {
@@ -49,9 +53,13 @@ struct Biquad {
     z1L = z2L = z1R = z2R = 0.0;
   }
 
+  void setIdentity() {
+    b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
+  }
+
   void setPeaking(double fs, double fc, double gainDb, double q) {
     if (std::abs(gainDb) < 0.005 || fc >= fs * 0.48) {
-      b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
+      setIdentity();
       return;
     }
     const double A = std::pow(10.0, gainDb / 40.0);
@@ -68,7 +76,7 @@ struct Biquad {
 
   void setLowShelf(double fs, double fc, double gainDb) {
     if (std::abs(gainDb) < 0.01) {
-      b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
+      setIdentity();
       return;
     }
     const double A = std::pow(10.0, gainDb / 40.0);
@@ -128,15 +136,93 @@ struct DspState {
   double bandQs[kNumBands] = {1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41};
   bool bandEnabled[kNumBands] = {true, true, true, true, true, true, true, true, true, true};
   double autoEqGains[kNumBands] = {0};
+  double autoEqQs[kNumBands] = {1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41};
   bool binaural3dEnabled = false;
   double binauralRoomSizePercent = 40.0;
   double binauralSurroundIntensityPercent = 60.0;
   double subBassPunchPercent = 0.0;
   double fidelityEnhancerPercent = 0.0;
   bool nightModeEnabled = false;
+  bool karaokeEnabled = false;
+  double karaokeVocalCutPercent = 75.0;
+  double volumeBoostPercent = 100.0;
+  double sleepFadeMultiplier = 1.0;
+  bool idleAutoSuspendEnabled = true;
   bool apoIntegration = false;
   std::string renderDeviceId;
 };
+
+struct EqCascadeBank {
+  Biquad autoEqFilters[kNumBands];
+  Biquad bassShelf;
+  Biquad eqFilters[kNumBands];
+  double preampLin = 1.0;
+
+  void resetStates() {
+    for (int i = 0; i < kNumBands; ++i) {
+      autoEqFilters[i].resetState();
+      eqFilters[i].resetState();
+    }
+    bassShelf.resetState();
+  }
+
+  void configureCoefficients(const DspState& cfg, double fs) {
+    for (int i = 0; i < kNumBands; ++i) {
+      autoEqFilters[i].setPeaking(fs, kIsoFreqs[i], cfg.autoEqGains[i], cfg.autoEqQs[i]);
+      eqFilters[i].setPeaking(fs, kIsoFreqs[i], cfg.bandEnabled[i] ? cfg.bandGains[i] : 0.0, cfg.bandQs[i]);
+    }
+    const double shelfDb = (std::clamp(cfg.bassBoostPercent, 0.0, 100.0) / 100.0) * 7.5;
+    bassShelf.setLowShelf(fs, 85.0, shelfDb);
+
+    double effPreampDb = std::clamp(cfg.preampDb, -15.0, 15.0);
+    if (cfg.autoPreamp) {
+      double maxBoostDb = 0.0;
+      const double lnMin = std::log(20.0);
+      const double lnMax = std::log(20000.0);
+      for (int p = 0; p < 96; ++p) {
+        const double f = std::exp(lnMin + (static_cast<double>(p) / 95.0) * (lnMax - lnMin));
+        double g = bassShelf.magnitudeDbAt(f, fs);
+        for (int i = 0; i < kNumBands; ++i) {
+          g += autoEqFilters[i].magnitudeDbAt(f, fs);
+          g += eqFilters[i].magnitudeDbAt(f, fs);
+        }
+        if (g > maxBoostDb) maxBoostDb = g;
+      }
+      const double atten = maxBoostDb > 0.05 ? (maxBoostDb + 0.2) : 0.0;
+      effPreampDb = std::clamp(std::min(effPreampDb - atten, -atten), -24.0, 15.0);
+    }
+    preampLin = std::pow(10.0, effPreampDb / 20.0);
+  }
+
+  inline void processFrame(double& l, double& r) {
+    l *= preampLin;
+    r *= preampLin;
+    for (int i = 0; i < kNumBands; ++i) {
+      l = autoEqFilters[i].processL(l);
+      r = autoEqFilters[i].processR(r);
+    }
+    l = bassShelf.processL(l);
+    r = bassShelf.processR(r);
+    for (int i = 0; i < kNumBands; ++i) {
+      l = eqFilters[i].processL(l);
+      r = eqFilters[i].processR(r);
+    }
+  }
+};
+
+bool hasEqCurveDelta(const DspState& a, const DspState& b) {
+  if (std::abs(a.preampDb - b.preampDb) > 0.02) return true;
+  if (a.autoPreamp != b.autoPreamp) return true;
+  if (std::abs(a.bassBoostPercent - b.bassBoostPercent) > 0.05) return true;
+  for (int i = 0; i < kNumBands; ++i) {
+    if (a.bandEnabled[i] != b.bandEnabled[i]) return true;
+    if (std::abs(a.bandGains[i] - b.bandGains[i]) > 0.02) return true;
+    if (std::abs(a.bandQs[i] - b.bandQs[i]) > 0.01) return true;
+    if (std::abs(a.autoEqGains[i] - b.autoEqGains[i]) > 0.02) return true;
+    if (std::abs(a.autoEqQs[i] - b.autoEqQs[i]) > 0.01) return true;
+  }
+  return false;
+}
 
 class RealTimeDspProcessor {
  public:
@@ -149,34 +235,50 @@ class RealTimeDspProcessor {
 
   void configure(const DspState& cfg, double sampleRate) {
     const double fs = std::max(8000.0, sampleRate);
+    const bool rateChanged = std::abs(fs - sampleRate_) > 1.0;
+    const bool eqChanged = !initialized_ || rateChanged || hasEqCurveDelta(cfg_, cfg);
+    const bool karaokeChanged = !initialized_ || rateChanged ||
+                                cfg_.karaokeEnabled != cfg.karaokeEnabled ||
+                                std::abs(cfg_.karaokeVocalCutPercent - cfg.karaokeVocalCutPercent) > 0.2;
+
+    const bool canCrossfade = initialized_ && !rateChanged && cfg_.enabled && cfg.enabled && eqChanged;
     sampleRate_ = fs;
-    cfg_ = cfg;
 
-    for (int i = 0; i < kNumBands; ++i) {
-      autoEqFilters_[i].setPeaking(fs, kIsoFreqs[i], cfg.autoEqGains[i], 1.41);
-      eqFilters_[i].setPeaking(fs, kIsoFreqs[i], cfg.bandEnabled[i] ? cfg.bandGains[i] : 0.0, cfg.bandQs[i]);
+    if (!initialized_ || rateChanged) {
+      activeBank_.configureCoefficients(cfg, fs);
+      activeBank_.resetStates();
+      crossfadeRemainingFrames_ = 0;
+      crossfadeTotalFrames_ = 0;
+    } else if (canCrossfade) {
+      prevBank_ = activeBank_;
+      activeBank_.configureCoefficients(cfg, fs);
+      activeBank_.resetStates();
+      crossfadeTotalFrames_ = std::max(1, static_cast<int>(kCrossfadeDurationSec * fs));
+      crossfadeRemainingFrames_ = crossfadeTotalFrames_;
+    } else if (eqChanged) {
+      activeBank_.configureCoefficients(cfg, fs);
     }
-    const double shelfDb = (std::clamp(cfg.bassBoostPercent, 0.0, 100.0) / 100.0) * 7.5;
-    bassShelf_.setLowShelf(fs, 85.0, shelfDb);
 
-    double effPreampDb = std::clamp(cfg.preampDb, -15.0, 15.0);
-    if (cfg.autoPreamp) {
-      double maxBoostDb = 0.0;
-      const double lnMin = std::log(20.0);
-      const double lnMax = std::log(20000.0);
-      for (int p = 0; p < 96; ++p) {
-        const double f = std::exp(lnMin + (static_cast<double>(p) / 95.0) * (lnMax - lnMin));
-        double g = bassShelf_.magnitudeDbAt(f, fs);
-        for (int i = 0; i < kNumBands; ++i) {
-          g += autoEqFilters_[i].magnitudeDbAt(f, fs);
-          g += eqFilters_[i].magnitudeDbAt(f, fs);
-        }
-        if (g > maxBoostDb) maxBoostDb = g;
+    if (karaokeChanged) {
+      if (cfg.karaokeEnabled && cfg.karaokeVocalCutPercent > 1.0) {
+        const double depth = std::clamp(cfg.karaokeVocalCutPercent, 0.0, 100.0) / 100.0;
+        karaokeLowMid_.setPeaking(fs, 620.0, -20.0 * depth, 0.62);
+        karaokeHighMid_.setPeaking(fs, 2050.0, -23.0 * depth, 0.64);
+      } else {
+        karaokeLowMid_.setIdentity();
+        karaokeLowMid_.resetState();
+        karaokeHighMid_.setIdentity();
+        karaokeHighMid_.resetState();
       }
-      const double atten = maxBoostDb > 0.05 ? (maxBoostDb + 0.2) : 0.0;
-      effPreampDb = std::clamp(std::min(effPreampDb - atten, -atten), -24.0, 15.0);
     }
-    preampLin_ = std::pow(10.0, effPreampDb / 20.0);
+
+    targetSleepFade_ = std::clamp(cfg.sleepFadeMultiplier, 0.0, 1.0);
+    if (!initialized_) {
+      currentSleepFade_ = targetSleepFade_;
+    }
+
+    cfg_ = cfg;
+    initialized_ = true;
 
     attackCoeff_ = std::exp(-1.0 / (0.001 * fs));
     releaseCoeff_ = std::exp(-1.0 / (0.060 * fs));
@@ -184,27 +286,44 @@ class RealTimeDspProcessor {
     nightRelease_ = std::exp(-1.0 / (0.140 * fs));
     subLpAlpha_ = 1.0 - std::exp(-2.0 * kPi * 65.0 / fs);
     crossLpAlpha_ = 1.0 - std::exp(-2.0 * kPi * 950.0 / fs);
+    sleepSmoothAlpha_ = 1.0 - std::exp(-1.0 / (0.015 * fs));
   }
 
   inline void processFrame(double& l, double& r) {
-    if (!cfg_.enabled) return;
+    currentSleepFade_ += sleepSmoothAlpha_ * (targetSleepFade_ - currentSleepFade_);
 
-    l *= preampLin_;
-    r *= preampLin_;
-
-    for (int i = 0; i < kNumBands; ++i) {
-      l = autoEqFilters_[i].processL(l);
-      r = autoEqFilters_[i].processR(r);
+    if (!cfg_.enabled) {
+      l *= currentSleepFade_;
+      r *= currentSleepFade_;
+      return;
     }
 
-    l = bassShelf_.processL(l);
-    r = bassShelf_.processR(r);
-
-    for (int i = 0; i < kNumBands; ++i) {
-      l = eqFilters_[i].processL(l);
-      r = eqFilters_[i].processR(r);
+    // 1. 21-Section Biquad Cascade with 150ms glitch-free S-curve crossfade
+    if (crossfadeRemainingFrames_ > 0 && crossfadeTotalFrames_ > 0) {
+      double oldL = l, oldR = r;
+      double newL = l, newR = r;
+      prevBank_.processFrame(oldL, oldR);
+      activeBank_.processFrame(newL, newR);
+      const double t = 1.0 - (static_cast<double>(crossfadeRemainingFrames_) / static_cast<double>(crossfadeTotalFrames_));
+      const double alpha = t * t * (3.0 - 2.0 * t);
+      l = oldL * (1.0 - alpha) + newL * alpha;
+      r = oldR * (1.0 - alpha) + newR * alpha;
+      --crossfadeRemainingFrames_;
+    } else {
+      activeBank_.processFrame(l, r);
     }
 
+    // 2. Karaoke / Vocal Remover (Mid-channel 300 Hz – 3.5 kHz vocal suppression)
+    if (cfg_.karaokeEnabled && cfg_.karaokeVocalCutPercent > 1.0) {
+      double mid = 0.5 * (l + r);
+      const double side = 0.5 * (l - r);
+      mid = karaokeLowMid_.processL(mid);
+      mid = karaokeHighMid_.processL(mid);
+      l = mid + side;
+      r = mid - side;
+    }
+
+    // 3. Psychoacoustic Sub-Bass Harmonic Punch
     const double subPunchMix = (std::clamp(cfg_.subBassPunchPercent, 0.0, 100.0) / 100.0) * 0.38;
     if (subPunchMix > 0.001) {
       subLpL_ += subLpAlpha_ * (l - subLpL_);
@@ -221,6 +340,7 @@ class RealTimeDspProcessor {
       r += hpR * subPunchMix;
     }
 
+    // 4. Fidelity Air Exciter (>4 kHz)
     const double fidelityMix = (std::clamp(cfg_.fidelityEnhancerPercent, 0.0, 100.0) / 100.0) * 0.24;
     if (fidelityMix > 0.001) {
       const double hiL = 0.62 * (fidHpPrevOutL_ + l - fidHpPrevInL_);
@@ -231,6 +351,7 @@ class RealTimeDspProcessor {
       r += (hiR + 0.35 * hiR * std::abs(hiR)) * fidelityMix;
     }
 
+    // 5. Night Mode Dialogue Compressor
     if (cfg_.nightModeEnabled) {
       const double det = std::max(std::abs(l), std::abs(r));
       if (det > nightEnv_) {
@@ -247,6 +368,7 @@ class RealTimeDspProcessor {
       r *= nightGain;
     }
 
+    // 6. M/S Soundstage Width & 3D Binaural Virtual Surround
     const double baseWidth = 1.0 + (std::clamp(cfg_.virtualizerPercent, 0.0, 100.0) / 100.0) * 0.85;
     const double surroundMix = std::clamp(cfg_.binauralSurroundIntensityPercent, 0.0, 100.0) / 100.0;
     const double binauralWidth = cfg_.binaural3dEnabled ? (1.18 + surroundMix * 0.48) : 1.0;
@@ -279,6 +401,7 @@ class RealTimeDspProcessor {
       binauralWriteIdx_ = (binauralWriteIdx_ + 1) & kBinauralDelayMask;
     }
 
+    // 7. 8D / 3D Orbit Panning & L/R Balance
     if (cfg_.orbit3dEnabled || std::abs(cfg_.stereoBalance) > 0.5) {
       if (cfg_.orbit3dEnabled) {
         orbitPhaseRad_ += (2.0 * kPi * std::clamp(cfg_.orbit3dSpeedHz, 0.05, 0.50)) / sampleRate_;
@@ -292,7 +415,18 @@ class RealTimeDspProcessor {
       r *= std::sin(angle) * 1.18;
     }
 
-    if (cfg_.limiterEnabled) {
+    // 8. Safe Post-EQ Volume Booster (100% - 200%) + Sleep Timer Smooth Fade
+    const double boostGain = std::clamp(cfg_.volumeBoostPercent, 100.0, 200.0) / 100.0;
+    if (boostGain > 1.001) {
+      l *= boostGain;
+      r *= boostGain;
+    }
+    l *= currentSleepFade_;
+    r *= currentSleepFade_;
+
+    // 9. Hardware Safety Limiter (-0.1 dBFS 64-sample Lookahead, forced ON whenever Volume Booster > 100%)
+    const bool safetyLimiterActive = cfg_.limiterEnabled || (boostGain > 1.001);
+    if (safetyLimiterActive) {
       const double lookPeak = std::max(std::abs(l), std::abs(r));
       const double targetGain = lookPeak > kCeilingLinear ? (kCeilingLinear / lookPeak) : 1.0;
       if (targetGain < limiterEnv_) {
@@ -320,6 +454,19 @@ class RealTimeDspProcessor {
     return silentSamples_ >= static_cast<size_t>(sampleRate_ * 0.25);
   }
 
+  inline bool isIdleAutoSuspended() const {
+    return cfg_.idleAutoSuspendEnabled &&
+           silentSamples_ >= static_cast<size_t>(sampleRate_ * kIdleAutoSuspendSec);
+  }
+
+  inline bool isCrossfading() const {
+    return crossfadeRemainingFrames_ > 0;
+  }
+
+  inline int crossfadeRemainingFrames() const {
+    return crossfadeRemainingFrames_;
+  }
+
   inline void noteInputPeak(float peak, size_t frames) {
     if (peak <= 1e-6f) {
       silentSamples_ += frames;
@@ -329,13 +476,23 @@ class RealTimeDspProcessor {
   }
 
  private:
+  bool initialized_ = false;
   double sampleRate_ = 48000.0;
   size_t silentSamples_ = 0;
   DspState cfg_;
-  Biquad autoEqFilters_[kNumBands];
-  Biquad eqFilters_[kNumBands];
-  Biquad bassShelf_;
-  double preampLin_ = 1.0;
+
+  EqCascadeBank activeBank_;
+  EqCascadeBank prevBank_;
+  int crossfadeTotalFrames_ = 0;
+  int crossfadeRemainingFrames_ = 0;
+
+  Biquad karaokeLowMid_;
+  Biquad karaokeHighMid_;
+
+  double targetSleepFade_ = 1.0;
+  double currentSleepFade_ = 1.0;
+  double sleepSmoothAlpha_ = 0.0014;
+
   double attackCoeff_ = 0.979;
   double releaseCoeff_ = 0.9996;
   double nightAttack_ = 0.996;
@@ -368,6 +525,8 @@ struct SpectrumSnapshot {
   float vocalEnergy = 0.0f;
   float rmsDbfs = -90.0f;
   bool isPlaying = false;
+  bool idleSuspended = false;
+  bool crossfading = false;
   uint32_t sampleRate = 48000;
   uint32_t channels = 2;
   bool apoActive = false;
@@ -385,6 +544,46 @@ SpectrumSnapshot g_snapshot;
 std::atomic<bool> g_running{false};
 std::thread g_captureThread;
 std::string g_targetDeviceId;
+
+std::string toLowerAscii(std::string s) {
+  for (char& c : s) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return s;
+}
+
+std::string classifyDeviceEndpointType(const std::string& name, const std::string& id) {
+  const std::string n = toLowerAscii(name);
+  const std::string d = toLowerAscii(id);
+  if (n.find("bluetooth") != std::string::npos ||
+      n.find("hands-free") != std::string::npos ||
+      n.find("airpods") != std::string::npos ||
+      n.find("buds") != std::string::npos ||
+      n.find("wh-1000") != std::string::npos ||
+      n.find("wf-1000") != std::string::npos ||
+      n.find("momentum") != std::string::npos ||
+      n.find("rockerz") != std::string::npos ||
+      n.find("airdopes") != std::string::npos ||
+      n.find("quietcomfort") != std::string::npos ||
+      d.find("bthenum") != std::string::npos ||
+      d.find("0000110b") != std::string::npos) {
+    return "BLUETOOTH";
+  }
+  if (n.find("usb") != std::string::npos ||
+      n.find("dac") != std::string::npos ||
+      n.find("hyperx") != std::string::npos ||
+      n.find("arctis") != std::string::npos ||
+      n.find("blackshark") != std::string::npos ||
+      n.find("lightspeed") != std::string::npos) {
+    return "USB_DAC";
+  }
+  if (n.find("headphone") != std::string::npos ||
+      n.find("headset") != std::string::npos ||
+      n.find("earphone") != std::string::npos) {
+    return "WIRED_HEADPHONES";
+  }
+  return "SPEAKER";
+}
 
 #ifdef _WIN32
 std::string wideToUtf8(const wchar_t* wstr) {
@@ -423,16 +622,17 @@ bool syncEqualizerApoConfig(const DspState& cfg) {
   if (!out.is_open()) return false;
 
   if (!cfg.enabled) {
-    out << "# Equiliser Pro — Bypassed\n";
+    out << "# Equiliser Pro Version 3 — Bypassed\n";
     out << "Preamp: 0.0 dB\n";
     return true;
   }
 
-  out << "# Equiliser Pro — Live Parametric DSP\n";
-  out << "Preamp: " << cfg.preampDb << " dB\n";
+  const double boostDb = 20.0 * std::log10(std::clamp(cfg.volumeBoostPercent, 100.0, 200.0) / 100.0);
+  out << "# Equiliser Pro Version 3 — Live Parametric DSP\n";
+  out << "Preamp: " << (cfg.preampDb + boostDb) << " dB\n";
   for (int i = 0; i < kNumBands; ++i) {
     if (std::abs(cfg.autoEqGains[i]) >= 0.05) {
-      out << "Filter: ON PK Fc " << kIsoFreqs[i] << " Hz Gain " << cfg.autoEqGains[i] << " dB Q 1.41\n";
+      out << "Filter: ON PK Fc " << kIsoFreqs[i] << " Hz Gain " << cfg.autoEqGains[i] << " dB Q " << cfg.autoEqQs[i] << "\n";
     }
   }
   if (cfg.bassBoostPercent > 0.5) {
@@ -578,11 +778,20 @@ void captureLoop(std::string deviceId) {
       if (FAILED(hr)) break;
 
       if (packetLength == 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(6));
         auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastActiveTime).count() > 1200) {
+        const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastActiveTime).count();
+        bool autoSuspendOn = true;
+        {
+          std::lock_guard<std::mutex> lock(g_configMutex);
+          autoSuspendOn = g_dspConfig.idleAutoSuspendEnabled;
+        }
+        const bool suspendedNow = autoSuspendOn && (idleMs >= static_cast<long long>(kIdleAutoSuspendSec * 1000.0));
+        std::this_thread::sleep_for(std::chrono::milliseconds(suspendedNow ? 24 : 6));
+        if (idleMs > 1200) {
           std::lock_guard<std::mutex> lock(g_spectrumMutex);
           g_snapshot.isPlaying = false;
+          g_snapshot.idleSuspended = suspendedNow;
+          g_snapshot.crossfading = false;
           g_snapshot.bassEnergy *= 0.8f;
           g_snapshot.vocalEnergy *= 0.8f;
           for (float& b : g_snapshot.bins) b *= 0.8f;
@@ -619,6 +828,7 @@ void captureLoop(std::string deviceId) {
 
         double sumSq = 0.0;
         if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && pData && numFrames > 0) {
+          float blockPeak = 0.0f;
           for (UINT32 f = 0; f < numFrames; ++f) {
             double left = 0.0, right = 0.0;
             if (isFloat) {
@@ -630,8 +840,13 @@ void captureLoop(std::string deviceId) {
               left = samples[f * channels] / 32768.0;
               right = channels > 1 ? (samples[f * channels + 1] / 32768.0) : left;
             }
+            const float instPeak = static_cast<float>(std::max(std::abs(left), std::abs(right)));
+            if (instPeak > blockPeak) blockPeak = instPeak;
 
-            dsp.processFrame(left, right);
+            if (!dsp.isIdleAutoSuspended() || instPeak > 1e-5f) {
+              if (instPeak > 1e-5f) dsp.noteInputPeak(instPeak, 1);
+              dsp.processFrame(left, right);
+            }
 
             if (outRenderPtr && f < writableFrames) {
               if (isFloat) {
@@ -656,12 +871,15 @@ void captureLoop(std::string deviceId) {
               }
               snap.sampleRate = sampleRate;
               snap.channels = channels;
+              snap.crossfading = dsp.isCrossfading();
+              snap.idleSuspended = dsp.isIdleAutoSuspended();
               computeSpectrumFromWindow(windowBuf, sampleRate, snap);
               const double rms = std::sqrt(sumSq / std::max<size_t>(1, windowBuf.size()));
               snap.rmsDbfs = static_cast<float>(20.0 * std::log10(rms + 1e-9));
               if (snap.rmsDbfs > -72.0f) {
                 lastActiveTime = std::chrono::steady_clock::now();
                 snap.isPlaying = true;
+                snap.idleSuspended = false;
               }
               {
                 std::lock_guard<std::mutex> lock(g_spectrumMutex);
@@ -670,9 +888,15 @@ void captureLoop(std::string deviceId) {
               windowBuf.clear();
             }
           }
-        } else if (outRenderPtr && writableFrames > 0) {
-          renderClient->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
-          outRenderPtr = nullptr;
+          if (blockPeak <= 1e-6f) {
+            dsp.noteInputPeak(0.0f, numFrames);
+          }
+        } else {
+          dsp.noteInputPeak(0.0f, numFrames);
+          if (outRenderPtr && writableFrames > 0) {
+            renderClient->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+            outRenderPtr = nullptr;
+          }
         }
 
         if (outRenderPtr && writableFrames > 0) {
@@ -733,8 +957,11 @@ Napi::Value ListDevices(const Napi::CallbackInfo& info) {
         LPWSTR idWstr = nullptr;
         IPropertyStore* props = nullptr;
         Napi::Object obj = Napi::Object::New(env);
+        std::string devIdUtf8;
+        std::string devNameUtf8 = "Windows Audio Output";
         if (SUCCEEDED(dev->GetId(&idWstr)) && idWstr) {
-          obj.Set("id", wideToUtf8(idWstr));
+          devIdUtf8 = wideToUtf8(idWstr);
+          obj.Set("id", devIdUtf8);
           obj.Set("isDefault", defaultId == idWstr);
           CoTaskMemFree(idWstr);
         }
@@ -742,13 +969,13 @@ Napi::Value ListDevices(const Napi::CallbackInfo& info) {
           PROPVARIANT varName;
           PropVariantInit(&varName);
           if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &varName)) && varName.vt == VT_LPWSTR) {
-            obj.Set("name", wideToUtf8(varName.pwszVal));
-          } else {
-            obj.Set("name", "Windows Audio Output");
+            devNameUtf8 = wideToUtf8(varName.pwszVal);
           }
           PropVariantClear(&varName);
           props->Release();
         }
+        obj.Set("name", devNameUtf8);
+        obj.Set("endpointType", classifyDeviceEndpointType(devNameUtf8, devIdUtf8));
         result.Set(outIdx++, obj);
         dev->Release();
       }
@@ -757,6 +984,8 @@ Napi::Value ListDevices(const Napi::CallbackInfo& info) {
     enumerator->Release();
   }
   if (comInit) CoUninitialize();
+#else
+  (void)classifyDeviceEndpointType;
 #endif
   return result;
 }
@@ -819,6 +1048,11 @@ Napi::Value UpdateDspConfig(const Napi::CallbackInfo& info) {
   if (obj.Has("subBassPunchPercent")) next.subBassPunchPercent = obj.Get("subBassPunchPercent").ToNumber().DoubleValue();
   if (obj.Has("fidelityEnhancerPercent")) next.fidelityEnhancerPercent = obj.Get("fidelityEnhancerPercent").ToNumber().DoubleValue();
   if (obj.Has("nightModeEnabled")) next.nightModeEnabled = obj.Get("nightModeEnabled").ToBoolean().Value();
+  if (obj.Has("karaokeEnabled")) next.karaokeEnabled = obj.Get("karaokeEnabled").ToBoolean().Value();
+  if (obj.Has("karaokeVocalCutPercent")) next.karaokeVocalCutPercent = obj.Get("karaokeVocalCutPercent").ToNumber().DoubleValue();
+  if (obj.Has("volumeBoostPercent")) next.volumeBoostPercent = obj.Get("volumeBoostPercent").ToNumber().DoubleValue();
+  if (obj.Has("sleepFadeMultiplier")) next.sleepFadeMultiplier = obj.Get("sleepFadeMultiplier").ToNumber().DoubleValue();
+  if (obj.Has("idleAutoSuspendEnabled")) next.idleAutoSuspendEnabled = obj.Get("idleAutoSuspendEnabled").ToBoolean().Value();
   if (obj.Has("renderDeviceId") && obj.Get("renderDeviceId").IsString()) {
     next.renderDeviceId = obj.Get("renderDeviceId").As<Napi::String>().Utf8Value();
   }
@@ -830,7 +1064,18 @@ Napi::Value UpdateDspConfig(const Napi::CallbackInfo& info) {
       next.autoEqGains[i] = aq.Get(i).ToNumber().DoubleValue();
     }
   } else if (obj.Has("autoEqProfileId") && obj.Get("autoEqProfileId").IsNull()) {
-    for (int i = 0; i < kNumBands; ++i) next.autoEqGains[i] = 0.0;
+    for (int i = 0; i < kNumBands; ++i) {
+      next.autoEqGains[i] = 0.0;
+      next.autoEqQs[i] = 1.41;
+    }
+  }
+
+  if (obj.Has("autoEqQs") && obj.Get("autoEqQs").IsArray()) {
+    Napi::Array aqq = obj.Get("autoEqQs").As<Napi::Array>();
+    const uint32_t len = std::min<uint32_t>(aqq.Length(), kNumBands);
+    for (uint32_t i = 0; i < len; ++i) {
+      next.autoEqQs[i] = aqq.Get(i).ToNumber().DoubleValue();
+    }
   }
 
   if (obj.Has("bands") && obj.Get("bands").IsArray()) {
@@ -851,9 +1096,11 @@ Napi::Value UpdateDspConfig(const Napi::CallbackInfo& info) {
     std::lock_guard<std::mutex> lock(g_configMutex);
     g_dspConfig = next;
   }
+  bool crossfading = false;
   {
     std::lock_guard<std::mutex> lock(g_processorMutex);
     g_blockProcessor.configure(next, 48000.0);
+    crossfading = g_blockProcessor.isCrossfading();
   }
 
   bool apoSynced = false;
@@ -863,6 +1110,7 @@ Napi::Value UpdateDspConfig(const Napi::CallbackInfo& info) {
   {
     std::lock_guard<std::mutex> lock(g_spectrumMutex);
     g_snapshot.apoActive = apoSynced;
+    g_snapshot.crossfading = crossfading;
   }
   return Napi::Boolean::New(env, true);
 }
@@ -893,7 +1141,7 @@ Napi::Value ProcessAudioBlock(const Napi::CallbackInfo& info) {
 
   float* data = buf.Data();
   const size_t frames = sampleCount / 2;
-  if (!cfgCopy.enabled) {
+  if (!cfgCopy.enabled && cfgCopy.sleepFadeMultiplier >= 0.999) {
     return Napi::Boolean::New(env, true);
   }
   float peak = 0.0f;
@@ -902,17 +1150,25 @@ Napi::Value ProcessAudioBlock(const Napi::CallbackInfo& info) {
     if (a > peak) peak = a;
   }
   std::lock_guard<std::mutex> lock(g_processorMutex);
-  if (peak <= 1e-6f && g_blockProcessor.isSilentSettled()) {
-    return Napi::Boolean::New(env, true);
-  }
   g_blockProcessor.configure(cfgCopy, sampleRate);
   g_blockProcessor.noteInputPeak(peak, frames);
+  if (peak <= 1e-6f && (g_blockProcessor.isSilentSettled() || g_blockProcessor.isIdleAutoSuspended())) {
+    std::lock_guard<std::mutex> sLock(g_spectrumMutex);
+    g_snapshot.idleSuspended = g_blockProcessor.isIdleAutoSuspended();
+    g_snapshot.crossfading = g_blockProcessor.isCrossfading();
+    return Napi::Boolean::New(env, true);
+  }
   for (size_t f = 0; f < frames; ++f) {
     double l = static_cast<double>(data[f * 2]);
     double r = static_cast<double>(data[f * 2 + 1]);
     g_blockProcessor.processFrame(l, r);
     data[f * 2] = static_cast<float>(l);
     data[f * 2 + 1] = static_cast<float>(r);
+  }
+  {
+    std::lock_guard<std::mutex> sLock(g_spectrumMutex);
+    g_snapshot.idleSuspended = g_blockProcessor.isIdleAutoSuspended();
+    g_snapshot.crossfading = g_blockProcessor.isCrossfading();
   }
   return Napi::Boolean::New(env, true);
 }
@@ -934,6 +1190,8 @@ Napi::Value GetSpectrumFrame(const Napi::CallbackInfo& info) {
   out.Set("vocalEnergy", snap.vocalEnergy);
   out.Set("rmsDbfs", snap.rmsDbfs);
   out.Set("isPlaying", snap.isPlaying);
+  out.Set("idleSuspended", snap.idleSuspended);
+  out.Set("crossfading", snap.crossfading);
   out.Set("sampleRate", snap.sampleRate);
   out.Set("channels", snap.channels);
   out.Set("apoActive", snap.apoActive);
@@ -963,6 +1221,7 @@ Napi::Value ListAppSessions(const Napi::CallbackInfo& info) {
             if (FAILED(sessionEnum->GetSession(i, &ctrl)) || !ctrl) continue;
             IAudioSessionControl2* ctrl2 = nullptr;
             ISimpleAudioVolume* vol = nullptr;
+            IAudioMeterInformation* meter = nullptr;
             if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
               DWORD pid = 0;
               ctrl2->GetProcessId(&pid);
@@ -975,7 +1234,19 @@ Napi::Value ListAppSessions(const Napi::CallbackInfo& info) {
                 vol->GetMute(&muted);
                 vol->Release();
               }
+              float peakVal = 0.0f;
+              if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioMeterInformation), reinterpret_cast<void**>(&meter))) && meter) {
+                meter->GetPeakValue(&peakVal);
+                meter->Release();
+              }
+              std::string displayNameUtf8;
+              LPWSTR dispWstr = nullptr;
+              if (SUCCEEDED(ctrl->GetDisplayName(&dispWstr)) && dispWstr) {
+                displayNameUtf8 = wideToUtf8(dispWstr);
+                CoTaskMemFree(dispWstr);
+              }
               std::string procName = pid == 0 ? "System Sounds" : ("PID " + std::to_string(pid));
+              std::string exeName = pid == 0 ? "SystemSounds.exe" : "";
               if (pid != 0) {
                 HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
                 if (hProc) {
@@ -985,6 +1256,7 @@ Napi::Value ListAppSessions(const Napi::CallbackInfo& info) {
                     std::wstring wp(exePath);
                     size_t slash = wp.find_last_of(L"\\/");
                     std::wstring base = (slash != std::wstring::npos) ? wp.substr(slash + 1) : wp;
+                    exeName = wideToUtf8(base.c_str());
                     size_t dot = base.find_last_of(L'.');
                     if (dot != std::wstring::npos) base = base.substr(0, dot);
                     procName = wideToUtf8(base.c_str());
@@ -995,8 +1267,11 @@ Napi::Value ListAppSessions(const Napi::CallbackInfo& info) {
               Napi::Object item = Napi::Object::New(env);
               item.Set("pid", static_cast<uint32_t>(pid));
               item.Set("name", procName);
+              item.Set("exeName", exeName.empty() ? (procName + ".exe") : exeName);
+              item.Set("displayName", displayNameUtf8);
               item.Set("volume", masterVol);
               item.Set("muted", static_cast<bool>(muted));
+              item.Set("peakMeter", peakVal);
               item.Set("active", state == AudioSessionStateActive);
               result.Set(outIdx++, item);
               ctrl2->Release();

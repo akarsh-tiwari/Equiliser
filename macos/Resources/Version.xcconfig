@@ -1,0 +1,4 @@
+// Equiliser Pro macOS Version 3 Build Configuration
+MARKETING_VERSION = 3
+CURRENT_PROJECT_VERSION = 3
+MACOSX_DEPLOYMENT_TARGET = 14.0

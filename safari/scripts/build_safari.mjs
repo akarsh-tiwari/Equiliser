@@ -15,6 +15,7 @@ const JavaScriptObfuscator = winRequire("javascript-obfuscator");
 const srcDir = path.join(safariDir, "src");
 const extDir = path.join(safariDir, "extension");
 const studioDir = path.join(safariDir, "studio");
+const releasesDir = path.join(repoRoot, "releases");
 
 function obfuscateCode(code, { isModule = false, selfDefend = false } = {}) {
   const result = JavaScriptObfuscator.obfuscate(code, {
@@ -22,14 +23,15 @@ function obfuscateCode(code, { isModule = false, selfDefend = false } = {}) {
     identifierNamesGenerator: "hexadecimal",
     renameGlobals: false,
     controlFlowFlattening: true,
-    controlFlowFlatteningThreshold: 0.4,
+    controlFlowFlatteningThreshold: 0.35,
     deadCodeInjection: true,
-    deadCodeInjectionThreshold: 0.15,
+    deadCodeInjectionThreshold: 0.12,
     stringArray: true,
     stringArrayEncoding: ["base64"],
     stringArrayRotate: true,
     stringArrayShuffle: true,
     stringArrayThreshold: 0.75,
+    unicodeEscapeSequence: false,
     selfDefending: selfDefend,
     disableConsoleOutput: true,
     sourceMap: false,
@@ -46,6 +48,7 @@ async function bundleAndObfuscate({ entry, outFile, format = "esm", selfDefend =
     format,
     platform: "browser",
     target: ["safari17"],
+    charset: "utf8",
     minify: true,
     sourcemap: false,
     legalComments: "none",
@@ -58,6 +61,29 @@ async function bundleAndObfuscate({ entry, outFile, format = "esm", selfDefend =
   execFileSync(process.execPath, ["--check", outFile], { stdio: "pipe" });
 }
 
+function packageReleaseZip() {
+  fs.mkdirSync(releasesDir, { recursive: true });
+  const zipPath = path.join(releasesDir, "Equiliser-Pro-v3-Safari-Extension.zip");
+  if (fs.existsSync(zipPath)) {
+    fs.unlinkSync(zipPath);
+  }
+  execFileSync(
+    "zip",
+    [
+      "-r",
+      zipPath,
+      "extension",
+      "studio",
+      "ENABLE_IN_SAFARI.txt",
+      "-x",
+      "*.map",
+      "*.DS_Store"
+    ],
+    { cwd: safariDir, stdio: "pipe" }
+  );
+  return zipPath;
+}
+
 async function main() {
   for (const dir of [extDir, studioDir]) {
     for (const f of fs.readdirSync(dir)) {
@@ -65,6 +91,13 @@ async function main() {
         fs.unlinkSync(path.join(dir, f));
       }
     }
+  }
+
+  // Ensure manifest.json is strictly Version "3"
+  const manifestPath = path.join(extDir, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  if (manifest.version !== "3") {
+    throw new Error(`Expected safari/extension/manifest.json version === "3", got "${manifest.version}"`);
   }
 
   await bundleAndObfuscate({
@@ -125,10 +158,14 @@ async function main() {
     throw new Error(`Unexpected source map files generated: ${mapFiles.join(", ")}`);
   }
 
+  const zipOut = packageReleaseZip();
+
   console.log(JSON.stringify({
     status: "OK",
+    version: manifest.version,
     extensionBundles: ["background.js", "content_dsp.js", "popup.js", "dsp_core.mjs", "popup.css", "popup.html"],
     studioBundle: "studio/studio.min.js",
+    releaseArchive: path.relative(repoRoot, zipOut),
     sourceMaps: 0
   }));
 }

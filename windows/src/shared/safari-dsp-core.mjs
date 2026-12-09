@@ -1,3 +1,11 @@
+export const APP_VERSION_SEMVER = "3.0.0";
+export const APP_BUILD_VERSION = 3;
+export const APP_VERSION_LABEL = "Version 3";
+
+export const CROSSFADE_DURATION_MS = 150;
+export const SILENCE_AUTO_SUSPEND_MS = 15 * 60 * 1000;
+export const SLEEP_FADEOUT_DURATION_MS = 15 * 1000;
+
 export const ISO_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 export const ISO_SHORT_LABELS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 export const ISO_FULL_LABELS = [
@@ -7,7 +15,7 @@ export const ISO_FULL_LABELS = [
 
 export const DEFAULT_Q = 1.41;
 
-function makeBands(gains, qs = []) {
+export function makeBands(gains, qs = []) {
   return ISO_FREQUENCIES.map((frequencyHz, index) => ({
     index,
     frequencyHz,
@@ -24,15 +32,36 @@ export const LEGACY_PRESET_ALIASES = {
   crystal_vocals: "podcast_clear_speech",
   acoustic_soundstage: "acoustic_ghazal_unplugged",
   cinema_gaming: "dolby_cinema_pro",
-  night_loudness: "lofi_chill_fletcher"
+  night_loudness: "lofi_chill_fletcher",
+  bollywood: "bollywood_hindi_vocals",
+  rock: "rock_metal_clarity",
+  pop: "pop_modern_radio",
+  classical: "classical_orchestral_hall",
+  hip_hop: "hip_hop_808_boom",
+  hiphop: "hip_hop_808_boom",
+  edm: "punchy_club_edm",
+  gaming: "competitive_gaming_fps",
+  gaming_footsteps: "competitive_gaming_fps",
+  podcast: "podcast_clear_speech"
 };
+
+export const SIGNATURE_GENRE_SHORTCUTS = [
+  { id: "bollywood_hindi_vocals", labelKey: "genre_bollywood", fallback: "Bollywood" },
+  { id: "rock_metal_clarity", labelKey: "genre_rock", fallback: "Rock" },
+  { id: "pop_modern_radio", labelKey: "genre_pop", fallback: "Pop" },
+  { id: "classical_orchestral_hall", labelKey: "genre_classical", fallback: "Classical" },
+  { id: "hip_hop_808_boom", labelKey: "genre_hiphop", fallback: "Hip-Hop" },
+  { id: "punchy_club_edm", labelKey: "genre_edm", fallback: "EDM" },
+  { id: "competitive_gaming_fps", labelKey: "genre_gaming", fallback: "Gaming (Footsteps)" },
+  { id: "podcast_clear_speech", labelKey: "genre_podcast", fallback: "Podcast" }
+];
 
 export const BUILT_IN_PRESETS = [
   {
     id: "m4_air_speakers_master",
-    name: "MacBook Air M4 (4-Speaker Studio)",
-    subtitle: "Calibrated for M4 Air 4-speaker array: controlled 62 Hz warmth, -1.8 dB @ 250 Hz desk-reflection cut & holographic vocal clarity",
-    category: "Apple Silicon",
+    name: "Laptop Studio Speakers Master",
+    subtitle: "Calibrated for laptop & desktop speaker arrays: controlled 62 Hz warmth, -1.8 dB @ 250 Hz desk-reflection cut & holographic vocal clarity",
+    category: "Speakers & Studio",
     isBuiltIn: true,
     bands: makeBands(
       [1.4, 3.8, 1.2, -1.8, -0.8, 0.8, 2.4, 2.6, 1.8, 2.6],
@@ -48,7 +77,7 @@ export const BUILT_IN_PRESETS = [
   {
     id: "harman_over_ear_2018",
     name: "Harman Over-Ear 2018 Reference",
-    subtitle: "Gold-standard audiophile target for M4 3.5mm high-impedance jack: clean sub-bass shelf, zero 250 Hz mud & silky highs",
+    subtitle: "Gold-standard audiophile target for wired & studio headphones: clean sub-bass shelf, zero 250 Hz mud & silky highs",
     category: "Audiophile",
     isBuiltIn: true,
     bands: makeBands(
@@ -116,7 +145,7 @@ export const BUILT_IN_PRESETS = [
   {
     id: "airpods_pro_2_adaptive",
     name: "Apple AirPods Pro 2 Adaptive Curve",
-    subtitle: "Balanced vocal-forward clarity, tight controlled punch & effortless top-octave air on macOS Safari",
+    subtitle: "Balanced vocal-forward clarity, tight controlled punch & effortless top-octave air on Windows Bluetooth",
     category: "Signature",
     isBuiltIn: true,
     bands: makeBands(
@@ -183,9 +212,9 @@ export const BUILT_IN_PRESETS = [
   },
   {
     id: "punchy_club_edm",
-    name: "Punchy Club & EDM Festival",
+    name: "EDM (Festival Drop & Wide Synth)",
     subtitle: "Visceral 62 Hz chest slam, clean vocal drop, sparkling 8–16 kHz hi-hats & wide festival stereo",
-    category: "Bass & Club",
+    category: "Genre & Vocal",
     isBuiltIn: true,
     bands: makeBands(
       [5.8, 6.2, 2.2, -1.8, -1.0, 0.8, 2.2, 3.0, 3.8, 3.6],
@@ -199,8 +228,25 @@ export const BUILT_IN_PRESETS = [
     stageMode: "DUAL_PRE_POST"
   },
   {
+    id: "hip_hop_808_boom",
+    name: "Hip-Hop (Deep 808 & Crisp Flow)",
+    subtitle: "Authoritative 31–62 Hz 808 sub-bass slam, -2.4 dB @ 250 Hz anti-mud cut & razor-sharp vocal flow",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [6.4, 5.2, 1.2, -2.4, -0.6, 1.2, 2.4, 2.8, 2.2, 2.4],
+      [0.84, 1.05, 1.40, 1.80, 1.45, 1.30, 1.25, 1.30, 1.40, 0.95]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 36,
+    virtualizerPercent: 20,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
     id: "bollywood_hindi_vocals",
-    name: "Bollywood & Hindi Vocals Master",
+    name: "Bollywood (Lush Vocals & Tabla)",
     subtitle: "Silky lead vocals forward (1.5–3.5 kHz), punchy tabla/dholak transients & lush harmonium/strings",
     category: "Genre & Vocal",
     isBuiltIn: true,
@@ -214,6 +260,57 @@ export const BUILT_IN_PRESETS = [
     virtualizerPercent: 22,
     limiterEnabled: true,
     stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "pop_modern_radio",
+    name: "Pop (Modern Punch & Vocal Air)",
+    subtitle: "Tight 62 Hz rhythm groove, clean lower-mids, vibrant 2–4 kHz hook presence & sparkling 16 kHz studio sheen",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [2.8, 3.6, 1.0, -1.6, 0.4, 1.8, 2.8, 3.0, 2.0, 3.2],
+      [0.95, 1.12, 1.40, 1.65, 1.40, 1.25, 1.20, 1.25, 1.45, 0.90]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 16,
+    virtualizerPercent: 24,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "rock_metal_clarity",
+    name: "Rock (Guitar Crunch & Tight Kick)",
+    subtitle: "Tightens fast double-kick drums, adds 1–4 kHz electric guitar crunch & controls cymbal glare",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [3.8, 4.2, 0.8, -2.2, -0.6, 2.0, 3.4, 3.2, 1.0, 2.4],
+      [0.92, 1.15, 1.45, 1.85, 1.50, 1.30, 1.22, 1.30, 1.90, 0.95]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 14,
+    virtualizerPercent: 18,
+    limiterEnabled: true,
+    stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "classical_orchestral_hall",
+    name: "Classical (Concert Hall & Strings)",
+    subtitle: "Natural cello/contrabass body, uncolored acoustic timbre & airy 8–16 kHz symphonic hall decay",
+    category: "Genre & Vocal",
+    isBuiltIn: true,
+    bands: makeBands(
+      [2.0, 2.4, 1.0, 0.0, 0.4, 0.8, 1.6, 2.0, 2.6, 3.4],
+      [0.90, 1.10, 1.35, 1.41, 1.30, 1.25, 1.25, 1.25, 1.15, 0.85]
+    ),
+    preampDb: 0.0,
+    autoPreamp: true,
+    bassBoostPercent: 4,
+    virtualizerPercent: 46,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
   },
   {
     id: "acoustic_ghazal_unplugged",
@@ -250,27 +347,10 @@ export const BUILT_IN_PRESETS = [
     stageMode: "DUAL_PRE_POST"
   },
   {
-    id: "podcast_clear_speech",
-    name: "Podcast & Clear Speech",
-    subtitle: "Cuts 31–125 Hz AC/traffic rumble and elevates 2–4 kHz consonant intelligibility",
-    category: "Genre & Vocal",
-    isBuiltIn: true,
-    bands: makeBands(
-      [-6.5, -4.5, -2.2, -0.8, 1.4, 3.4, 4.2, 3.8, 0.8, -0.6],
-      [0.85, 1.05, 1.35, 1.55, 1.35, 1.20, 1.15, 1.25, 1.80, 1.20]
-    ),
-    preampDb: 0.5,
-    autoPreamp: true,
-    bassBoostPercent: 0,
-    virtualizerPercent: 0,
-    limiterEnabled: true,
-    stageMode: "POST_EQ_ONLY"
-  },
-  {
     id: "competitive_gaming_fps",
-    name: "Competitive Gaming (Footsteps & Directional)",
+    name: "Gaming (Footsteps & Directional)",
     subtitle: "Tames booming 62–125 Hz explosions & sharpens 2–8 kHz footsteps, reloads & spatial cues",
-    category: "Cinema & Spatial",
+    category: "Gaming & Podcast",
     isBuiltIn: true,
     bands: makeBands(
       [-2.5, -3.5, -3.0, -1.2, 0.8, 2.2, 4.2, 4.6, 3.8, 1.8],
@@ -284,21 +364,55 @@ export const BUILT_IN_PRESETS = [
     stageMode: "POST_EQ_ONLY"
   },
   {
-    id: "rock_metal_clarity",
-    name: "Rock & Metal Clarity",
-    subtitle: "Tightens fast double-kick drums, adds 1–4 kHz electric guitar crunch & controls cymbal glare",
-    category: "Genre & Vocal",
+    id: "gaming_immersive_rpg",
+    name: "Gaming RPG (3D Open-World Spatial)",
+    subtitle: "Cinematic sub-bass weight paired with wide 3D binaural staging & clear character dialogue",
+    category: "Gaming & Podcast",
     isBuiltIn: true,
     bands: makeBands(
-      [3.8, 4.2, 0.8, -2.2, -0.6, 2.0, 3.4, 3.2, 1.0, 2.4],
-      [0.92, 1.15, 1.45, 1.85, 1.50, 1.30, 1.22, 1.30, 1.90, 0.95]
+      [4.2, 3.2, -1.0, -1.6, 0.4, 1.8, 3.2, 3.4, 2.8, 2.6],
+      [0.90, 1.10, 1.45, 1.65, 1.40, 1.25, 1.20, 1.25, 1.35, 0.95]
     ),
     preampDb: 0.0,
     autoPreamp: true,
-    bassBoostPercent: 14,
-    virtualizerPercent: 18,
+    bassBoostPercent: 20,
+    virtualizerPercent: 56,
     limiterEnabled: true,
     stageMode: "DUAL_PRE_POST"
+  },
+  {
+    id: "podcast_clear_speech",
+    name: "Podcast (Crisp Vocal Clarity)",
+    subtitle: "Cuts 31–125 Hz AC/traffic rumble and elevates 2–4 kHz consonant intelligibility",
+    category: "Gaming & Podcast",
+    isBuiltIn: true,
+    bands: makeBands(
+      [-6.5, -4.5, -2.2, -0.8, 1.4, 3.4, 4.2, 3.8, 0.8, -0.6],
+      [0.85, 1.05, 1.35, 1.55, 1.35, 1.20, 1.15, 1.25, 1.80, 1.20]
+    ),
+    preampDb: 0.5,
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
+  },
+  {
+    id: "audiobook_warm_voice",
+    name: "Audiobook & Talk (Warm Broadcast)",
+    subtitle: "Smooth FM-broadcast chest warmth at 125 Hz, crisp diction & de-essed 8 kHz for long-session comfort",
+    category: "Gaming & Podcast",
+    isBuiltIn: true,
+    bands: makeBands(
+      [-5.0, -2.5, 1.2, 0.4, 1.0, 2.4, 3.2, 2.4, -1.6, -1.2],
+      [0.88, 1.10, 1.30, 1.45, 1.35, 1.25, 1.20, 1.35, 2.10, 1.15]
+    ),
+    preampDb: 0.5,
+    autoPreamp: true,
+    bassBoostPercent: 0,
+    virtualizerPercent: 0,
+    limiterEnabled: true,
+    stageMode: "POST_EQ_ONLY"
   },
   {
     id: "studio_flat",
@@ -317,7 +431,7 @@ export const BUILT_IN_PRESETS = [
   {
     id: "call_voice_clarity",
     name: "Call Clarity & Voice Boost",
-    subtitle: "Low-latency call tuning: attenuates <150 Hz wind/rumble & lifts 1–4 kHz speech articulation",
+    subtitle: "Low-latency VoIP call tuning: attenuates <150 Hz rumble & lifts 1–4 kHz speech articulation",
     category: "Voice & Calls",
     isBuiltIn: true,
     bands: makeBands(
@@ -385,22 +499,22 @@ export function resolveThemePalette(config) {
 }
 
 export function resolveCanonicalPresetId(id) {
-  if (!id || typeof id !== "string") return "m4_air_speakers_master";
+  if (!id || typeof id !== "string") return "harman_over_ear_2018";
   return LEGACY_PRESET_ALIASES[id] || id;
 }
 
 export function defaultConfig() {
-  const m4 = BUILT_IN_PRESETS[0];
+  const defPreset = BUILT_IN_PRESETS[1]; // harman_over_ear_2018
   return {
     dspEnabled: true,
     attachGlobalMix: true,
-    activePresetId: m4.id,
+    activePresetId: defPreset.id,
     isModifiedFromPreset: false,
-    bands: m4.bands.map((b) => ({ ...b })),
-    preampDb: m4.preampDb,
+    bands: defPreset.bands.map((b) => ({ ...b })),
+    preampDb: defPreset.preampDb,
     autoPreamp: true,
-    bassBoostPercent: m4.bassBoostPercent,
-    virtualizerPercent: m4.virtualizerPercent,
+    bassBoostPercent: defPreset.bassBoostPercent,
+    virtualizerPercent: defPreset.virtualizerPercent,
     orbit3dEnabled: false,
     orbit3dSpeedHz: 0.14,
     orbit3dDepthPercent: 80,
@@ -411,10 +525,14 @@ export function defaultConfig() {
     subBassPunchPercent: 0,
     fidelityEnhancerPercent: 0,
     nightModeEnabled: false,
+    karaokeEnabled: false,
+    karaokeVocalCutPercent: 75,
+    volumeBoostPercent: 100,
+    volumeBoostWarningAccepted: false,
     autoEqProfileId: null,
     limiterEnabled: true,
     mbcEnabled: true,
-    stageMode: m4.stageMode,
+    stageMode: defPreset.stageMode,
     permanentBackgroundMode: true,
     ultraLowBatteryMode: true,
     stealthNotificationMode: true,
@@ -451,6 +569,44 @@ export function defaultConfig() {
   };
 }
 
+export function sanitizePresetObject(raw, fallbackName = "Custom Preset") {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const cleanName = String(src.name || fallbackName).trim().slice(0, 64) || fallbackName;
+  const cleanSub = String(src.subtitle || "Custom 10-band parametric DSP curve").trim().slice(0, 140);
+  const cleanId = typeof src.id === "string" && src.id.trim()
+    ? src.id.trim()
+    : `custom_${Math.random().toString(16).slice(2, 10)}`;
+  const bands = Array.isArray(src.bands) && src.bands.length === 10
+    ? src.bands.map((b, idx) => {
+        const g = typeof b === "number" ? b : Number(b?.gainDb ?? 0);
+        const q = typeof b === "object" && b !== null ? Number(b.qFactor ?? DEFAULT_Q) : DEFAULT_Q;
+        const en = typeof b === "object" && b !== null ? b.enabled !== false : true;
+        return {
+          index: idx,
+          frequencyHz: ISO_FREQUENCIES[idx],
+          gainDb: Math.round(Math.max(-12, Math.min(12, Number.isFinite(g) ? g : 0)) * 10) / 10,
+          qFactor: Math.round(Math.max(0.5, Math.min(4.0, Number.isFinite(q) && q > 0.1 ? q : DEFAULT_Q)) * 100) / 100,
+          enabled: en
+        };
+      })
+    : makeBands([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const validStages = new Set(["DUAL_PRE_POST", "POST_EQ_ONLY", "PRE_EQ_ONLY"]);
+  return {
+    id: cleanId,
+    name: cleanName,
+    subtitle: cleanSub,
+    category: typeof src.category === "string" && src.category.trim() ? src.category.trim() : "Custom",
+    isBuiltIn: false,
+    bands,
+    preampDb: Math.max(-15, Math.min(15, Number(src.preampDb) || 0)),
+    autoPreamp: src.autoPreamp !== false,
+    bassBoostPercent: Math.max(0, Math.min(100, Number(src.bassBoostPercent) || 0)),
+    virtualizerPercent: Math.max(0, Math.min(100, Number(src.virtualizerPercent) || 0)),
+    limiterEnabled: src.limiterEnabled !== false,
+    stageMode: validStages.has(src.stageMode) ? src.stageMode : "DUAL_PRE_POST"
+  };
+}
+
 export function sanitizeConfig(raw) {
   const base = defaultConfig();
   if (!raw || typeof raw !== "object") return base;
@@ -467,6 +623,17 @@ export function sanitizeConfig(raw) {
   const validTheme = BACKGROUND_THEMES.some((t) => t.key === raw.backgroundTheme)
     ? raw.backgroundTheme
     : base.backgroundTheme;
+
+  const customPresets = Array.isArray(raw.customPresets)
+    ? raw.customPresets.filter(Boolean).map((p) => sanitizePresetObject(p))
+    : [];
+
+  const volumeWarningAccepted = Boolean(raw.volumeBoostWarningAccepted);
+  const rawBoost = Number(raw.volumeBoostPercent);
+  const clampedBoost = Number.isFinite(rawBoost)
+    ? Math.max(100, Math.min(200, Math.round(rawBoost)))
+    : 100;
+  const effectiveBoost = volumeWarningAccepted ? clampedBoost : 100;
 
   return {
     ...base,
@@ -490,50 +657,105 @@ export function sanitizeConfig(raw) {
     subBassPunchPercent: Math.max(0, Math.min(100, Number(raw.subBassPunchPercent) || 0)),
     fidelityEnhancerPercent: Math.max(0, Math.min(100, Number(raw.fidelityEnhancerPercent) || 0)),
     nightModeEnabled: Boolean(raw.nightModeEnabled),
+    karaokeEnabled: Boolean(raw.karaokeEnabled),
+    karaokeVocalCutPercent: Math.max(0, Math.min(100, raw.karaokeVocalCutPercent !== undefined ? Number(raw.karaokeVocalCutPercent) : 75)),
+    volumeBoostWarningAccepted: volumeWarningAccepted,
+    volumeBoostPercent: effectiveBoost,
+    limiterEnabled: effectiveBoost > 100 ? true : (raw.limiterEnabled !== false),
     autoEqProfileId: typeof raw.autoEqProfileId === "string" && raw.autoEqProfileId ? raw.autoEqProfileId : null,
     deviceProfileMemory: raw.deviceProfileMemory && typeof raw.deviceProfileMemory === "object" ? raw.deviceProfileMemory : {},
     siteProfileMemory: raw.siteProfileMemory && typeof raw.siteProfileMemory === "object" ? raw.siteProfileMemory : {},
-    customPresets: Array.isArray(raw.customPresets) ? raw.customPresets : []
+    customPresets
   };
 }
 
-function aq(id, brand, model, category, preampDb, bandGainsDb) {
-  return { id, brand, model, category, preampDb, bandGainsDb };
+export const AUTOEQ_CATEGORIES = ["All", "TWS", "Over-Ear", "IEM", "Gaming", "In-Ear"];
+
+function aq(id, brand, model, category, preampDb, bandGainsDb, bandQs = null) {
+  return {
+    id,
+    brand,
+    model,
+    category,
+    preampDb,
+    bandGainsDb,
+    bandQs: Array.isArray(bandQs) && bandQs.length === 10 ? bandQs : new Array(10).fill(DEFAULT_Q)
+  };
 }
 
+// Exactly 50 calibrated Harman-target AutoEQ Headphone Profiles for Version 3
 export const AUTOEQ_HEADPHONE_PROFILES = [
-  aq("apple_airpods_pro_2", "Apple", "AirPods Pro 2 (USB-C / Lightning)", "TWS", -2.5, [1.8, 0.6, -1.4, -1.8, 0.2, 1.4, 2.2, 2.0, -1.2, 1.4]),
-  aq("apple_airpods_pro_1", "Apple", "AirPods Pro (1st Gen)", "TWS", -3.2, [3.2, 1.4, -1.2, -1.6, 0.5, 1.8, 2.6, 2.2, -1.6, 1.8]),
-  aq("apple_airpods_max", "Apple", "AirPods Max", "Over-Ear", -3.6, [2.2, 0.8, -1.6, -1.4, 0.6, 1.6, 3.2, 3.4, -0.8, 2.0]),
-  aq("apple_airpods_4", "Apple", "AirPods 4 (ANC)", "TWS", -3.0, [3.4, 1.6, -1.8, -1.2, 0.4, 1.2, 2.4, 2.1, -1.0, 1.5]),
-  aq("apple_earpods", "Apple", "EarPods (USB-C / 3.5mm)", "In-Ear", -4.2, [4.6, 2.4, -1.4, -2.0, 0.8, 1.6, 2.8, 2.2, -1.4, 2.4]),
-  aq("sony_wh1000xm5", "Sony", "WH-1000XM5", "Over-Ear", -4.5, [1.2, -1.8, -4.2, -3.4, 0.6, 2.2, 3.8, 3.4, -0.6, 2.6]),
-  aq("sony_wh1000xm4", "Sony", "WH-1000XM4", "Over-Ear", -5.2, [0.6, -2.6, -5.0, -3.8, 0.8, 2.4, 4.2, 3.6, -1.0, 2.8]),
-  aq("sony_wf1000xm5", "Sony", "WF-1000XM5", "TWS", -3.8, [1.8, -0.6, -2.8, -2.4, 0.5, 1.8, 3.2, 3.0, -1.2, 2.2]),
-  aq("sony_wf1000xm4", "Sony", "WF-1000XM4", "TWS", -4.0, [1.4, -1.2, -3.2, -2.6, 0.4, 1.6, 3.6, 3.4, -0.8, 2.4]),
-  aq("bose_qc_ultra", "Bose", "QuietComfort Ultra Headphones", "Over-Ear", -3.4, [1.0, -1.2, -2.8, -2.2, 0.4, 1.8, 2.8, 2.6, -1.2, 1.8]),
-  aq("bose_qc45", "Bose", "QuietComfort 45", "Over-Ear", -3.8, [2.4, 0.8, -1.8, -1.6, 0.2, 1.4, 2.4, -1.6, -2.4, 1.6]),
-  aq("bose_qc_earbuds_2", "Bose", "QuietComfort Earbuds II", "TWS", -3.6, [0.8, -1.4, -3.2, -2.6, 0.6, 2.0, 3.0, 2.4, -1.0, 1.8]),
-  aq("sennheiser_hd600", "Sennheiser", "HD 600", "Over-Ear", -4.8, [5.2, 3.6, 0.4, -1.2, -0.6, 0.4, 0.2, -1.4, 0.8, 2.4]),
-  aq("sennheiser_hd650", "Sennheiser", "HD 650 / HD 6XX", "Over-Ear", -4.6, [5.0, 3.2, -0.4, -1.6, -0.4, 0.6, 1.2, 1.4, 1.6, 2.8]),
-  aq("sennheiser_hd560s", "Sennheiser", "HD 560S", "Over-Ear", -3.2, [3.4, 2.0, 0.2, -0.6, 0.0, 0.4, -0.8, -1.8, 0.4, 1.4]),
-  aq("sennheiser_momentum_4", "Sennheiser", "Momentum 4 Wireless", "Over-Ear", -4.2, [0.4, -2.0, -3.8, -2.6, 0.6, 2.0, 3.2, 2.8, -0.8, 2.0]),
-  aq("sennheiser_ie200", "Sennheiser", "IE 200", "IEM", -2.8, [2.4, 1.2, -1.0, -1.2, 0.4, 1.4, 2.2, 1.6, -2.0, 1.4]),
-  aq("oneplus_buds_pro_2", "OnePlus", "Buds Pro 2", "TWS", -4.0, [0.6, -1.6, -3.6, -2.8, 0.6, 2.0, 3.4, 2.8, -1.8, 1.6]),
-  aq("oneplus_buds_3", "OnePlus", "Buds 3", "TWS", -3.8, [0.8, -1.4, -3.2, -2.6, 0.8, 2.2, 3.2, 2.6, -1.4, 1.8]),
-  aq("samsung_buds2_pro", "Samsung", "Galaxy Buds2 Pro", "TWS", -2.6, [1.6, 0.4, -1.4, -1.6, 0.4, 1.4, 2.0, 1.2, -2.2, 1.2]),
-  aq("samsung_buds3_pro", "Samsung", "Galaxy Buds3 Pro", "TWS", -2.8, [1.2, 0.2, -1.8, -1.8, 0.4, 1.6, 2.4, 1.8, -1.6, 1.4]),
-  aq("nothing_ear_2", "Nothing", "Ear (2) / Ear (a)", "TWS", -3.4, [1.0, -1.0, -2.8, -2.4, 0.6, 2.0, 2.8, 2.2, -1.8, 1.6]),
-  aq("boat_nirvana_ion", "boAt", "Nirvana Ion / Airdopes", "TWS", -5.0, [-0.8, -2.8, -4.6, -3.6, 0.8, 2.6, 4.0, 3.4, -1.6, 2.2]),
-  aq("boat_rockerz_450", "boAt", "Rockerz 450 / 550", "Over-Ear", -5.4, [-1.0, -3.2, -5.0, -4.0, 1.0, 2.8, 4.2, 3.6, -1.2, 2.4]),
-  aq("beyerdynamic_dt770_80", "Beyerdynamic", "DT 770 Pro (80 Ohm)", "Over-Ear", -3.6, [2.8, 0.6, -1.4, 0.8, 1.4, 1.2, 1.8, -1.2, -3.6, -1.2]),
-  aq("beyerdynamic_dt990_250", "Beyerdynamic", "DT 990 Pro (250 Ohm)", "Over-Ear", -4.2, [4.0, 1.8, -1.6, -1.4, 0.8, 1.4, 2.0, -1.8, -4.4, -1.6]),
-  aq("ath_m50x", "Audio-Technica", "ATH-M50x", "Over-Ear", -3.4, [1.4, -0.8, -2.6, -1.8, 0.8, 1.4, 2.2, 1.6, -2.0, 1.2]),
-  aq("moondrop_chu_2", "Moondrop", "Chu II", "IEM", -2.2, [1.4, 0.4, -1.2, -1.0, 0.4, 1.2, 1.8, 1.2, -1.4, 1.0]),
-  aq("moondrop_blessing_3", "Moondrop", "Blessing 3", "IEM", -2.4, [2.2, 1.2, -0.4, -0.6, 0.2, 0.8, 1.2, 0.6, -1.2, 1.0]),
-  aq("kz_zs10_pro", "KZ", "ZS10 Pro", "IEM", -4.2, [1.2, -1.0, -2.6, -1.8, 1.2, 2.4, 1.6, -1.4, -3.4, 1.2]),
-  aq("beats_studio_pro", "Beats", "Studio Pro", "Over-Ear", -3.2, [1.8, 0.4, -1.8, -1.6, 0.6, 1.8, 2.8, 2.4, -0.8, 1.6]),
-  aq("jbl_tune_760nc", "JBL", "Tune 760NC / 770NC", "Over-Ear", -3.0, [1.4, -0.4, -2.0, -1.8, 0.4, 1.6, 2.4, 2.0, -1.2, 1.4])
+  // 1–6: Apple (6)
+  aq("apple_airpods_pro_2", "Apple", "AirPods Pro 2 (USB-C / Lightning)", "TWS", -2.5, [1.8, 0.6, -1.4, -1.8, 0.2, 1.4, 2.2, 2.0, -1.2, 1.4], [0.95, 1.20, 1.40, 1.50, 1.40, 1.35, 1.25, 1.35, 1.95, 1.05]),
+  aq("apple_airpods_pro_3", "Apple", "AirPods Pro 3 (H3 Adaptive)", "TWS", -2.2, [1.5, 0.4, -1.1, -1.4, 0.2, 1.2, 1.9, 1.8, -0.9, 1.2], [0.95, 1.20, 1.42, 1.52, 1.41, 1.35, 1.25, 1.35, 1.90, 1.05]),
+  aq("apple_airpods_pro_1", "Apple", "AirPods Pro (1st Gen)", "TWS", -3.2, [3.2, 1.4, -1.2, -1.6, 0.5, 1.8, 2.6, 2.2, -1.6, 1.8], [0.90, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.90, 1.00]),
+  aq("apple_airpods_max", "Apple", "AirPods Max", "Over-Ear", -3.6, [2.2, 0.8, -1.6, -1.4, 0.6, 1.6, 3.2, 3.4, -0.8, 2.0], [0.90, 1.15, 1.35, 1.45, 1.40, 1.30, 1.20, 1.25, 1.70, 1.00]),
+  aq("apple_airpods_4", "Apple", "AirPods 4 (ANC)", "TWS", -3.0, [3.4, 1.6, -1.8, -1.2, 0.4, 1.2, 2.4, 2.1, -1.0, 1.5], [0.90, 1.15, 1.35, 1.50, 1.40, 1.35, 1.25, 1.35, 1.85, 1.00]),
+  aq("apple_earpods", "Apple", "EarPods (USB-C / 3.5mm)", "In-Ear", -4.2, [4.6, 2.4, -1.4, -2.0, 0.8, 1.6, 2.8, 2.2, -1.4, 2.4], [0.85, 1.10, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.80, 0.95]),
+
+  // 7–12: Sony (6)
+  aq("sony_wh1000xm5", "Sony", "WH-1000XM5", "Over-Ear", -4.5, [1.2, -1.8, -4.2, -3.4, 0.6, 2.2, 3.8, 3.4, -0.6, 2.6], [0.90, 1.10, 1.30, 1.40, 1.40, 1.30, 1.20, 1.30, 1.70, 1.00]),
+  aq("sony_wh1000xm4", "Sony", "WH-1000XM4", "Over-Ear", -5.2, [0.6, -2.6, -5.0, -3.8, 0.8, 2.4, 4.2, 3.6, -1.0, 2.8], [0.90, 1.10, 1.25, 1.35, 1.40, 1.30, 1.20, 1.30, 1.80, 1.00]),
+  aq("sony_wf1000xm5", "Sony", "WF-1000XM5", "TWS", -3.8, [1.8, -0.6, -2.8, -2.4, 0.5, 1.8, 3.2, 3.0, -1.2, 2.2], [0.95, 1.20, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.90, 1.05]),
+  aq("sony_wf1000xm4", "Sony", "WF-1000XM4", "TWS", -4.0, [1.4, -1.2, -3.2, -2.6, 0.4, 1.6, 3.6, 3.4, -0.8, 2.4], [0.95, 1.15, 1.30, 1.40, 1.40, 1.30, 1.20, 1.30, 1.80, 1.00]),
+  aq("sony_linkbuds_s", "Sony", "LinkBuds S", "TWS", -3.4, [1.6, -0.8, -2.6, -2.2, 0.6, 1.8, 2.8, 2.4, -1.4, 1.8], [0.95, 1.20, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.90, 1.05]),
+  aq("sony_wh_ch720n", "Sony", "WH-CH720N", "Over-Ear", -4.4, [0.8, -2.0, -4.0, -3.0, 0.6, 2.0, 3.4, 3.0, -1.2, 2.0], [0.90, 1.15, 1.30, 1.40, 1.40, 1.30, 1.25, 1.35, 1.80, 1.00]),
+
+  // 13–15: Samsung (3)
+  aq("samsung_buds2_pro", "Samsung", "Galaxy Buds2 Pro", "TWS", -2.6, [1.6, 0.4, -1.4, -1.6, 0.4, 1.4, 2.0, 1.2, -2.2, 1.2], [0.95, 1.20, 1.40, 1.50, 1.40, 1.35, 1.30, 1.40, 2.10, 1.05]),
+  aq("samsung_buds3_pro", "Samsung", "Galaxy Buds3 Pro", "TWS", -2.8, [1.2, 0.2, -1.8, -1.8, 0.4, 1.6, 2.4, 1.8, -1.6, 1.4], [0.95, 1.20, 1.40, 1.50, 1.40, 1.30, 1.25, 1.35, 1.95, 1.05]),
+  aq("samsung_buds_fe", "Samsung", "Galaxy Buds FE", "TWS", -3.2, [1.2, -0.8, -2.4, -2.2, 0.4, 1.6, 2.8, 2.4, -1.6, 1.6], [0.95, 1.20, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.90, 1.05]),
+
+  // 16–21: Sennheiser (6)
+  aq("sennheiser_hd600", "Sennheiser", "HD 600", "Over-Ear", -4.8, [5.2, 3.6, 0.4, -1.2, -0.6, 0.4, 0.2, -1.4, 0.8, 2.4], [0.82, 1.05, 1.40, 1.50, 1.40, 1.40, 1.40, 1.70, 1.50, 0.95]),
+  aq("sennheiser_hd650", "Sennheiser", "HD 650 / HD 6XX", "Over-Ear", -4.6, [5.0, 3.2, -0.4, -1.6, -0.4, 0.6, 1.2, 1.4, 1.6, 2.8], [0.82, 1.05, 1.40, 1.50, 1.40, 1.35, 1.30, 1.35, 1.40, 0.95]),
+  aq("sennheiser_hd560s", "Sennheiser", "HD 560S", "Over-Ear", -3.2, [3.4, 2.0, 0.2, -0.6, 0.0, 0.4, -0.8, -1.8, 0.4, 1.4], [0.85, 1.10, 1.40, 1.50, 1.40, 1.40, 1.50, 1.80, 1.50, 1.00]),
+  aq("sennheiser_momentum_4", "Sennheiser", "Momentum 4 Wireless", "Over-Ear", -4.2, [0.4, -2.0, -3.8, -2.6, 0.6, 2.0, 3.2, 2.8, -0.8, 2.0], [0.95, 1.15, 1.30, 1.40, 1.40, 1.30, 1.20, 1.30, 1.80, 1.00]),
+  aq("sennheiser_mtw4", "Sennheiser", "Momentum True Wireless 4", "TWS", -3.2, [1.0, -0.8, -2.4, -2.0, 0.4, 1.8, 2.6, 2.2, -1.4, 1.8], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.90, 1.05]),
+  aq("sennheiser_ie200", "Sennheiser", "IE 200", "IEM", -2.8, [2.4, 1.2, -1.0, -1.2, 0.4, 1.4, 2.2, 1.6, -2.0, 1.4], [0.95, 1.20, 1.40, 1.50, 1.40, 1.35, 1.30, 1.40, 2.10, 1.05]),
+
+  // 22–27: Bose, JBL & Beats (6)
+  aq("bose_qc_ultra", "Bose", "QuietComfort Ultra Headphones", "Over-Ear", -3.4, [1.0, -1.2, -2.8, -2.2, 0.4, 1.8, 2.8, 2.6, -1.2, 1.8], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.85, 1.05]),
+  aq("bose_qc45", "Bose", "QuietComfort 45", "Over-Ear", -3.8, [2.4, 0.8, -1.8, -1.6, 0.2, 1.4, 2.4, -1.6, -2.4, 1.6], [0.90, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.60, 2.00, 1.00]),
+  aq("bose_qc_earbuds_2", "Bose", "QuietComfort Earbuds II", "TWS", -3.6, [0.8, -1.4, -3.2, -2.6, 0.6, 2.0, 3.0, 2.4, -1.0, 1.8], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.85, 1.05]),
+  aq("jbl_tune_760nc", "JBL", "Tune 760NC / 770NC", "Over-Ear", -3.0, [1.4, -0.4, -2.0, -1.8, 0.4, 1.6, 2.4, 2.0, -1.2, 1.4], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.85, 1.05]),
+  aq("jbl_live_pro_2", "JBL", "Live Pro 2 TWS", "TWS", -3.6, [1.0, -1.2, -3.0, -2.4, 0.4, 1.8, 2.8, 2.2, -1.6, 1.6], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.95, 1.05]),
+  aq("beats_studio_pro", "Beats", "Studio Pro", "Over-Ear", -3.2, [1.8, 0.4, -1.8, -1.6, 0.6, 1.8, 2.8, 2.4, -0.8, 1.6], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.85, 1.05]),
+
+  // 28–30: Audio-Technica & Beyerdynamic (3)
+  aq("ath_m50x", "Audio-Technica", "ATH-M50x", "Over-Ear", -3.4, [1.4, -0.8, -2.6, -1.8, 0.8, 1.4, 2.2, 1.6, -2.0, 1.2], [0.95, 1.20, 1.35, 1.45, 1.35, 1.30, 1.25, 1.35, 2.05, 1.05]),
+  aq("beyerdynamic_dt770_80", "Beyerdynamic", "DT 770 Pro (80 Ohm)", "Over-Ear", -3.6, [2.8, 0.6, -1.4, 0.8, 1.4, 1.2, 1.8, -1.2, -3.6, -1.2], [0.90, 1.15, 1.35, 1.40, 1.35, 1.30, 1.30, 1.70, 2.40, 1.10]),
+  aq("beyerdynamic_dt990_250", "Beyerdynamic", "DT 990 Pro (250 Ohm)", "Over-Ear", -4.2, [4.0, 1.8, -1.6, -1.4, 0.8, 1.4, 2.0, -1.8, -4.4, -1.6], [0.85, 1.10, 1.35, 1.45, 1.35, 1.30, 1.30, 1.80, 2.50, 1.10]),
+
+  // 31–34: PC & Console Gaming Headsets (4)
+  aq("hyperx_cloud_2", "HyperX", "Cloud II / Cloud Alpha", "Gaming", -3.6, [2.4, 0.4, -2.2, -1.4, 0.8, 1.6, 2.6, 1.2, -2.4, 1.4], [0.90, 1.15, 1.35, 1.45, 1.35, 1.30, 1.25, 1.40, 2.10, 1.05]),
+  aq("razer_blackshark_v2", "Razer", "BlackShark V2 Pro", "Gaming", -3.8, [1.6, -1.2, -3.4, -2.2, 0.6, 1.8, 2.8, 2.0, -1.6, 1.6], [0.95, 1.15, 1.30, 1.40, 1.40, 1.30, 1.25, 1.35, 1.90, 1.05]),
+  aq("steelseries_arctis_nova_pro", "SteelSeries", "Arctis Nova Pro Wireless", "Gaming", -3.4, [1.8, -0.6, -2.4, -1.8, 0.4, 1.6, 2.4, 2.2, -1.4, 1.8], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.85, 1.05]),
+  aq("logitech_g_pro_x", "Logitech", "G PRO X 2 Lightspeed", "Gaming", -3.5, [2.0, -0.4, -2.6, -1.6, 0.6, 1.4, 2.2, 1.8, -1.8, 1.4], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.95, 1.05]),
+
+  // 35–38: OnePlus (4)
+  aq("oneplus_buds_pro_2", "OnePlus", "Buds Pro 2", "TWS", -4.0, [0.6, -1.6, -3.6, -2.8, 0.6, 2.0, 3.4, 2.8, -1.8, 1.6], [0.95, 1.15, 1.30, 1.40, 1.40, 1.30, 1.20, 1.30, 2.00, 1.00]),
+  aq("oneplus_buds_3", "OnePlus", "Buds 3", "TWS", -3.8, [0.8, -1.4, -3.2, -2.6, 0.8, 2.2, 3.2, 2.6, -1.4, 1.8], [0.95, 1.15, 1.30, 1.40, 1.40, 1.30, 1.20, 1.30, 1.90, 1.00]),
+  aq("oneplus_nord_buds_2", "OnePlus", "Nord Buds 2", "TWS", -4.6, [-0.4, -2.4, -4.2, -3.4, 0.8, 2.4, 3.6, 3.0, -1.6, 2.0], [0.90, 1.15, 1.25, 1.35, 1.40, 1.25, 1.20, 1.30, 1.90, 1.00]),
+  aq("oneplus_bullets_z2", "OnePlus", "Bullets Wireless Z2", "In-Ear", -4.8, [-0.6, -2.8, -4.6, -3.6, 0.8, 2.4, 3.8, 3.2, -1.4, 2.2], [0.90, 1.10, 1.25, 1.35, 1.40, 1.25, 1.20, 1.30, 1.85, 1.00]),
+
+  // 39–42: Nothing & CMF (4)
+  aq("nothing_ear_2024", "Nothing", "Ear (2024)", "TWS", -3.4, [0.8, -1.0, -2.6, -2.2, 0.6, 1.8, 2.8, 2.4, -1.6, 1.8], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 1.95, 1.05]),
+  aq("nothing_ear_2", "Nothing", "Ear (2)", "TWS", -3.4, [1.0, -1.0, -2.8, -2.4, 0.6, 2.0, 2.8, 2.2, -1.8, 1.6], [0.95, 1.15, 1.35, 1.45, 1.40, 1.30, 1.25, 1.35, 2.00, 1.05]),
+  aq("nothing_ear_a", "Nothing", "Ear (a)", "TWS", -3.8, [0.8, -1.4, -3.4, -2.8, 0.6, 2.0, 3.0, 2.4, -1.4, 1.8], [0.95, 1.15, 1.30, 1.40, 1.40, 1.30, 1.25, 1.35, 1.90, 1.05]),
+  aq("cmf_buds_pro_2", "CMF", "Buds Pro 2", "TWS", -4.6, [-0.4, -2.6, -4.4, -3.4, 0.8, 2.2, 3.6, 3.0, -1.6, 2.0], [0.90, 1.10, 1.25, 1.35, 1.40, 1.25, 1.20, 1.30, 1.90, 1.00]),
+
+  // 43–46: boAt & Realme (4)
+  aq("boat_nirvana_ion", "boAt", "Nirvana Ion / Airdopes", "TWS", -5.0, [-0.8, -2.8, -4.6, -3.6, 0.8, 2.6, 4.0, 3.4, -1.6, 2.2], [0.90, 1.10, 1.25, 1.35, 1.35, 1.25, 1.20, 1.30, 1.90, 1.00]),
+  aq("boat_airdopes_141", "boAt", "Airdopes 141 / 161", "TWS", -5.2, [-1.0, -3.2, -5.0, -3.8, 1.0, 2.8, 4.2, 3.4, -1.8, 2.4], [0.90, 1.10, 1.25, 1.35, 1.35, 1.25, 1.20, 1.30, 1.95, 1.00]),
+  aq("boat_rockerz_450", "boAt", "Rockerz 450 / 550", "Over-Ear", -5.4, [-1.0, -3.2, -5.0, -4.0, 1.0, 2.8, 4.2, 3.6, -1.2, 2.4], [0.90, 1.10, 1.20, 1.35, 1.35, 1.25, 1.20, 1.30, 1.85, 1.00]),
+  aq("realme_buds_air_5_pro", "Realme", "Buds Air 5 Pro", "TWS", -3.8, [0.8, -1.4, -3.4, -2.6, 0.6, 2.0, 3.2, 2.6, -1.8, 1.6], [0.95, 1.15, 1.30, 1.40, 1.40, 1.30, 1.25, 1.35, 2.00, 1.05]),
+
+  // 47–50: Audiophile IEMs (4)
+  aq("moondrop_chu_2", "Moondrop", "Chu II", "IEM", -2.2, [1.4, 0.4, -1.2, -1.0, 0.4, 1.2, 1.8, 1.2, -1.4, 1.0], [0.95, 1.20, 1.40, 1.50, 1.40, 1.35, 1.30, 1.40, 1.95, 1.10]),
+  aq("moondrop_blessing_3", "Moondrop", "Blessing 3", "IEM", -2.4, [2.2, 1.2, -0.4, -0.6, 0.2, 0.8, 1.2, 0.6, -1.2, 1.0], [0.90, 1.15, 1.40, 1.45, 1.40, 1.35, 1.30, 1.40, 1.85, 1.05]),
+  aq("truthear_hexa", "Truthear", "HEXA", "IEM", -2.4, [2.2, 1.2, -0.4, -0.6, 0.2, 0.8, 1.4, 1.0, -0.8, 1.2], [0.90, 1.15, 1.40, 1.45, 1.40, 1.35, 1.30, 1.40, 1.85, 1.05]),
+  aq("kz_zs10_pro", "KZ", "ZS10 Pro", "IEM", -4.2, [1.2, -1.0, -2.6, -1.8, 1.2, 2.4, 1.6, -1.4, -3.4, 1.2], [0.95, 1.20, 1.35, 1.45, 1.35, 1.30, 1.35, 1.75, 2.20, 1.05])
 ];
 
 const AUTOEQ_BY_ID = new Map(AUTOEQ_HEADPHONE_PROFILES.map((p) => [p.id, p]));
@@ -542,14 +764,62 @@ export function getAutoEqProfile(id) {
   return id ? AUTOEQ_BY_ID.get(id) || null : null;
 }
 
-export function searchAutoEqProfiles(query = "") {
+export function searchAutoEqProfiles(query = "", category = "All") {
   const q = String(query || "").trim().toLowerCase();
-  if (!q) return AUTOEQ_HEADPHONE_PROFILES;
-  const tokens = q.split(/\s+/);
+  const cat = String(category || "All").trim();
+  const tokens = q ? q.split(/\s+/) : [];
   return AUTOEQ_HEADPHONE_PROFILES.filter((p) => {
+    if (cat && cat !== "All" && p.category.toLowerCase() !== cat.toLowerCase()) {
+      return false;
+    }
+    if (tokens.length === 0) return true;
     const hay = `${p.brand} ${p.model} ${p.category}`.toLowerCase();
     return tokens.every((t) => hay.includes(t));
   });
+}
+
+function normalizeDeviceMatchKey(raw) {
+  return String(raw || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+export function suggestAutoEqForDeviceName(rawName) {
+  const clean = normalizeDeviceMatchKey(rawName);
+  if (clean.length < 3) return null;
+  for (const p of AUTOEQ_HEADPHONE_PROFILES) {
+    const full = normalizeDeviceMatchKey(`${p.brand} ${p.model}`);
+    const baseModel = normalizeDeviceMatchKey(p.model.split("(")[0].split("/")[0]);
+    if ((baseModel.length >= 4 && clean.includes(baseModel)) || clean.includes(full)) {
+      return p;
+    }
+  }
+  const lower = String(rawName || "").toLowerCase();
+  if (lower.includes("airpods pro")) {
+    return lower.includes("3") ? getAutoEqProfile("apple_airpods_pro_3") : getAutoEqProfile("apple_airpods_pro_2");
+  }
+  if (lower.includes("airpods max")) return getAutoEqProfile("apple_airpods_max");
+  if (lower.includes("airpods")) return getAutoEqProfile("apple_airpods_4");
+  if (lower.includes("1000xm5") || lower.includes("xm5")) {
+    return lower.includes("wf") ? getAutoEqProfile("sony_wf1000xm5") : getAutoEqProfile("sony_wh1000xm5");
+  }
+  if (lower.includes("1000xm4") || lower.includes("xm4")) {
+    return lower.includes("wf") ? getAutoEqProfile("sony_wf1000xm4") : getAutoEqProfile("sony_wh1000xm4");
+  }
+  if (lower.includes("buds2 pro")) return getAutoEqProfile("samsung_buds2_pro");
+  if (lower.includes("buds3 pro")) return getAutoEqProfile("samsung_buds3_pro");
+  if (lower.includes("momentum 4")) return getAutoEqProfile("sennheiser_momentum_4");
+  if (lower.includes("hd 560") || lower.includes("hd560")) return getAutoEqProfile("sennheiser_hd560s");
+  if (lower.includes("m50x")) return getAutoEqProfile("ath_m50x");
+  if (lower.includes("hyperx") || lower.includes("cloud ii") || lower.includes("cloud 2") || lower.includes("cloud alpha")) {
+    return getAutoEqProfile("hyperx_cloud_2");
+  }
+  if (lower.includes("blackshark")) return getAutoEqProfile("razer_blackshark_v2");
+  if (lower.includes("arctis") || lower.includes("nova pro")) return getAutoEqProfile("steelseries_arctis_nova_pro");
+  if (lower.includes("nothing")) return getAutoEqProfile("nothing_ear_2024");
+  if (lower.includes("oneplus")) return getAutoEqProfile("oneplus_buds_pro_2");
+  if (lower.includes("boat") || lower.includes("airdopes") || lower.includes("rockerz")) {
+    return lower.includes("rockerz") ? getAutoEqProfile("boat_rockerz_450") : getAutoEqProfile("boat_nirvana_ion");
+  }
+  return null;
 }
 
 export function peakingSectionCoeffs(centerHz, gainDb, qFactor, sampleRate = 48000) {
@@ -572,6 +842,19 @@ export function peakingSectionCoeffs(centerHz, gainDb, qFactor, sampleRate = 480
   const a2 = 1 - alpha / A;
 
   return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+export function karaokeMidVocalCutCoeffs(suppressionPercent = 75, sampleRate = 48000) {
+  const depth = Math.max(0, Math.min(100, Number(suppressionPercent) || 0)) / 100;
+  if (depth <= 0.01) {
+    const id = { b0: 1, b1: 0, b2: 0, a1: 0, a2: 0 };
+    return { lowMid: id, highMid: id, depth: 0 };
+  }
+  return {
+    lowMid: peakingSectionCoeffs(620, -20.0 * depth, 0.62, sampleRate),
+    highMid: peakingSectionCoeffs(2050, -23.0 * depth, 0.64, sampleRate),
+    depth
+  };
 }
 
 export function subBassShelfCoeffs(bassBoostPercent, sampleRate = 48000) {
@@ -621,7 +904,9 @@ export function compositeResponseCurve(bands, bassBoostPercent = 0, pointCount =
     .map((b) => peakingSectionCoeffs(b.frequencyHz, b.gainDb, b.qFactor, sampleRate));
   const autoProfile = getAutoEqProfile(autoEqProfileId);
   const autoPeaks = autoProfile
-    ? autoProfile.bandGainsDb.map((g, idx) => peakingSectionCoeffs(ISO_FREQUENCIES[idx], g, DEFAULT_Q, sampleRate))
+    ? autoProfile.bandGainsDb.map((g, idx) =>
+        peakingSectionCoeffs(ISO_FREQUENCIES[idx], g, autoProfile.bandQs?.[idx] ?? DEFAULT_Q, sampleRate)
+      )
     : [];
 
   const lnMin = Math.log(20);
@@ -768,7 +1053,7 @@ function buildPresetFromPoints(points, suggestedName) {
     };
   });
 
-  const cleanName = String(suggestedName || "AutoEQ Import").replace(/\.txt$/i, "").trim() || "AutoEQ Import";
+  const cleanName = String(suggestedName || "AutoEQ Import").replace(/\.(txt|eqpro|json)$/i, "").trim() || "AutoEQ Import";
   const randomSuffix = Math.random().toString(16).slice(2, 10);
   return {
     id: `custom_${randomSuffix}`,
@@ -857,7 +1142,7 @@ function buildPresetFromApoFilters(filters, explicitPreamp, suggestedName) {
     };
   });
 
-  const cleanName = String(suggestedName || "AutoEQ Parametric").replace(/\.txt$/i, "").trim() || "AutoEQ Parametric";
+  const cleanName = String(suggestedName || "AutoEQ Parametric").replace(/\.(txt|eqpro|json)$/i, "").trim() || "AutoEQ Parametric";
   const randomSuffix = Math.random().toString(16).slice(2, 10);
   return {
     id: `custom_${randomSuffix}`,
@@ -884,16 +1169,130 @@ export function exportGraphicEqText(preset) {
   return `GraphicEQ: ${pairs.join("; ")}\n`;
 }
 
+function toBase64UrlUtf8(str) {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(str, "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+  }
+  const utf8Bytes = new TextEncoder().encode(str);
+  let binary = "";
+  for (const byte of utf8Bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function fromBase64UrlUtf8(token) {
+  let std = String(token || "").trim().replace(/-/g, "+").replace(/_/g, "/");
+  const rem = std.length % 4;
+  if (rem > 0) std += "=".repeat(4 - rem);
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(std, "base64").toString("utf8");
+  }
+  const binary = atob(std);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+export function encodePresetToEqProJson(preset) {
+  const clean = sanitizePresetObject({
+    ...preset,
+    category: "Custom",
+    isBuiltIn: false
+  }, preset?.name || "Equiliser Preset");
+  const payload = {
+    format: "equiliser_pro_preset",
+    version: 1,
+    exportedAtEpochMs: Date.now(),
+    preset: clean
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function encodePresetToShareLink(preset) {
+  const clean = sanitizePresetObject({
+    ...preset,
+    category: "Custom",
+    isBuiltIn: false
+  }, preset?.name || "Equiliser Preset");
+  const compact = JSON.stringify({
+    format: "equiliser_pro_preset",
+    version: 1,
+    exportedAtEpochMs: Date.now(),
+    preset: clean
+  });
+  return `eqpro://preset?data=${toBase64UrlUtf8(compact)}`;
+}
+
+export function parseIncomingPresetOrBackup(rawInput, fallbackName = "Imported Preset") {
+  const trimmed = String(rawInput || "").trim();
+  if (!trimmed) {
+    throw new Error("Empty .eqpro or share code");
+  }
+
+  let jsonCandidate = null;
+  const linkMatch = trimmed.match(/eqpro:\/\/preset\?data=([A-Za-z0-9_-]+=*)/i);
+  const codeMatch = trimmed.match(/^EQPRO1:([A-Za-z0-9_-]+=*)$/i);
+  if (linkMatch) {
+    jsonCandidate = fromBase64UrlUtf8(linkMatch[1]);
+  } else if (codeMatch) {
+    jsonCandidate = fromBase64UrlUtf8(codeMatch[1]);
+  } else if (!trimmed.startsWith("{") && !/\s/.test(trimmed) && trimmed.length > 32) {
+    try {
+      const dec = fromBase64UrlUtf8(trimmed);
+      if (dec.trim().startsWith("{")) jsonCandidate = dec;
+    } catch {
+    }
+  } else if (trimmed.startsWith("{")) {
+    jsonCandidate = trimmed;
+  }
+
+  if (jsonCandidate) {
+    const parsed = JSON.parse(jsonCandidate);
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Malformed JSON in .eqpro payload");
+    }
+    if (parsed.preset && typeof parsed.preset === "object") {
+      const p = sanitizePresetObject(
+        { ...parsed.preset, id: `custom_${Math.random().toString(16).slice(2, 10)}` },
+        fallbackName
+      );
+      return { kind: "preset", preset: p };
+    }
+    if (parsed.currentConfig || Array.isArray(parsed.customPresets) || parsed.bluetoothBindings) {
+      return { kind: "backup", backup: parsed };
+    }
+    if (Array.isArray(parsed.bands)) {
+      const p = sanitizePresetObject(
+        { ...parsed, id: `custom_${Math.random().toString(16).slice(2, 10)}` },
+        fallbackName
+      );
+      return { kind: "preset", preset: p };
+    }
+    throw new Error("Unrecognized .eqpro JSON structure");
+  }
+
+  const autoPreset = parseAutoEqText(trimmed, fallbackName);
+  return { kind: "preset", preset: sanitizePresetObject(autoPreset, fallbackName) };
+}
+
 export function createBackupPayload(config) {
   const clean = sanitizeConfig(config);
   return {
-    version: 3,
+    version: APP_BUILD_VERSION,
+    appVersion: APP_VERSION_LABEL,
     exportedAtEpochMs: Date.now(),
     activePresetId: clean.activePresetId,
     autoDeviceSwitch: clean.autoDeviceSwitch,
+    autoGenrePresetMode: Boolean(clean.autoGenrePresetMode),
     devicePresetMap: clean.devicePresetMap,
     customPresets: clean.customPresets,
-    currentConfig: clean
+    bluetoothBindings: config?.bluetoothBindings && typeof config.bluetoothBindings === "object" ? config.bluetoothBindings : {},
+    perAppEqProfiles: config?.perAppEqProfiles && typeof config.perAppEqProfiles === "object" ? config.perAppEqProfiles : {},
+    favoritePresetIds: Array.isArray(config?.favoritePresetIds) ? config.favoritePresetIds : [],
+    currentConfig: { ...config, ...clean }
   };
 }
 
@@ -903,18 +1302,28 @@ export function mergeBackupPayload(currentConfig, rawJsonString) {
     throw new Error("Invalid JSON backup payload");
   }
   const incomingPresets = Array.isArray(parsed.customPresets) ? parsed.customPresets : [];
-  const base = parsed.currentConfig ? sanitizeConfig(parsed.currentConfig) : sanitizeConfig(currentConfig);
+  const rawBase = parsed.currentConfig ? { ...currentConfig, ...parsed.currentConfig } : { ...currentConfig };
+  const base = { ...rawBase, ...sanitizeConfig(rawBase) };
   const existingIds = new Set((base.customPresets || []).map((p) => p.id));
   for (const p of incomingPresets) {
     if (p && p.id && !existingIds.has(p.id)) {
-      base.customPresets.push({ ...p, isBuiltIn: false });
+      base.customPresets.push(sanitizePresetObject(p));
       existingIds.add(p.id);
     }
   }
   if (parsed.devicePresetMap && typeof parsed.devicePresetMap === "object") {
     base.devicePresetMap = { ...base.devicePresetMap, ...parsed.devicePresetMap };
   }
-  return sanitizeConfig(base);
+  if (parsed.bluetoothBindings && typeof parsed.bluetoothBindings === "object") {
+    base.bluetoothBindings = { ...(base.bluetoothBindings || {}), ...parsed.bluetoothBindings };
+  }
+  if (parsed.perAppEqProfiles && typeof parsed.perAppEqProfiles === "object") {
+    base.perAppEqProfiles = { ...(base.perAppEqProfiles || {}), ...parsed.perAppEqProfiles };
+  }
+  if (Array.isArray(parsed.favoritePresetIds)) {
+    base.favoritePresetIds = Array.from(new Set([...(base.favoritePresetIds || []), ...parsed.favoritePresetIds]));
+  }
+  return base;
 }
 
 function avgSlice(bins, start, endInclusive) {

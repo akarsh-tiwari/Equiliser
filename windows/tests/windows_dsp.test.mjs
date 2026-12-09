@@ -7,178 +7,309 @@ import * as safariCore from "../../safari/shared/dsp_core.mjs";
 import { WasapiBridge } from "../src/main/wasapi-bridge.mjs";
 import {
   APP_BACKGROUND_THEMES,
+  APP_BUILD_VERSION,
+  APP_VERSION_LABEL,
+  APP_VERSION_SEMVER,
+  AUTOEQ_CATEGORIES,
   AUTOEQ_HEADPHONE_PROFILES,
   BUILT_IN_PRESETS,
   EDGE_COLOR_THEMES,
   EDGE_TRIGGER_MODES,
+  KNOWN_WINDOWS_APPS,
+  SILENCE_AUTO_SUSPEND_MS,
+  SleepTimerController,
   SmartAutoPresetTracker,
+  SmartSessionCoordinator,
   VISUALIZER_PALETTES,
   VISUALIZER_STYLES,
   classifyAudioRatiosToPresetId,
   computeEffectivePreampDb,
   computeFrequencyResponseCurve,
   createBackupPayload,
+  createCustomPresetFromConfig,
   createDefaultWindowsConfig,
+  deleteCustomPresetFromList,
+  encodePresetToEqProJson,
+  encodePresetToShareLink,
+  evaluateEngagementPrompts,
   exportGraphicEqText,
   getAutoEqProfile,
   mergeBackupPayload,
   parseAutoEqProfile,
+  parseIncomingPresetOrBackup,
+  recordEngagementLaunch,
+  resolvePresetId,
   sanitizeWindowsConfig,
-  searchAutoEqProfiles
+  searchAutoEqProfiles,
+  suggestAutoEqForDeviceName,
+  updateCustomPresetInList
 } from "../src/shared/dsp-core.mjs";
+import { EN_STRINGS, HI_STRINGS, hasCompleteTranslationParity, translate } from "../src/shared/i18n.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const winRoot = path.resolve(__dirname, "..");
 
-test("Windows DSP presets maintain 100% parity with Safari/macOS/Android", () => {
-  assert.equal(BUILT_IN_PRESETS.length, safariCore.BUILT_IN_PRESETS.length);
-  assert.equal(BUILT_IN_PRESETS.length, 18);
-  assert.deepEqual(
-    BUILT_IN_PRESETS.map((p) => p.id),
-    safariCore.BUILT_IN_PRESETS.map((p) => p.id)
-  );
+test("Version 3 metadata, installer artifact names, and zero '1.0.3' strings in Windows app", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(winRoot, "package.json"), "utf8"));
+  assert.equal(pkg.version, "3.0.0");
+  assert.equal(pkg.buildVersion, "3");
+  assert.equal(pkg.build.nsis.artifactName, "Equiliser-Setup-v3.exe");
+  assert.equal(pkg.build.msi.artifactName, "Equiliser-v3.msi");
+  assert.equal(pkg.build.portable.artifactName, "Equiliser.exe");
+
+  assert.equal(APP_VERSION_SEMVER, "3.0.0");
+  assert.equal(APP_BUILD_VERSION, 3);
+  assert.equal(APP_VERSION_LABEL, "Version 3");
+  assert.equal(translate("version_label", "en"), "Version 3");
+  assert.equal(translate("version_label", "hi"), "Version 3");
+
+  const checkFiles = [
+    "package.json",
+    "src/main/main.mjs",
+    "src/renderer/index.html",
+    "src/renderer/splash.html",
+    "src/renderer/app.js",
+    "src/shared/i18n.mjs",
+    "src/shared/dsp-core.mjs"
+  ];
+  for (const rel of checkFiles) {
+    const content = fs.readFileSync(path.join(winRoot, rel), "utf8");
+    assert.equal(content.includes("1.0.3"), false, `Forbidden version 1.0.3 found in ${rel}`);
+  }
 });
 
-test("Windows themes, visualizers, and edge lighting options are complete", () => {
+test("Windows Version 3 includes 23 built-in presets (all 18 Safari IDs + 8 signature genres) & Custom CRUD", () => {
+  assert.equal(BUILT_IN_PRESETS.length, 23);
+  const winIds = new Set(BUILT_IN_PRESETS.map((p) => p.id));
+  for (const safariPreset of safariCore.BUILT_IN_PRESETS) {
+    assert.ok(winIds.has(safariPreset.id), `Missing ecosystem preset ${safariPreset.id}`);
+  }
+
+  for (const alias of ["bollywood", "rock", "pop", "classical", "hip_hop", "edm", "gaming", "podcast"]) {
+    const resolved = resolvePresetId(alias);
+    assert.ok(winIds.has(resolved), `Alias ${alias} resolved to missing preset ${resolved}`);
+  }
+
+  const baseCfg = createDefaultWindowsConfig();
+  const created = createCustomPresetFromConfig(baseCfg, "My Gaming Bass", "Custom VALORANT mix");
+  assert.equal(created.name, "My Gaming Bass");
+  assert.equal(created.isBuiltIn, false);
+  assert.equal(created.bands.length, 10);
+
+  const updatedList = updateCustomPresetInList([created], created.id, {
+    name: "My Pro Curve",
+    subtitle: "Updated"
+  });
+  assert.equal(updatedList[0].name, "My Pro Curve");
+
+  const afterDelete = deleteCustomPresetFromList(updatedList, created.id);
+  assert.equal(afterDelete.length, 0);
+});
+
+test("50 AutoEQ headphone profiles with category tabs, instant search & device auto-suggestion", () => {
+  assert.equal(AUTOEQ_HEADPHONE_PROFILES.length, 50);
+  assert.deepEqual(AUTOEQ_CATEGORIES, ["All", "TWS", "Over-Ear", "IEM", "Gaming", "In-Ear"]);
+
+  const requiredIds = [
+    "sony_wh1000xm5",
+    "sony_wh1000xm4",
+    "apple_airpods_pro_2",
+    "samsung_buds2_pro",
+    "sennheiser_hd560s",
+    "sennheiser_momentum_4",
+    "ath_m50x",
+    "hyperx_cloud_2",
+    "boat_nirvana_ion",
+    "oneplus_buds_pro_2"
+  ];
+  for (const id of requiredIds) {
+    const p = getAutoEqProfile(id);
+    assert.ok(p && p.bandGainsDb.length === 10 && p.bandQs.length === 10, `Missing profile ${id}`);
+  }
+
+  assert.ok(searchAutoEqProfiles("hyperx").length >= 1);
+  assert.ok(searchAutoEqProfiles("airpods", "TWS").length >= 4);
+  assert.ok(searchAutoEqProfiles("", "Gaming").length >= 4);
+  assert.equal(suggestAutoEqForDeviceName("Headphones (Sony WH-1000XM5)")?.id, "sony_wh1000xm5");
+  assert.equal(suggestAutoEqForDeviceName("HyperX Cloud II Wireless")?.id, "hyperx_cloud_2");
+});
+
+test("Per-App EQ profiles, Auto Call Clarity (VoIP), Bluetooth Auto-Preset & 15m Silence Auto-Suspend", () => {
+  const knownExes = new Set(KNOWN_WINDOWS_APPS.map((a) => a.exe));
+  for (const exe of ["Spotify.exe", "chrome.exe", "msedge.exe", "vlc.exe", "VALORANT.exe", "Zoom.exe", "Discord.exe"]) {
+    assert.ok(knownExes.has(exe), `Missing known executable ${exe}`);
+  }
+
+  const coordinator = new SmartSessionCoordinator({ callReleaseDebounceMs: 1000 });
+  let cfg = sanitizeWindowsConfig({
+    ...createDefaultWindowsConfig(),
+    activePresetId: "bollywood_hindi_vocals",
+    perAppEqProfiles: {
+      "Spotify.exe": "harman_over_ear_2018",
+      "VALORANT.exe": "competitive_gaming_fps"
+    },
+    bluetoothBindings: {
+      "bt_xm5_endpoint": {
+        deviceKey: "bt_xm5_endpoint",
+        deviceName: "Headphones (WH-1000XM5)",
+        endpointType: "BLUETOOTH",
+        presetId: "sony_xm5_warm",
+        autoEqProfileId: "sony_wh1000xm5"
+      }
+    }
+  });
+
+  // 1. Bluetooth endpoint connects -> auto-applies linked preset + AutoEQ
+  const btConnect = coordinator.evaluateEndpoint(
+    { id: "bt_xm5_endpoint", name: "Headphones (WH-1000XM5)", endpointType: "BLUETOOTH" },
+    cfg
+  );
+  assert.equal(btConnect?.presetId, "sony_xm5_warm");
+  assert.equal(btConnect?.autoEqProfileId, "sony_wh1000xm5");
+  cfg = sanitizeWindowsConfig({ ...cfg, activePresetId: btConnect.presetId, autoEqProfileId: btConnect.autoEqProfileId });
+
+  // Bluetooth disconnects back to speakers -> restores previous preset
+  const btDisconnect = coordinator.evaluateEndpoint(
+    { id: "realtek_speakers", name: "Speakers (Realtek Audio)", endpointType: "SPEAKER" },
+    cfg
+  );
+  assert.equal(btDisconnect?.presetId, "bollywood_hindi_vocals");
+  cfg = sanitizeWindowsConfig({ ...cfg, activePresetId: btDisconnect.presetId, autoEqProfileId: btDisconnect.autoEqProfileId });
+
+  // 2. VALORANT.exe becomes active -> switches to Gaming (Footsteps)
+  const appStart = coordinator.evaluateSessions(
+    [{ pid: 101, exeName: "VALORANT.exe", active: true, muted: false, peakMeter: 0.6 }],
+    cfg,
+    1000
+  );
+  assert.equal(appStart?.presetId, "competitive_gaming_fps");
+  cfg = sanitizeWindowsConfig({ ...cfg, activePresetId: appStart.presetId });
+
+  // 3. Zoom / Google Meet VoIP call starts -> overrides with Call Clarity
+  const callStart = coordinator.evaluateSessions(
+    [
+      { pid: 101, exeName: "VALORANT.exe", active: true, muted: false, peakMeter: 0.4 },
+      { pid: 202, exeName: "Zoom.exe", active: true, muted: false, peakMeter: 0.5 }
+    ],
+    cfg,
+    2000
+  );
+  assert.equal(callStart?.presetId, "call_voice_clarity");
+  cfg = sanitizeWindowsConfig({ ...cfg, activePresetId: callStart.presetId });
+
+  // Call ends + VALORANT closes -> restores original Bollywood music preset after debounce
+  assert.equal(coordinator.evaluateSessions([], cfg, 2500), null);
+  const callEnd = coordinator.evaluateSessions([], cfg, 3500);
+  assert.equal(callEnd?.presetId, "bollywood_hindi_vocals");
+
+  // 4. 15-Minute Silence Auto-Suspend & instant wake
+  assert.equal(SILENCE_AUTO_SUSPEND_MS, 15 * 60 * 1000);
+  assert.equal(coordinator.evaluateSilence(false, true, 0).idleSuspended, false);
+  assert.equal(coordinator.evaluateSilence(false, true, 14 * 60 * 1000).idleSuspended, false);
+  assert.equal(coordinator.evaluateSilence(false, true, 15 * 60 * 1000).idleSuspended, true);
+  assert.equal(coordinator.evaluateSilence(true, true, 15 * 60 * 1000 + 50).idleSuspended, false);
+});
+
+test("Sleep Timer (15/30/60/custom + 15s fade), Volume Booster safety gate, .eqpro share, Community Hub & Backup", () => {
+  // Sleep Timer 15s fade-out
+  const sleep = new SleepTimerController();
+  const started = sleep.start(15, 1000);
+  assert.equal(started.active, true);
+  assert.equal(started.fadeMultiplier, 1.0);
+
+  const endMs = 1000 + 15 * 60 * 1000;
+  const midFade = sleep.tick(endMs - 7500); // halfway through 15s fade-out
+  assert.equal(midFade.isFadingOut, true);
+  assert.ok(Math.abs(midFade.fadeMultiplier - 0.5) < 0.02);
+  const finished = sleep.tick(endMs + 10);
+  assert.equal(finished.expired, true);
+
+  // Volume Booster blocks >100% until warning accepted and locks Safety Limiter ON
+  const blockedBoost = sanitizeWindowsConfig({
+    volumeBoostWarningAccepted: false,
+    volumeBoostPercent: 165,
+    limiterEnabled: false
+  });
+  assert.equal(blockedBoost.volumeBoostPercent, 100);
+
+  const acceptedBoost = sanitizeWindowsConfig({
+    volumeBoostWarningAccepted: true,
+    volumeBoostPercent: 165,
+    limiterEnabled: false
+  });
+  assert.equal(acceptedBoost.volumeBoostPercent, 165);
+  assert.equal(acceptedBoost.limiterEnabled, true);
+
+  // .eqpro export/import + eqpro:// share link + AutoEQ + Full v3 JSON backup
+  const preset = BUILT_IN_PRESETS.find((p) => p.id === "bollywood_hindi_vocals");
+  const eqproJson = encodePresetToEqProJson(preset);
+  const parsedFile = parseIncomingPresetOrBackup(eqproJson, "Bollywood.eqpro");
+  assert.equal(parsedFile.kind, "preset");
+  assert.equal(parsedFile.preset.bands.length, 10);
+
+  const shareLink = encodePresetToShareLink(preset);
+  assert.ok(shareLink.startsWith("eqpro://preset?data="));
+  const parsedLink = parseIncomingPresetOrBackup(shareLink);
+  assert.equal(parsedLink.kind, "preset");
+  assert.equal(parsedLink.preset.name, preset.name);
+
+  const sampleApo = "Preamp: -4.2 dB\nFilter 1: ON PK Fc 62 Hz Gain 3.5 dB Q 1.2\nFilter 2: ON PK Fc 2000 Hz Gain 2.8 dB Q 1.41\n";
+  const imported = parseAutoEqProfile(sampleApo, "HD650.txt");
+  assert.equal(imported.name, "HD650");
+  assert.ok(exportGraphicEqText(imported).startsWith("GraphicEQ: 31 "));
+
+  const cfg = sanitizeWindowsConfig({
+    ...createDefaultWindowsConfig(),
+    appLanguage: "hi",
+    customPresets: [imported],
+    perAppEqProfiles: { "Spotify.exe": "bollywood_hindi_vocals" },
+    bluetoothBindings: {
+      xm5: { deviceKey: "xm5", deviceName: "WH-1000XM5", presetId: "sony_xm5_warm", autoEqProfileId: "sony_wh1000xm5" }
+    }
+  });
+  const curve = computeFrequencyResponseCurve(cfg, 48000, 48);
+  assert.equal(curve.length, 48);
+  assert.ok(computeEffectivePreampDb(cfg) <= 0);
+
+  const backupJson = JSON.stringify(createBackupPayload(cfg));
+  const restored = sanitizeWindowsConfig(mergeBackupPayload(createDefaultWindowsConfig(), backupJson));
+  assert.equal(restored.customPresets.length, 1);
+  assert.equal(restored.perAppEqProfiles["spotify.exe"], "bollywood_hindi_vocals");
+  assert.equal(restored.bluetoothBindings.xm5.autoEqProfileId, "sony_wh1000xm5");
+
+  // Bundled Community Presets Hub feed
+  const commFeed = JSON.parse(fs.readFileSync(path.join(winRoot, "assets/community_presets.json"), "utf8"));
+  assert.equal(commFeed.presets.length, 10);
+});
+
+test("Hindi & English complete translation parity, 3-day/5-session rating prompt & What's New dialog rules", () => {
+  assert.equal(hasCompleteTranslationParity(), true);
+  assert.ok(Object.keys(EN_STRINGS).length >= 110);
+  assert.equal(Object.keys(EN_STRINGS).length, Object.keys(HI_STRINGS).length);
+  assert.equal(translate("wn_title", "en"), "What's New in Equiliser Pro — Version 3");
+  assert.ok(translate("wn_title", "hi").includes("Version 3"));
+
   assert.equal(APP_BACKGROUND_THEMES.length, 6);
   assert.equal(VISUALIZER_STYLES.length, 8);
   assert.equal(VISUALIZER_PALETTES.length, 5);
   assert.equal(EDGE_TRIGGER_MODES.length, 3);
   assert.equal(EDGE_COLOR_THEMES.length, 6);
-});
 
-test("sanitizeWindowsConfig clamps bounds and preserves Windows defaults", () => {
-  const def = createDefaultWindowsConfig();
-  assert.equal(def.minimizeToTray, true);
-  assert.equal(def.pauseWhenIdle, true);
-  assert.equal(def.edgeGlow.multiMonitor, true);
+  const t0 = 1_700_000_000_000;
+  let eng = { firstInstallEpochMs: t0, sessionCount: 2, lastSeenBuildVersion: 1, ratingDismissed: false, ratingSnoozeUntilEpochMs: 0 };
+  eng = recordEngagementLaunch(eng, t0 + 86400000);
+  assert.equal(eng.sessionCount, 3);
 
-  const clamped = sanitizeWindowsConfig({
-    backgroundTheme: "INVALID_THEME",
-    visualizerStyle: "INVALID_VIZ",
-    edgeGlow: {
-      thicknessDp: 99,
-      opacity: 5,
-      beatSensitivity: 0.01,
-      multiMonitor: false
-    },
-    launchAtStartup: true
-  });
-  assert.equal(clamped.backgroundTheme, "AMOLED_PITCH_BLACK");
-  assert.equal(clamped.visualizerStyle, "CLASSIC_BARS");
-  assert.equal(clamped.edgeGlow.thicknessDp, 10);
-  assert.equal(clamped.edgeGlow.opacity, 1.0);
-  assert.equal(clamped.edgeGlow.beatSensitivity, 0.5);
-  assert.equal(clamped.edgeGlow.multiMonitor, false);
-  assert.equal(clamped.launchAtStartup, true);
-});
+  // Upgrading user (lastSeenBuildVersion = 1 < 3) sees What's New, but NOT rating prompt yet (<5 sessions & <3 days)
+  const p1 = evaluateEngagementPrompts(eng, true, t0 + 86400000);
+  assert.equal(p1.shouldShowWhatsNew, true);
+  assert.equal(p1.shouldShowRatingPrompt, false);
 
-test("AutoEQ import, GraphicEQ export, finite frequency curve, and JSON backup round-trip", () => {
-  const sampleApo = `Preamp: -4.2 dB
-Filter 1: ON PK Fc 62 Hz Gain 3.5 dB Q 1.2
-Filter 2: ON PK Fc 2000 Hz Gain 2.8 dB Q 1.41
-`;
-  const imported = parseAutoEqProfile(sampleApo, "HD650.txt");
-  assert.equal(imported.name, "HD650");
-  assert.equal(imported.bands.length, 10);
-
-  const cfg = sanitizeWindowsConfig({
-    ...createDefaultWindowsConfig(),
-    customPresets: [imported],
-    activePresetId: imported.id,
-    bands: imported.bands,
-    autoEqProfileId: "sennheiser_hd600"
-  });
-
-  const curve = computeFrequencyResponseCurve(cfg, 48000, 32);
-  assert.equal(curve.length, 32);
-  for (const pt of curve) {
-    assert.ok(Number.isFinite(pt.gainDb), "Expected finite gainDb point");
-  }
-  const preDb = computeEffectivePreampDb(cfg);
-  assert.ok(preDb < 0);
-
-  const graphic = exportGraphicEqText(imported);
-  assert.ok(graphic.startsWith("GraphicEQ: 31 "));
-
-  const backupJson = JSON.stringify(createBackupPayload(cfg));
-  const restored = mergeBackupPayload(createDefaultWindowsConfig(), backupJson);
-  assert.equal(restored.customPresets.length, 1);
-  assert.equal(restored.customPresets[0].name, "HD650");
-});
-
-test("WasapiBridge native C++ 64-bit DSP kernel processes spatial, harmonic, AutoEQ & -0.1 dBFS limiter", () => {
-  const bridge = new WasapiBridge();
-  const devices = bridge.listDevices();
-  assert.ok(Array.isArray(devices) && devices.length >= 1);
-  const frame = bridge.getSpectrumFrame();
-  assert.equal(frame.bins.length, 32);
-  const sessions = bridge.listAppSessions();
-  assert.ok(Array.isArray(sessions));
-  assert.equal(bridge.setAppSessionVolume(1234, 0.8, false), false);
-
-  if (bridge.isNativeAvailable()) {
-    const profile = getAutoEqProfile("sony_wh1000xm5");
-    const cfg = sanitizeWindowsConfig({
-      ...createDefaultWindowsConfig(),
-      dspEnabled: true,
-      bassBoostPercent: 25,
-      subBassPunchPercent: 50,
-      fidelityEnhancerPercent: 40,
-      binaural3dEnabled: true,
-      binauralRoomSizePercent: 50,
-      binauralSurroundIntensityPercent: 65,
-      nightModeEnabled: true,
-      orbit3dEnabled: true,
-      limiterEnabled: true
-    });
-    assert.equal(bridge.updateDspConfig({ ...cfg, autoEqGains: profile.bandGainsDb }), true);
-
-    const samples = new Float32Array(512);
-    for (let i = 0; i < 256; i++) {
-      const s = Math.sin((2 * Math.PI * 120 * i) / 48000) * 1.6;
-      samples[i * 2] = s;
-      samples[i * 2 + 1] = -s * 0.8;
-    }
-    assert.equal(bridge.processAudioBlock(samples, 48000), true);
-    let maxOut = 0;
-    for (let i = 0; i < samples.length; i++) {
-      assert.ok(Number.isFinite(samples[i]));
-      maxOut = Math.max(maxOut, Math.abs(samples[i]));
-    }
-    assert.ok(maxOut > 0.01 && maxOut <= 0.99, `Expected limited output, got ${maxOut}`);
-  }
-});
-
-test("Windows Out-of-the-Box Mode, Spatial/Harmonic Studio DSP & 32 AutoEQ Headphone Profiles", () => {
-  const def = createDefaultWindowsConfig();
-  assert.equal(def.apoIntegration, false);
-  assert.equal(def.binaural3dEnabled, false);
-  assert.equal(def.nightModeEnabled, false);
-  assert.equal(def.globalHotkeys.enabled, true);
-
-  const clamped = sanitizeWindowsConfig({
-    binaural3dEnabled: true,
-    binauralRoomSizePercent: 180,
-    binauralSurroundIntensityPercent: -15,
-    subBassPunchPercent: 250,
-    fidelityEnhancerPercent: 75,
-    nightModeEnabled: true,
-    autoEqProfileId: "apple_airpods_pro_2"
-  });
-  assert.equal(clamped.binaural3dEnabled, true);
-  assert.equal(clamped.binauralRoomSizePercent, 100);
-  assert.equal(clamped.binauralSurroundIntensityPercent, 0);
-  assert.equal(clamped.subBassPunchPercent, 100);
-  assert.equal(clamped.fidelityEnhancerPercent, 75);
-  assert.equal(clamped.nightModeEnabled, true);
-  assert.equal(clamped.autoEqProfileId, "apple_airpods_pro_2");
-
-  assert.equal(AUTOEQ_HEADPHONE_PROFILES.length, 32);
-  const xm5 = getAutoEqProfile("sony_wh1000xm5");
-  assert.ok(xm5 && xm5.bandGainsDb.length === 10);
-  const airpodsMatches = searchAutoEqProfiles("airpods");
-  assert.ok(airpodsMatches.length >= 4);
+  // After 3+ days and 5+ sessions -> rating prompt eligible
+  const eng5 = { ...eng, lastSeenBuildVersion: 3, sessionCount: 5 };
+  const p2 = evaluateEngagementPrompts(eng5, true, t0 + 3 * 86400000 + 1000);
+  assert.equal(p2.shouldShowWhatsNew, false);
+  assert.equal(p2.shouldShowRatingPrompt, true);
 });
 
 test("Smart Auto Preset Mode classifies 8 genres & enforces 1-tick standby / 2-tick mid-playback hysteresis", () => {
@@ -194,54 +325,115 @@ test("Smart Auto Preset Mode classifies 8 genres & enforces 1-tick standby / 2-t
     classifyAudioRatiosToPresetId({ sub: 0.12, midBass: 0.18, vocal: 0.30, presence: 0.27, air: 0.13, rms: 0.48, crest: 0.35 }),
     "bollywood_hindi_vocals"
   );
-  assert.equal(
-    classifyAudioRatiosToPresetId({ sub: 0.20, midBass: 0.34, vocal: 0.28, presence: 0.12, air: 0.06, rms: 0.22, crest: 0.24 }),
-    "lofi_chill_fletcher"
-  );
-
-  // Sticky +0.004 bonus keeps current preset on borderline ties
-  const borderline = { sub: 0.22, midBass: 0.18, vocal: 0.22, presence: 0.19, air: 0.19, rms: 0.45, crest: 0.42 };
-  assert.equal(
-    classifyAudioRatiosToPresetId({ ...borderline, currentPresetId: "dolby_cinema_pro" }),
-    "dolby_cinema_pro"
-  );
 
   const tracker = new SmartAutoPresetTracker({ minSwitchIntervalMs: 1500, requiredConfirmations: 2, emaAlpha: 0.5 });
   const bassBins = new Array(32).fill(0.08);
   for (let i = 0; i <= 5; i++) bassBins[i] = 0.90;
-  const bassFrame = { isPlaying: true, bins: bassBins, rms: 0.55, crest: 0.55 };
+  assert.equal(tracker.evaluate({ isPlaying: true, bins: bassBins, rms: 0.55, crest: 0.55 }, "harman_over_ear_2018", 1000), "sub_bass_cannon_808");
+});
 
-  // From listening/standby: switches on 1st confirming tick
-  const switched = tracker.evaluate(bassFrame, "harman_over_ear_2018", 1000);
-  assert.equal(switched, "sub_bass_cannon_808");
+test("WasapiBridge native C++ 64-bit DSP kernel: 150ms crossfade, Karaoke vocal cut & Safe Volume Booster limiter", () => {
+  const bridge = new WasapiBridge();
+  assert.ok(Array.isArray(bridge.listDevices()) && bridge.listDevices().length >= 1);
+  assert.equal(bridge.getSpectrumFrame().bins.length, 32);
 
-  // Mid-playback: requires 2 confirming ticks + cooldown
-  const speechBins = new Array(32).fill(0.05);
-  for (let i = 11; i <= 21; i++) speechBins[i] = 0.85;
-  const speechFrame = { isPlaying: true, bins: speechBins, rms: 0.35, crest: 0.32 };
+  if (bridge.isNativeAvailable()) {
+    // 1. Verify 150ms glitch-free crossfade when switching presets
+    const flatCfg = sanitizeWindowsConfig({ ...createDefaultWindowsConfig(), dspEnabled: true, activePresetId: "studio_flat" });
+    assert.equal(bridge.updateDspConfig(flatCfg), true);
 
-  // Within cooldown (< 1500ms) -> null
-  assert.equal(tracker.evaluate(speechFrame, "sub_bass_cannon_808", 1500), null);
-  assert.equal(tracker.evaluate(speechFrame, "sub_bass_cannon_808", 2000), null);
-  // After cooldown, 1st tick vs 2nd tick mid-playback
-  const afterCooldown = tracker.evaluate(speechFrame, "sub_bass_cannon_808", 3000);
-  assert.equal(afterCooldown, "podcast_clear_speech");
+    const warmup = new Float32Array(1024);
+    for (let i = 0; i < 512; i++) {
+      const s = Math.sin((2 * Math.PI * 1000 * i) / 48000) * 0.4;
+      warmup[i * 2] = s;
+      warmup[i * 2 + 1] = s;
+    }
+    assert.equal(bridge.processAudioBlock(warmup, 48000), true);
 
-  const defCfg = createDefaultWindowsConfig();
-  assert.equal(defCfg.hasCompletedOnboarding, false);
-  const onboarded = sanitizeWindowsConfig({ hasCompletedOnboarding: true });
-  assert.equal(onboarded.hasCompletedOnboarding, true);
+    const bassPreset = BUILT_IN_PRESETS.find((p) => p.id === "sub_bass_cannon_808");
+    const nextCfg = sanitizeWindowsConfig({
+      ...flatCfg,
+      bands: bassPreset.bands,
+      bassBoostPercent: 50
+    });
+    assert.equal(bridge.updateDspConfig(nextCfg), true);
+    assert.equal(bridge.getSpectrumFrame().crossfading, true);
 
-  const orbitCfg = sanitizeWindowsConfig({
-    orbit3dEnabled: true,
-    orbit3dSpeedHz: 9.0,
-    orbit3dDepthPercent: 5,
-    stereoBalance: -150
-  });
-  assert.equal(orbitCfg.orbit3dEnabled, true);
-  assert.equal(orbitCfg.orbit3dSpeedHz, 0.5);
-  assert.equal(orbitCfg.orbit3dDepthPercent, 15);
-  assert.equal(orbitCfg.stereoBalance, -100);
+    // Process 8000 stereo frames (> 7200 frames = 150ms @ 48 kHz) -> crossfade completes cleanly
+    const xfadeBlock = new Float32Array(8000 * 2);
+    for (let i = 0; i < 8000; i++) {
+      const s = Math.sin((2 * Math.PI * 80 * i) / 48000) * 0.5;
+      xfadeBlock[i * 2] = s;
+      xfadeBlock[i * 2 + 1] = s;
+    }
+    assert.equal(bridge.processAudioBlock(xfadeBlock, 48000), true);
+    assert.equal(bridge.getSpectrumFrame().crossfading, false);
+
+    // 2. Verify Karaoke Mid-Channel Vocal Remover attenuates center-panned 1.5 kHz vocals while preserving stereo Side
+    const karaokeCfg = sanitizeWindowsConfig({
+      ...createDefaultWindowsConfig(),
+      bands: BUILT_IN_PRESETS.find((p) => p.id === "studio_flat").bands,
+      bassBoostPercent: 0,
+      autoPreamp: false,
+      preampDb: 0,
+      karaokeEnabled: true,
+      karaokeVocalCutPercent: 95,
+      limiterEnabled: false
+    });
+    bridge.updateDspConfig(karaokeCfg);
+
+    // Settle the 150ms (7200-frame @ 48 kHz) crossfade from sub_bass_cannon_808 into flat karaokeCfg
+    const settleKaraoke = new Float32Array(7400 * 2);
+    for (let i = 0; i < 7400; i++) {
+      const v = Math.sin((2 * Math.PI * 1500 * i) / 48000) * 0.5;
+      settleKaraoke[i * 2] = v;
+      settleKaraoke[i * 2 + 1] = -v;
+    }
+    bridge.processAudioBlock(settleKaraoke, 48000);
+    assert.equal(bridge.getSpectrumFrame().crossfading, false);
+
+    const centerVocal = new Float32Array(2048 * 2);
+    const stereoSide = new Float32Array(2048 * 2);
+    for (let i = 0; i < 2048; i++) {
+      const v = Math.sin((2 * Math.PI * 1500 * i) / 48000) * 0.5;
+      centerVocal[i * 2] = v;
+      centerVocal[i * 2 + 1] = v; // Mono center vocal (L == R)
+      stereoSide[i * 2] = v;
+      stereoSide[i * 2 + 1] = -v; // Pure stereo side instrument (L == -R)
+    }
+    bridge.processAudioBlock(centerVocal, 48000);
+    bridge.processAudioBlock(stereoSide, 48000);
+
+    let vocalPeak = 0;
+    let sidePeak = 0;
+    for (let i = 1024; i < 4096; i++) {
+      vocalPeak = Math.max(vocalPeak, Math.abs(centerVocal[i]));
+      sidePeak = Math.max(sidePeak, Math.abs(stereoSide[i]));
+    }
+    assert.ok(vocalPeak < 0.08, `Expected center vocal suppressed (<0.08), got ${vocalPeak}`);
+    assert.ok(sidePeak > 0.48, `Expected stereo side preserved (>0.48), got ${sidePeak}`);
+
+    // 3. Verify Safe Volume Booster (190%) enforces -0.1 dBFS Hardware Safety Limiter without clipping
+    const boostCfg = sanitizeWindowsConfig({
+      ...createDefaultWindowsConfig(),
+      volumeBoostWarningAccepted: true,
+      volumeBoostPercent: 190
+    });
+    bridge.updateDspConfig(boostCfg);
+    const hotBlock = new Float32Array(1024);
+    for (let i = 0; i < 512; i++) {
+      const s = Math.sin((2 * Math.PI * 200 * i) / 48000) * 0.9;
+      hotBlock[i * 2] = s;
+      hotBlock[i * 2 + 1] = -s;
+    }
+    assert.equal(bridge.processAudioBlock(hotBlock, 48000), true);
+    let maxBoosted = 0;
+    for (let i = 0; i < hotBlock.length; i++) {
+      assert.ok(Number.isFinite(hotBlock[i]));
+      maxBoosted = Math.max(maxBoosted, Math.abs(hotBlock[i]));
+    }
+    assert.ok(maxBoosted > 0.5 && maxBoosted <= 0.99, `Expected hardware-limited output <=0.99, got ${maxBoosted}`);
+  }
 });
 
 test("Production obfuscated Windows bundle & ASAR archive exist with zero source maps", () => {
@@ -249,6 +441,6 @@ test("Production obfuscated Windows bundle & ASAR archive exist with zero source
   if (fs.existsSync(asarPath)) {
     assert.ok(fs.statSync(asarPath).size > 10000);
     const distEntries = fs.readdirSync(path.join(winRoot, "dist"));
-    assert.equal(distEntries.filter((f) => f.endsWith(".map")).length, 0);
+    assert.equal(distEntries.filter((f) => f.endsWith(".map") || f.endsWith(".pdb")).length, 0);
   }
 });

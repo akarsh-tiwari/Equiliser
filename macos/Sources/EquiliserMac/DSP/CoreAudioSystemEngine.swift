@@ -2,8 +2,45 @@ import AppKit
 import AVFoundation
 import AudioToolbox
 import CoreAudio
+import CoreBluetooth
 import Foundation
 import os
+
+/// Passive CoreBluetooth route observer that avoids triggering unsolicited Bluetooth TCC prompts
+/// (activates `CBCentralManager` only when already authorized or explicitly requested) and notifies
+/// CoreAudio route listeners whenever paired BLE audio accessories connect or disconnect.
+public final class MacBluetoothRouteMonitor: NSObject, CBCentralManagerDelegate {
+    private var centralManager: CBCentralManager?
+    public var onBluetoothStateUpdated: (() -> Void)?
+
+    public override init() {
+        super.init()
+        startPassiveMonitoringIfAuthorized()
+    }
+
+    public func startPassiveMonitoringIfAuthorized() {
+        guard centralManager == nil else { return }
+        if CBCentralManager.authorization == .allowedAlways {
+            centralManager = CBCentralManager(
+                delegate: self,
+                queue: .main,
+                options: [CBCentralManagerOptionShowPowerAlertKey: false]
+            )
+        }
+    }
+
+    public func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        onBluetoothStateUpdated?()
+    }
+
+    public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        onBluetoothStateUpdated?()
+    }
+
+    public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        onBluetoothStateUpdated?()
+    }
+}
 
 /// Native macOS 14.2+ CoreAudio Process Tap bridge (`AudioHardwareCreateProcessTap`) paired with a
 /// private Aggregate Device (`kAudioAggregateDeviceIsPrivateKey: true`) for global and per-app DSP.
@@ -120,7 +157,6 @@ private final class CoreAudioProcessTapBridge {
         }
         self.aggregateDeviceID = createdAggID
 
-        // Match DSP kernel sample rate to the active aggregate clock rate
         var aggRate: Float64 = sampleRate
         var rateSize = UInt32(MemoryLayout<Float64>.size)
         var rateAddr = AudioObjectPropertyAddress(
@@ -170,7 +206,6 @@ private final class CoreAudioProcessTapBridge {
             return
         }
 
-        // Extract input frames (supports both planar stereo and interleaved multi-channel)
         let frames: Int
         var cyclePeak: Float = 0.0
         if inList.count >= 2,
@@ -236,7 +271,6 @@ private final class CoreAudioProcessTapBridge {
 
         kernel.processStereoInPlace(left: scratchLeft, right: scratchRight, frameCount: frames)
 
-        // Write processed audio directly into the physical output device buffers
         if outList.count >= 2,
            let lOut = outList[0].mData?.assumingMemoryBound(to: Float.self),
            let rOut = outList[1].mData?.assumingMemoryBound(to: Float.self) {
@@ -291,14 +325,18 @@ public struct AudioDeviceDescriptor: Identifiable, Equatable {
     public let name: String
     public let isInput: Bool
     public let isVirtualLoopback: Bool
+    public let isBluetooth: Bool
 }
 
-/// CoreAudio Process Tap and `AVAudioEngine` host for Apple Silicon.
+/// CoreAudio Process Tap, Bluetooth/Route monitor, Call Clarity detector & `AVAudioEngine` host for Apple Silicon.
 public final class CoreAudioSystemEngine {
 
-    private static let autoIdleSilenceThresholdSec: TimeInterval = 15.0
+    /// Default 15-minute (900.0s) Smart Idle Auto-Suspend threshold to save MacBook battery during extended silence.
+    public static let defaultAutoIdleSilenceThresholdSec: TimeInterval = DspConstants.defaultIdleAutoSuspendSec
 
     public let kernel = AccelerateDspKernel(sampleRate: 48000.0)
+    private let auditionKernel = AccelerateDspKernel(sampleRate: 48000.0)
+    public let bluetoothMonitor = MacBluetoothRouteMonitor()
 
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
@@ -306,7 +344,12 @@ public final class CoreAudioSystemEngine {
     private var currentAudioFile: AVAudioFile?
     private var activityToken: NSObjectProtocol?
 
+    private let auditionEngine = AVAudioEngine()
+    private let auditionPlayer = AVAudioPlayerNode()
+    private var isAuditionTapInstalled: Bool = false
+
     public private(set) var isPlayingFile: Bool = false
+    public private(set) var isPlayingAuditionSample: Bool = false
     public private(set) var isLoopbackRunning: Bool = false
     public private(set) var isUsingNativeProcessTap: Bool = false
     public private(set) var isAutoIdleSleeping: Bool = false
@@ -320,6 +363,7 @@ public final class CoreAudioSystemEngine {
 
     private var onOutputChanged: ((ConnectedMacOutput) -> Void)?
     private var propertyListenerBlock: AudioObjectPropertyListenerBlock?
+    private var devicesListListenerBlock: AudioObjectPropertyListenerBlock?
     private var sampleRateListenerBlock: AudioObjectPropertyListenerBlock?
     private var listenedSampleRateDeviceId: AudioDeviceID = AudioObjectID(kAudioObjectUnknown)
     private var processListListenerBlock: AudioObjectPropertyListenerBlock?
@@ -338,8 +382,13 @@ public final class CoreAudioSystemEngine {
     public init(onOutputChanged: ((ConnectedMacOutput) -> Void)? = nil) {
         self.onOutputChanged = onOutputChanged
         setupAudioGraph()
+        setupAuditionGraph()
         registerDefaultOutputDeviceListener()
+        registerHardwareDevicesListListener()
         registerProcessListListener()
+        bluetoothMonitor.onBluetoothStateUpdated = { [weak self] in
+            self?.rebindProcessTapIfNeeded(force: false)
+        }
     }
 
     deinit {
@@ -360,6 +409,11 @@ public final class CoreAudioSystemEngine {
         engine.connect(eqNode, to: engine.mainMixerNode, format: nil)
     }
 
+    private func setupAuditionGraph() {
+        auditionEngine.attach(auditionPlayer)
+        auditionEngine.connect(auditionPlayer, to: auditionEngine.mainMixerNode, format: nil)
+    }
+
     private func installMixerTapIfNeeded() {
         guard !isMixerTapInstalled else { return }
         engine.mainMixerNode.installTap(onBus: 0, bufferSize: 512, format: nil) { [weak self] buffer, _ in
@@ -377,6 +431,93 @@ public final class CoreAudioSystemEngine {
         guard isMixerTapInstalled else { return }
         engine.mainMixerNode.removeTap(onBus: 0)
         isMixerTapInstalled = false
+    }
+
+    public func setSleepFadeMultiplier(_ multiplier: Double) {
+        kernel.setSleepFadeMultiplier(multiplier)
+        auditionKernel.setSleepFadeMultiplier(multiplier)
+        if #available(macOS 14.2, *) {
+            for (_, obj) in perAppTapBridges {
+                (obj as? CoreAudioProcessTapBridge)?.kernel.setSleepFadeMultiplier(multiplier)
+            }
+        }
+    }
+
+    /// Synthesizes and plays a 2.5-second studio harmonic chord directly through the 64-bit vDSP engine
+    /// for interactive onboarding & live EQ auditioning (requires zero external audio files).
+    public func playOnboardingTestSample(config: PersistedDspConfig, onFinished: (@Sendable () -> Void)? = nil) {
+        stopOnboardingTestSample()
+        let sr: Double = 48000.0
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2) else { return }
+        let totalFrames = AVAudioFrameCount(sr * 2.5)
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: totalFrames),
+              let ch = pcm.floatChannelData else { return }
+        pcm.frameLength = totalFrames
+
+        let freqs: [(hz: Double, amp: Double, pan: Double)] = [
+            (55.00, 0.22, 0.0),    // Sub-bass A1
+            (110.00, 0.20, -0.15), // Warm bass A2
+            (220.00, 0.14, 0.15),  // Low-mid body A3
+            (277.18, 0.12, -0.35), // Major 3rd C#4
+            (329.63, 0.12, 0.35),  // Perfect 5th E4
+            (440.00, 0.11, 0.0),   // Vocal root A4
+            (1760.0, 0.06, -0.25), // Presence harmonic A6
+            (3520.0, 0.04, 0.25),  // Vocal clarity harmonic A7
+            (8800.0, 0.025, 0.0)   // Studio air shimmer
+        ]
+
+        let leftPtr = ch[0]
+        let rightPtr = ch[1]
+        let invSr = 1.0 / sr
+        let duration = Double(totalFrames) * invSr
+        for n in 0..<Int(totalFrames) {
+            let t = Double(n) * invSr
+            let attack = min(1.0, t / 0.08)
+            let release = min(1.0, max(0.0, (duration - t) / 0.35))
+            let pulse = 0.78 + 0.22 * sin(2.0 * Double.pi * 2.2 * t)
+            let env = attack * release * pulse
+
+            var sL = 0.0
+            var sR = 0.0
+            for comp in freqs {
+                let wave = sin(2.0 * Double.pi * comp.hz * t) * comp.amp
+                let angle = (comp.pan + 1.0) * (Double.pi * 0.25)
+                sL += wave * cos(angle)
+                sR += wave * sin(angle)
+            }
+            leftPtr[n] = Float(sL * env * 0.65)
+            rightPtr[n] = Float(sR * env * 0.65)
+        }
+
+        auditionKernel.updateConfig(config, sampleRate: sr)
+        // Pre-render through 64-bit vDSP kernel so the audition chord reflects live EQ immediately
+        auditionKernel.processStereoInPlace(left: leftPtr, right: rightPtr, frameCount: Int(totalFrames))
+
+        do {
+            if !auditionEngine.isRunning {
+                try auditionEngine.start()
+            }
+            isPlayingAuditionSample = true
+            auditionPlayer.scheduleBuffer(pcm, at: nil, options: .interrupts) { [weak self] in
+                DispatchQueue.main.async {
+                    self?.isPlayingAuditionSample = false
+                    onFinished?()
+                }
+            }
+            auditionPlayer.play()
+        } catch {
+            isPlayingAuditionSample = false
+        }
+    }
+
+    public func stopOnboardingTestSample() {
+        if auditionPlayer.isPlaying {
+            auditionPlayer.stop()
+        }
+        if auditionEngine.isRunning {
+            auditionEngine.pause()
+        }
+        isPlayingAuditionSample = false
     }
 
     private func effectiveDspConfig(for raw: PersistedDspConfig) -> PersistedDspConfig {
@@ -409,6 +550,7 @@ public final class CoreAudioSystemEngine {
             sr = outFormat.sampleRate > 0 ? outFormat.sampleRate : 48000.0
         }
         kernel.updateConfig(config, sampleRate: sr)
+        auditionKernel.updateConfig(config, sampleRate: 48000.0)
         if isLoopbackRunning && !isAutoIdleSleeping {
             syncPerAppTaps(config: rawConfig)
         }
@@ -425,7 +567,6 @@ public final class CoreAudioSystemEngine {
         )
         eqNode.globalGain = Float(effPreamp)
 
-        // Band 0: <90 Hz Sub-Bass Low-Shelf
         if eqNode.bands.count >= 11 {
             let shelfBand = eqNode.bands[0]
             shelfBand.filterType = .lowShelf
@@ -440,7 +581,6 @@ public final class CoreAudioSystemEngine {
                 if i < config.bands.count {
                     let b = config.bands[i]
                     hwBand.frequency = Float(b.frequencyHz)
-                    // Convert Q-factor to octave bandwidth: BW = (2 / ln(2)) * asinh(1 / (2 * Q))
                     let q = max(b.qFactor, 0.5)
                     let bwOct = (2.0 / log(2.0)) * asinh(1.0 / (2.0 * q))
                     hwBand.bandwidth = Float(min(max(bwOct, 0.15), 3.0))
@@ -496,7 +636,7 @@ public final class CoreAudioSystemEngine {
         endActivityIfIdle()
     }
 
-    // MARK: - CoreAudio Process Tap Routing & Smart Auto-Idle Sleep
+    // MARK: - CoreAudio Process Tap Routing & 15-Minute Smart Idle Auto-Suspend
 
     public func setSystemLoopbackEnabled(_ enabled: Bool, config: PersistedDspConfig) throws {
         if enabled == isLoopbackRunning { return }
@@ -542,8 +682,6 @@ public final class CoreAudioSystemEngine {
         }
     }
 
-    /// Registers Equiliser DSP with macOS TCC `AudioCapture` so the app immediately appears
-    /// under System Settings > Privacy & Security > Screen & System Audio Recording > System Audio Recording Only.
     @available(macOS 14.2, *)
     public func probeSystemAudioCapturePermissionEntry() {
         if isLoopbackRunning { return }
@@ -604,7 +742,6 @@ public final class CoreAudioSystemEngine {
 
     @available(macOS 14.2, *)
     private func scheduleTapHealthCheck(for tap: CoreAudioProcessTapBridge) {
-        // Allow up to 2.5s for Bluetooth A2DP headphones to spin up hardware IO callbacks.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self, weak tap] in
             guard let self = self,
                   let tap = tap,
@@ -635,11 +772,16 @@ public final class CoreAudioSystemEngine {
         return listActiveAudioProcesses().contains { $0.isRunningOutput }
     }
 
+    private func configuredIdleAutoSuspendSec() -> TimeInterval {
+        let mins = max(1, min(120, lastAppliedConfig.idleAutoSuspendMinutes))
+        return TimeInterval(mins) * 60.0
+    }
+
     private func startIdleSilenceMonitor() {
         stopIdleSilenceMonitor()
         guard isLoopbackRunning && !isAutoIdleSleeping else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1.0, repeating: 1.0, leeway: .milliseconds(350))
+        timer.schedule(deadline: .now() + 2.0, repeating: 2.0, leeway: .milliseconds(500))
         timer.setEventHandler { [weak self] in
             self?.evaluateAutoIdleSleepTick()
         }
@@ -667,7 +809,7 @@ public final class CoreAudioSystemEngine {
                 }
             } else if externalPlaying && bridge.ioCallbackCount > 40 {
                 zeroSignalWhilePlayingTicks += 1
-                if zeroSignalWhilePlayingTicks >= 8 && !zeroSignalHintSentForCurrentTap {
+                if zeroSignalWhilePlayingTicks >= 4 && !zeroSignalHintSentForCurrentTap {
                     zeroSignalHintSentForCurrentTap = true
                     onAudioCapturePermissionRequired?()
                 }
@@ -675,8 +817,10 @@ public final class CoreAudioSystemEngine {
                 zeroSignalWhilePlayingTicks = 0
             }
         }
+        guard lastAppliedConfig.idleAutoSuspendEnabled else { return }
         let silentSec = ProcessInfo.processInfo.systemUptime - latestTapActivityUptime()
-        guard silentSec >= Self.autoIdleSilenceThresholdSec else { return }
+        let thresholdSec = configuredIdleAutoSuspendSec() // Default: 15 min (900.0s)
+        guard silentSec >= thresholdSec else { return }
         guard !externalPlaying else { return }
         enterAutoIdleSleep()
     }
@@ -823,6 +967,7 @@ public final class CoreAudioSystemEngine {
     }
 
     public func shutdownAll() {
+        stopOnboardingTestSample()
         playerNode.stop()
         isPlayingFile = false
         stopIdleSilenceMonitor()
@@ -836,8 +981,12 @@ public final class CoreAudioSystemEngine {
         if engine.isRunning {
             engine.stop()
         }
+        if auditionEngine.isRunning {
+            auditionEngine.stop()
+        }
         endActivityIfIdle()
         unregisterProcessListListener()
+        unregisterHardwareDevicesListListener()
         unregisterDefaultOutputDeviceListener()
     }
 
@@ -870,7 +1019,7 @@ public final class CoreAudioSystemEngine {
         }
     }
 
-    // MARK: - CoreAudio Hardware Route Inspection
+    // MARK: - CoreAudio Hardware Route & Bluetooth Inspection
 
     public func inspectCurrentOutput() -> ConnectedMacOutput {
         var deviceId = AudioDeviceID(0)
@@ -894,6 +1043,7 @@ public final class CoreAudioSystemEngine {
         }
 
         let name = deviceName(for: deviceId) ?? "MacBook Air Speakers"
+        let uid = deviceUID(for: deviceId) ?? "BuiltInSpeakerDevice"
         let transport = transportType(for: deviceId)
         let sampleRate = nominalSampleRate(for: deviceId)
         let lower = name.lowercased()
@@ -907,10 +1057,21 @@ public final class CoreAudioSystemEngine {
             transport == kAudioDeviceTransportTypeBluetoothLE ||
             lower.contains("airpods") ||
             lower.contains("sony") ||
-            lower.contains("beats") {
+            lower.contains("beats") ||
+            lower.contains("sennheiser") ||
+            lower.contains("bose") ||
+            lower.contains("buds") ||
+            lower.contains("nothing") ||
+            lower.contains("oneplus") ||
+            lower.contains("boat") ||
+            lower.contains("airdopes") ||
+            lower.contains("rockerz") ||
+            lower.contains("jbl") {
             profile = .BLUETOOTH
         } else if transport == kAudioDeviceTransportTypeUSB ||
-                    transport == kAudioDeviceTransportTypeThunderbolt {
+                    transport == kAudioDeviceTransportTypeThunderbolt ||
+                    lower.contains("usb") ||
+                    lower.contains("dac") {
             profile = .USB_DAC
         } else if lower.contains("headphone") || lower.contains("external") {
             profile = .WIRED_HEADPHONES
@@ -921,6 +1082,7 @@ public final class CoreAudioSystemEngine {
         return ConnectedMacOutput(
             profile: profile,
             deviceName: name,
+            deviceUID: uid,
             sampleRateHz: sampleRate,
             isVirtualLoopback: isVirtual
         )
@@ -964,8 +1126,71 @@ public final class CoreAudioSystemEngine {
                 lower.contains("equiliser dsp tap") ||
                 lower.contains("blackhole") ||
                 lower.contains("loopback")
-            return AudioDeviceDescriptor(id: id, name: name, isInput: hasInput, isVirtualLoopback: isVirtual)
+            let isBt = transport == kAudioDeviceTransportTypeBluetooth ||
+                transport == kAudioDeviceTransportTypeBluetoothLE
+            return AudioDeviceDescriptor(id: id, name: name, isInput: hasInput, isVirtualLoopback: isVirtual, isBluetooth: isBt)
         }
+    }
+
+    /// Zero-microphone metadata query checking if any app has opened the default audio input device.
+    public func isSystemMicrophoneActiveSomewhere() -> Bool {
+        var inputDevId = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            0,
+            nil,
+            &size,
+            &inputDevId
+        ) == noErr, inputDevId != kAudioObjectUnknown else {
+            return false
+        }
+
+        var running: UInt32 = 0
+        var runSize = UInt32(MemoryLayout<UInt32>.size)
+        var runAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(inputDevId, &runAddr, 0, nil, &runSize, &running)
+        return status == noErr && running != 0
+    }
+
+    /// Detects active Zoom, FaceTime, Meet (Browser + Mic), Teams, Discord, or VoIP call sessions.
+    public func detectActiveCallProcess(from processes: [AudioAppProcessInfo]? = nil) -> AudioAppProcessInfo? {
+        let list = processes ?? listActiveAudioProcesses()
+        let micRunning = isSystemMicrophoneActiveSomewhere()
+
+        // 1. Dedicated VoIP/Call app actively playing audio while capturing mic (or running call session)
+        if let dedicatedCall = list.first(where: { proc in
+            KnownMacAppCatalogItem.voipCallBundleIds.contains(proc.bundleId) &&
+            (proc.isRunningInput || (proc.isRunningOutput && micRunning))
+        }) {
+            return dedicatedCall
+        }
+
+        // 2. Browser-based call (Google Meet / Teams Web / Zoom Web in Safari, Chrome, Edge, Arc, Brave, Firefox)
+        if let browserCall = list.first(where: { proc in
+            KnownMacAppCatalogItem.browserCallBundleIds.contains(proc.bundleId) &&
+            proc.isRunningOutput &&
+            (proc.isRunningInput || micRunning)
+        }) {
+            return browserCall
+        }
+
+        // 3. Any other process simultaneously running both audio input and audio output
+        if let genericFullDuplex = list.first(where: { $0.isRunningOutput && $0.isRunningInput }) {
+            return genericFullDuplex
+        }
+
+        return nil
     }
 
     private func defaultOutputDeviceId() -> AudioDeviceID? {
@@ -985,23 +1210,6 @@ public final class CoreAudioSystemEngine {
             &deviceId
         )
         return (status == noErr && deviceId != kAudioObjectUnknown) ? deviceId : nil
-    }
-
-    private func setDefaultOutputDevice(_ deviceId: AudioDeviceID) -> OSStatus {
-        var id = deviceId
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        return AudioObjectSetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            UInt32(MemoryLayout<AudioDeviceID>.size),
-            &id
-        )
     }
 
     public func listPhysicalOutputDevices() -> [(uid: String, name: String)] {
@@ -1056,18 +1264,19 @@ public final class CoreAudioSystemEngine {
         for objId in procIds where objId != AudioObjectID(kAudioObjectUnknown) {
             guard let pid = processPID(for: objId), pid != ownPid else { continue }
             let bundleId = processBundleID(for: objId) ?? ""
-            let running = processIsRunningOutput(for: objId)
+            let runningOut = processIsRunningOutput(for: objId)
+            let runningIn = processIsRunningInput(for: objId)
             let app = NSRunningApplication(processIdentifier: pid)
             let resolvedBundle = !bundleId.isEmpty ? bundleId : (app?.bundleIdentifier ?? "pid.\(pid)")
             let appName = app?.localizedName ?? resolvedBundle
-            // Include actively playing apps or user-facing GUI apps with audio sessions
-            if running || app != nil {
+            if runningOut || runningIn || app != nil {
                 results.append(AudioAppProcessInfo(
                     id: objId,
                     pid: pid,
                     bundleId: resolvedBundle,
                     name: appName,
-                    isRunningOutput: running
+                    isRunningOutput: runningOut,
+                    isRunningInput: runningIn
                 ))
             }
         }
@@ -1109,6 +1318,18 @@ public final class CoreAudioSystemEngine {
         var size = UInt32(MemoryLayout<UInt32>.size)
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyIsRunningOutput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(processObjectId, &address, 0, nil, &size, &isRunning)
+        return status == noErr && isRunning != 0
+    }
+
+    private func processIsRunningInput(for processObjectId: AudioObjectID) -> Bool {
+        var isRunning: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunningInput,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -1225,7 +1446,6 @@ public final class CoreAudioSystemEngine {
         let physicalOutputs = listAudioDevices().filter {
             !$0.isVirtualLoopback && channelCount(for: $0.id, scope: kAudioDevicePropertyScopeOutput) > 0
         }
-        // Prefer external/headphones/Bluetooth/USB over built-in speakers if available.
         return physicalOutputs.first(where: {
             let lower = $0.name.lowercased()
             return !lower.contains("macbook") && !lower.contains("built-in")
@@ -1306,23 +1526,6 @@ public final class CoreAudioSystemEngine {
         return rate > 0 ? rate : 48000.0
     }
 
-    private func setNominalSampleRate(_ sampleRate: Double, for id: AudioDeviceID) {
-        var rate = Float64(sampleRate)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyNominalSampleRate,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectSetPropertyData(
-            id,
-            &address,
-            0,
-            nil,
-            UInt32(MemoryLayout<Float64>.size),
-            &rate
-        )
-    }
-
     private func channelCount(for id: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
@@ -1362,6 +1565,47 @@ public final class CoreAudioSystemEngine {
             DispatchQueue.main,
             block
         )
+    }
+
+    private func registerHardwareDevicesListListener() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self = self else { return }
+            // Ignore our own private tap aggregate creation/destruction
+            let output = self.inspectCurrentOutput()
+            if !output.isVirtualLoopback {
+                DispatchQueue.main.async {
+                    self.onOutputChanged?(output)
+                }
+            }
+        }
+        devicesListListenerBlock = block
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            block
+        )
+    }
+
+    private func unregisterHardwareDevicesListListener() {
+        guard let block = devicesListListenerBlock else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            block
+        )
+        devicesListListenerBlock = nil
     }
 
     private func registerSampleRateListener(for deviceId: AudioDeviceID) {

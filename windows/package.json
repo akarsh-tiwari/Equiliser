@@ -1,7 +1,8 @@
 {
   "name": "equiliser-windows",
-  "version": "1.0.0",
-  "description": "Equiliser Pro for Windows 10 & 11 — System-wide WASAPI DSP, 10-Band Parametric EQ, Per-App Mixer, Spatial Studio & System Tray",
+  "version": "3.0.0",
+  "buildVersion": "3",
+  "description": "Equiliser Pro for Windows 10 & 11 (Version 3) — System-wide WASAPI 64-Bit DSP, 10-Band Parametric EQ, 50 AutoEq Profiles, Per-App EQ, Auto Call Clarity, Karaoke & System Tray",
   "main": "src/main/main.mjs",
   "type": "module",
   "scripts": {
@@ -74,10 +75,10 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Equiliser Pro",
-      "artifactName": "Equiliser-Setup-${version}.exe"
+      "artifactName": "Equiliser-Setup-v3.exe"
     },
     "msi": {
-      "artifactName": "Equiliser-${version}.msi"
+      "artifactName": "Equiliser-v3.msi"
     }
   }
 }

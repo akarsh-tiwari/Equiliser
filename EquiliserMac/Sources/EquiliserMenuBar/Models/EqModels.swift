@@ -2,6 +2,13 @@ import Foundation
 import SwiftUI
 
 public enum MenuBarDspConstants {
+    public static let marketingVersion: String = "3"
+    public static let projectVersion: Int = 3
+    public static let versionDisplay: String = "Version 3"
+    public static let crossfadeDurationSec: Double = 0.150
+    public static let defaultIdleAutoSuspendSec: Double = 15.0 * 60.0
+    public static let sleepFadeOutSec: Double = 15.0
+
     public static let isoFrequencies: [Double] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
     public static let isoShortLabels: [String] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
     public static let minGainDb: Double = -12.0
@@ -9,6 +16,75 @@ public enum MenuBarDspConstants {
     public static let minQ: Double = 0.5
     public static let maxQ: Double = 4.0
     public static let defaultQ: Double = 1.41
+}
+
+public enum MenuBarLanguage: String, Codable, CaseIterable, Identifiable {
+    case english = "en"
+    case hindi = "hi"
+
+    public var id: String { rawValue }
+    public var badge: String { self == .english ? "EN" : "हिंदी" }
+}
+
+public enum MenuBarL10n {
+    public static func tr(_ key: String, _ lang: MenuBarLanguage) -> String {
+        switch (key, lang) {
+        case ("title", .hindi): return "इक्वलाइज़र प्रो"
+        case ("title", _): return "EQUILISER PRO"
+        case ("version", .hindi): return "Version 3 (संस्करण 3)"
+        case ("version", _): return "Version 3"
+        case ("bass_boost", .hindi): return "बेस बूस्ट"
+        case ("bass_boost", _): return "Bass Boost"
+        case ("preamp", .hindi): return "प्रीएम्प गेन"
+        case ("preamp", _): return "Preamp Gain"
+        case ("sleep", .hindi): return "स्लीप टाइमर"
+        case ("sleep", _): return "Sleep Timer"
+        case ("karaoke", .hindi): return "कराओके (300Hz–3.5kHz)"
+        case ("karaoke", _): return "Karaoke (300Hz–3.5kHz)"
+        case ("booster", .hindi): return "सेफ़ बूस्टर"
+        case ("booster", _): return "Safe Booster"
+        case ("autoeq", .hindi): return "50 AutoEQ और ब्लूटूथ"
+        case ("autoeq", _): return "50 AutoEQ & BT"
+        case ("apps", .hindi): return "प्रति-ऐप और कॉल"
+        case ("apps", _): return "Per-App & Calls"
+        case ("community", .hindi): return "कम्युनिटी और शेयर"
+        case ("community", _): return "Community & .eqpro"
+        case ("eq_tab", .hindi): return "10-बैंड EQ"
+        case ("eq_tab", _): return "10-Band EQ"
+        case ("whats_new", .hindi): return "Equiliser Pro — Version 3 में नया क्या है"
+        case ("whats_new", _): return "What's New in Equiliser Pro — Version 3"
+        case ("launch_login", .hindi): return "लॉगिन पर शुरू करें"
+        case ("launch_login", _): return "Launch at Login"
+        case ("quit", .hindi): return "बंद करें"
+        case ("quit", _): return "Quit"
+        default: return key
+        }
+    }
+}
+
+public enum MenuBarPopoverTab: String, CaseIterable, Identifiable {
+    case eq = "EQ"
+    case autoEqBt = "AUTOEQ_BT"
+    case perAppCalls = "APPS_CALLS"
+    case communityShare = "COMMUNITY_SHARE"
+
+    public var id: String { rawValue }
+
+    public func label(_ lang: MenuBarLanguage) -> String {
+        switch self {
+        case .eq: return MenuBarL10n.tr("eq_tab", lang)
+        case .autoEqBt: return MenuBarL10n.tr("autoeq", lang)
+        case .perAppCalls: return MenuBarL10n.tr("apps", lang)
+        case .communityShare: return MenuBarL10n.tr("community", lang)
+        }
+    }
+}
+
+public enum MenuBarOutputRouteKind: String, Codable {
+    case builtInSpeakers = "Built-in Speakers"
+    case bluetoothHeadphones = "Bluetooth Headphones"
+    case usbDac = "USB DAC"
+    case wiredHeadphones = "Wired Headphones"
 }
 
 public enum MenuBarTheme: String, Codable, CaseIterable, Identifiable {
@@ -119,6 +195,17 @@ public struct MenuBarPreset: Codable, Hashable, Identifiable {
     public var stageMode: String
 }
 
+public struct MenuBarAutoEqProfile: Codable, Hashable, Identifiable {
+    public let id: String
+    public let brand: String
+    public let model: String
+    public let category: String
+    public let preampDb: Double
+    public let gains: [Double]
+
+    public var displayName: String { "\(brand) \(model)" }
+}
+
 public struct MenuBarConfig: Codable, Hashable {
     public var dspEnabled: Bool = true
     public var activePresetId: String = "m4_air_speakers_master"
@@ -128,12 +215,24 @@ public struct MenuBarConfig: Codable, Hashable {
     public var autoPreamp: Bool = true
     public var bassBoostPercent: Double = 10.0
     public var limiterEnabled: Bool = true
-    public var callClarityMode: CallClarityMode = .off
+    public var callClarityMode: CallClarityMode = .autoVoip
     public var autoGenrePresetMode: Bool = false
+    public var bluetoothAutoPresetEnabled: Bool = true
+    public var bluetoothDevicePresets: [String: String] = [:]
+    public var perAppPresetMap: [String: String] = [:]
+    public var autoEqProfileId: String? = nil
+    public var karaokeEnabled: Bool = false
+    public var karaokeStrengthPercent: Double = 80.0
+    public var volumeBoostPercent: Double = 100.0
+    public var volumeBoostWarningAccepted: Bool = false
+    public var idleAutoSuspendEnabled: Bool = true
+    public var idleAutoSuspendMinutes: Int = 15
     public var orbit3dEnabled: Bool = false
     public var orbit3dSpeedHz: Double = 0.14
     public var orbit3dDepthPercent: Double = 80.0
     public var theme: MenuBarTheme = .amoledPitchBlack
+    public var language: MenuBarLanguage = .english
+    public var hasCompletedOnboarding: Bool = false
     public var customPresets: [MenuBarPreset] = []
 
     public static func flatBands() -> [MenuBarBand] {
@@ -151,10 +250,19 @@ public struct MenuBarConfig: Codable, Hashable {
     }
 }
 
+public struct MenuBarEqProSharePayload: Codable {
+    public var format: String = "equiliser_pro_preset"
+    public var version: Int = 1
+    public var exportedAtEpochMs: Int64
+    public var preset: MenuBarPreset
+}
+
 public struct CrossPlatformBackupPayload: Codable {
-    public var version: Int = 4
+    public var version: Int = 3
     public var exportedAtEpochMs: Int64
     public var activePresetId: String
     public var autoDeviceSwitch: Bool
     public var customPresets: [MenuBarPreset]
+    public var bluetoothDevicePresets: [String: String]? = nil
+    public var perAppPresetMap: [String: String]? = nil
 }

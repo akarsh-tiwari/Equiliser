@@ -29,6 +29,8 @@ export class AudioPreviewController {
     this.filters = [];
     this.preampNode = null;
     this.bassNode = null;
+    this.karaokeLowMid = null;
+    this.karaokeHighMid = null;
     this.fidelityShelf = null;
     this.fidelityGain = null;
     this.subPunchGain = null;
@@ -47,6 +49,7 @@ export class AudioPreviewController {
     this.pannerNode = null;
     this.orbitLfo = null;
     this.orbitDepthGain = null;
+    this.volumeBoostNode = null;
     this.limiterNode = null;
     this.analyser = null;
     this.isPreviewing = false;
@@ -78,6 +81,44 @@ export class AudioPreviewController {
         node.gain.value = 0;
         return node;
       });
+
+      // Karaoke M/S Mid-channel 300 Hz – 3.5 kHz dual peaking cut stage
+      const kSplit = this.ctx.createChannelSplitter(2);
+      const kMidSum = this.ctx.createGain();
+      kMidSum.gain.value = 0.5;
+      const kSideL = this.ctx.createGain();
+      kSideL.gain.value = 0.5;
+      const kSideR = this.ctx.createGain();
+      kSideR.gain.value = -0.5;
+      const kSideBus = this.ctx.createGain();
+      this.karaokeLowMid = this.ctx.createBiquadFilter();
+      this.karaokeLowMid.type = "peaking";
+      this.karaokeLowMid.frequency.value = 620;
+      this.karaokeLowMid.Q.value = 0.62;
+      this.karaokeLowMid.gain.value = 0;
+      this.karaokeHighMid = this.ctx.createBiquadFilter();
+      this.karaokeHighMid.type = "peaking";
+      this.karaokeHighMid.frequency.value = 2050;
+      this.karaokeHighMid.Q.value = 0.64;
+      this.karaokeHighMid.gain.value = 0;
+      const kSideInvR = this.ctx.createGain();
+      kSideInvR.gain.value = -1;
+      const kMerge = this.ctx.createChannelMerger(2);
+
+      kSplit.connect(kMidSum, 0);
+      kSplit.connect(kMidSum, 1);
+      kMidSum.connect(this.karaokeLowMid);
+      this.karaokeLowMid.connect(this.karaokeHighMid);
+      this.karaokeHighMid.connect(kMerge, 0, 0);
+      this.karaokeHighMid.connect(kMerge, 0, 1);
+
+      kSplit.connect(kSideL, 0);
+      kSplit.connect(kSideR, 1);
+      kSideL.connect(kSideBus);
+      kSideR.connect(kSideBus);
+      kSideBus.connect(kMerge, 0, 0);
+      kSideBus.connect(kSideInvR);
+      kSideInvR.connect(kMerge, 0, 1);
 
       this.fidelityShelf = this.ctx.createBiquadFilter();
       this.fidelityShelf.type = "highshelf";
@@ -154,6 +195,9 @@ export class AudioPreviewController {
       this.orbitDepthGain.connect(this.pannerNode.pan);
       this.orbitLfo.start();
 
+      this.volumeBoostNode = this.ctx.createGain();
+      this.volumeBoostNode.gain.value = 1.0;
+
       this.limiterNode = this.ctx.createDynamicsCompressor();
       this.limiterNode.threshold.value = -0.15;
       this.limiterNode.knee.value = 0;
@@ -175,6 +219,8 @@ export class AudioPreviewController {
         prev.connect(f);
         prev = f;
       }
+      prev.connect(kSplit);
+      prev = kMerge;
 
       prev.connect(this.fidelityShelf);
       this.fidelityShelf.connect(sumBus);
@@ -204,7 +250,8 @@ export class AudioPreviewController {
       splitter.connect(this.roomDelayR, 0); this.roomDelayR.connect(this.roomGainR); this.roomGainR.connect(merger, 0, 1);
 
       merger.connect(this.pannerNode);
-      this.pannerNode.connect(this.limiterNode);
+      this.pannerNode.connect(this.volumeBoostNode);
+      this.volumeBoostNode.connect(this.limiterNode);
       this.limiterNode.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
     }
@@ -240,76 +287,86 @@ export class AudioPreviewController {
   applyConfig(cfg) {
     if (!this.ctx || !this.preampNode) return;
     const now = this.ctx.currentTime;
+    // 150ms smooth crossfade time-constant (tau ~ 0.045s settles 96% in 150ms)
+    const tau = 0.042;
     if (!cfg.dspEnabled) {
-      this.preampNode.gain.setTargetAtTime(1.0, now, 0.015);
-      this.bassNode.gain.setTargetAtTime(0, now, 0.015);
-      for (const ab of this.autoEqFilters) ab.gain.setTargetAtTime(0, now, 0.015);
-      for (const f of this.filters) f.gain.setTargetAtTime(0, now, 0.015);
-      this.fidelityShelf.gain.setTargetAtTime(0, now, 0.015);
-      this.fidelityGain.gain.setTargetAtTime(0, now, 0.015);
-      this.subPunchGain.gain.setTargetAtTime(0, now, 0.015);
-      this.nightCompressor.threshold.setTargetAtTime(0, now, 0.015);
-      this.nightCompressor.ratio.setTargetAtTime(1, now, 0.015);
-      this.nightMakeup.gain.setTargetAtTime(1, now, 0.015);
-      this.lToL.gain.setTargetAtTime(1, now, 0.015);
-      this.rToL.gain.setTargetAtTime(0, now, 0.015);
-      this.lToR.gain.setTargetAtTime(0, now, 0.015);
-      this.rToR.gain.setTargetAtTime(1, now, 0.015);
-      this.crossGainL.gain.setTargetAtTime(0, now, 0.015);
-      this.crossGainR.gain.setTargetAtTime(0, now, 0.015);
-      this.roomGainL.gain.setTargetAtTime(0, now, 0.015);
-      this.roomGainR.gain.setTargetAtTime(0, now, 0.015);
-      this.orbitDepthGain.gain.setTargetAtTime(0, now, 0.015);
+      this.preampNode.gain.setTargetAtTime(1.0, now, tau);
+      this.bassNode.gain.setTargetAtTime(0, now, tau);
+      for (const ab of this.autoEqFilters) ab.gain.setTargetAtTime(0, now, tau);
+      for (const f of this.filters) f.gain.setTargetAtTime(0, now, tau);
+      this.karaokeLowMid.gain.setTargetAtTime(0, now, tau);
+      this.karaokeHighMid.gain.setTargetAtTime(0, now, tau);
+      this.fidelityShelf.gain.setTargetAtTime(0, now, tau);
+      this.fidelityGain.gain.setTargetAtTime(0, now, tau);
+      this.subPunchGain.gain.setTargetAtTime(0, now, tau);
+      this.nightCompressor.threshold.setTargetAtTime(0, now, tau);
+      this.nightCompressor.ratio.setTargetAtTime(1, now, tau);
+      this.nightMakeup.gain.setTargetAtTime(1, now, tau);
+      this.lToL.gain.setTargetAtTime(1, now, tau);
+      this.rToL.gain.setTargetAtTime(0, now, tau);
+      this.lToR.gain.setTargetAtTime(0, now, tau);
+      this.rToR.gain.setTargetAtTime(1, now, tau);
+      this.crossGainL.gain.setTargetAtTime(0, now, tau);
+      this.crossGainR.gain.setTargetAtTime(0, now, tau);
+      this.roomGainL.gain.setTargetAtTime(0, now, tau);
+      this.roomGainR.gain.setTargetAtTime(0, now, tau);
+      this.orbitDepthGain.gain.setTargetAtTime(0, now, tau);
+      this.volumeBoostNode.gain.setTargetAtTime(1.0, now, tau);
       return;
     }
 
     const autoProfile = getAutoEqProfile(cfg.autoEqProfileId);
     this.autoEqFilters.forEach((node, idx) => {
-      node.gain.setTargetAtTime(autoProfile ? (Number(autoProfile.bandGainsDb[idx]) || 0) : 0, now, 0.015);
+      node.gain.setTargetAtTime(autoProfile ? (Number(autoProfile.bandGainsDb[idx]) || 0) : 0, now, tau);
+      node.Q.setTargetAtTime(autoProfile?.bandQs?.[idx] || 1.41, now, tau);
     });
 
     const preampDb = computeEffectivePreampDb(cfg);
-    this.preampNode.gain.setTargetAtTime(Math.pow(10, preampDb / 20), now, 0.015);
-    this.bassNode.gain.setTargetAtTime(((cfg.bassBoostPercent || 0) / 100) * 7.5, now, 0.015);
+    this.preampNode.gain.setTargetAtTime(Math.pow(10, preampDb / 20), now, tau);
+    this.bassNode.gain.setTargetAtTime(((cfg.bassBoostPercent || 0) / 100) * 7.5, now, tau);
 
     (cfg.bands || []).forEach((b, idx) => {
       if (this.filters[idx]) {
-        this.filters[idx].gain.setTargetAtTime(b.enabled !== false ? b.gainDb : 0, now, 0.015);
-        this.filters[idx].Q.setTargetAtTime(b.qFactor || 1.41, now, 0.015);
+        this.filters[idx].gain.setTargetAtTime(b.enabled !== false ? b.gainDb : 0, now, tau);
+        this.filters[idx].Q.setTargetAtTime(b.qFactor || 1.41, now, tau);
       }
     });
 
+    const karaokeDepth = cfg.karaokeEnabled ? Math.max(0, Math.min(100, Number(cfg.karaokeVocalCutPercent) || 75)) / 100 : 0;
+    this.karaokeLowMid.gain.setTargetAtTime(-20.0 * karaokeDepth, now, tau);
+    this.karaokeHighMid.gain.setTargetAtTime(-23.0 * karaokeDepth, now, tau);
+
     const fidNorm = Math.max(0, Math.min(100, Number(cfg.fidelityEnhancerPercent) || 0)) / 100;
-    this.fidelityShelf.gain.setTargetAtTime(fidNorm * 4.5, now, 0.015);
-    this.fidelityGain.gain.setTargetAtTime(fidNorm * 0.24, now, 0.015);
-    this.subPunchGain.gain.setTargetAtTime((Math.max(0, Math.min(100, Number(cfg.subBassPunchPercent) || 0)) / 100) * 0.38, now, 0.015);
+    this.fidelityShelf.gain.setTargetAtTime(fidNorm * 4.5, now, tau);
+    this.fidelityGain.gain.setTargetAtTime(fidNorm * 0.24, now, tau);
+    this.subPunchGain.gain.setTargetAtTime((Math.max(0, Math.min(100, Number(cfg.subBassPunchPercent) || 0)) / 100) * 0.38, now, tau);
 
     if (cfg.nightModeEnabled) {
-      this.nightCompressor.threshold.setTargetAtTime(-24, now, 0.015);
-      this.nightCompressor.ratio.setTargetAtTime(4, now, 0.015);
-      this.nightMakeup.gain.setTargetAtTime(1.95, now, 0.015);
+      this.nightCompressor.threshold.setTargetAtTime(-24, now, tau);
+      this.nightCompressor.ratio.setTargetAtTime(4, now, tau);
+      this.nightMakeup.gain.setTargetAtTime(1.95, now, tau);
     } else {
-      this.nightCompressor.threshold.setTargetAtTime(0, now, 0.015);
-      this.nightCompressor.ratio.setTargetAtTime(1, now, 0.015);
-      this.nightMakeup.gain.setTargetAtTime(1, now, 0.015);
+      this.nightCompressor.threshold.setTargetAtTime(0, now, tau);
+      this.nightCompressor.ratio.setTargetAtTime(1, now, tau);
+      this.nightMakeup.gain.setTargetAtTime(1, now, tau);
     }
 
     const surroundMix = cfg.binaural3dEnabled ? (cfg.binauralSurroundIntensityPercent ?? 60) / 100 : 0;
     const roomNorm = (cfg.binauralRoomSizePercent ?? 40) / 100;
     const width = Math.max(1 + ((cfg.virtualizerPercent || 0) / 100) * 0.85, cfg.binaural3dEnabled ? 1.18 + surroundMix * 0.48 : 1);
-    this.lToL.gain.setTargetAtTime(0.5 * (1 + width), now, 0.015);
-    this.rToL.gain.setTargetAtTime(0.5 * (1 - width), now, 0.015);
-    this.lToR.gain.setTargetAtTime(0.5 * (1 - width), now, 0.015);
-    this.rToR.gain.setTargetAtTime(0.5 * (1 + width), now, 0.015);
+    this.lToL.gain.setTargetAtTime(0.5 * (1 + width), now, tau);
+    this.rToL.gain.setTargetAtTime(0.5 * (1 - width), now, tau);
+    this.lToR.gain.setTargetAtTime(0.5 * (1 - width), now, tau);
+    this.rToR.gain.setTargetAtTime(0.5 * (1 + width), now, tau);
 
-    this.crossGainL.gain.setTargetAtTime(0.22 * surroundMix, now, 0.015);
-    this.crossGainR.gain.setTargetAtTime(0.22 * surroundMix, now, 0.015);
+    this.crossGainL.gain.setTargetAtTime(0.22 * surroundMix, now, tau);
+    this.crossGainR.gain.setTargetAtTime(0.22 * surroundMix, now, tau);
     const roomSec = 0.003 + roomNorm * 0.021;
     this.roomDelayL.delayTime.setTargetAtTime(roomSec, now, 0.02);
     this.roomDelayR.delayTime.setTargetAtTime(Math.min(0.048, roomSec * 1.25), now, 0.02);
     const rg = 0.16 * (0.4 + 0.6 * roomNorm) * surroundMix;
-    this.roomGainL.gain.setTargetAtTime(rg, now, 0.015);
-    this.roomGainR.gain.setTargetAtTime(rg, now, 0.015);
+    this.roomGainL.gain.setTargetAtTime(rg, now, tau);
+    this.roomGainR.gain.setTargetAtTime(rg, now, tau);
 
     if (this.pannerNode && this.orbitLfo && this.orbitDepthGain) {
       const bal = Math.max(-1, Math.min(1, (cfg.stereoBalance || 0) / 100));
@@ -319,8 +376,12 @@ export class AudioPreviewController {
       this.orbitDepthGain.gain.setTargetAtTime(depth, now, 0.02);
     }
 
-    this.limiterNode.threshold.setTargetAtTime(cfg.limiterEnabled !== false ? -0.15 : 0, now, 0.015);
-    this.limiterNode.ratio.setTargetAtTime(cfg.limiterEnabled !== false ? 20 : 1, now, 0.015);
+    const boostMult = Math.max(1.0, Math.min(2.0, (Number(cfg.volumeBoostPercent) || 100) / 100));
+    this.volumeBoostNode.gain.setTargetAtTime(boostMult, now, tau);
+
+    const forceLimiter = cfg.limiterEnabled !== false || boostMult > 1.001;
+    this.limiterNode.threshold.setTargetAtTime(forceLimiter ? -0.15 : 0, now, 0.015);
+    this.limiterNode.ratio.setTargetAtTime(forceLimiter ? 20 : 1, now, 0.015);
   }
 
   async togglePreview(cfg, onStateChange) {

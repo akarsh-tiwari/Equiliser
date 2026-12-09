@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none';" />
-  <title>Equiliser Pro</title>
+  <title>Equiliser Pro — Version 3</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -22,14 +22,15 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
+      will-change: transform, opacity;
       animation: fadeScale 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
     img {
       width: 96px;
       height: 96px;
       border-radius: 22px;
-      box-shadow: 0 0 36px rgba(0, 229, 255, 0.35);
+      box-shadow: 0 0 38px rgba(0, 229, 255, 0.38);
     }
     h1 {
       font-size: 20px;
@@ -38,6 +39,16 @@
       background: linear-gradient(90deg, #00E5FF, #00E676);
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
+    }
+    .ver-pill {
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 1px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      color: #00E5FF;
+      background: rgba(0, 229, 255, 0.14);
+      border: 1px solid rgba(0, 229, 255, 0.32);
     }
     p {
       font-size: 11px;
@@ -54,7 +65,8 @@
   <div class="logo-wrap">
     <img src="../../assets/icon.png" alt="Equiliser Pro" />
     <h1>EQUILISER PRO</h1>
-    <p>Windows WASAPI 64-Bit DSP Engine</p>
+    <span class="ver-pill">Version 3</span>
+    <p>Windows WASAPI 64-Bit C++ DSP Engine</p>
   </div>
 </body>
 </html>

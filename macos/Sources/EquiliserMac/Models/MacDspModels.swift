@@ -1,6 +1,10 @@
 import Foundation
 
 public enum DspConstants {
+    public static let appMarketingVersion: String = "3"
+    public static let appBuildVersion: Int = 3
+    public static let aboutVersionDisplay: String = "Version 3"
+
     public static let isoFrequencies: [Double] = [
         31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
     ]
@@ -22,8 +26,61 @@ public enum DspConstants {
     public static let maxPreampDb: Double = 15.0
     public static let limiterThresholdDbfs: Double = -0.1
 
+    public static let crossfadeDurationSec: Double = 0.150
+    public static let defaultIdleAutoSuspendSec: Double = 15.0 * 60.0
+    public static let sleepFadeOutDurationSec: Double = 15.0
+
     public static let visualizerBinCount: Int = 32
     public static let visualizerWavePoints: Int = 64
+}
+
+public enum StudioWorkspaceTab: String, Codable, CaseIterable, Identifiable {
+    case all = "ALL"
+    case eqQuick = "EQ_QUICK"
+    case headphonesBt = "HEADPHONES_BT"
+    case appsCalls = "APPS_CALLS"
+    case toolsCommunity = "TOOLS_COMMUNITY"
+
+    public var id: String { rawValue }
+
+    public func localizedTitle(_ lang: AppLanguage) -> String {
+        switch self {
+        case .all: return MacL10n.tr("tab_all", language: lang)
+        case .eqQuick: return MacL10n.tr("tab_eq", language: lang)
+        case .headphonesBt: return MacL10n.tr("tab_headphones", language: lang)
+        case .appsCalls: return MacL10n.tr("tab_apps", language: lang)
+        case .toolsCommunity: return MacL10n.tr("tab_tools", language: lang)
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .all: return "square.grid.2x2.fill"
+        case .eqQuick: return "slider.vertical.3"
+        case .headphonesBt: return "headphones"
+        case .appsCalls: return "app.connected.to.app.below.fill"
+        case .toolsCommunity: return "music.mic"
+        }
+    }
+}
+
+public enum MacCallClarityMode: String, Codable, CaseIterable, Identifiable {
+    case off = "OFF"
+    case autoVoip = "AUTO_VOIP"
+    case alwaysOn = "ALWAYS_ON"
+
+    public var id: String { rawValue }
+
+    public func title(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.off, .english): return "Off (Music EQ)"
+        case (.off, .hindi): return "बंद (म्यूज़िक EQ)"
+        case (.autoVoip, .english): return "Auto Call Clarity (Zoom/FaceTime/Meet/Teams)"
+        case (.autoVoip, .hindi): return "ऑटो कॉल क्लैरिटी (Zoom/FaceTime/Meet/Teams)"
+        case (.alwaysOn, .english): return "Always On (1–4 kHz Speech Boost)"
+        case (.alwaysOn, .hindi): return "हमेशा चालू (1–4 kHz वॉयस बूस्ट)"
+        }
+    }
 }
 
 public enum EqStageMode: String, Codable, CaseIterable, Identifiable {
@@ -206,10 +263,10 @@ public enum MacOutputProfile: String, Codable, CaseIterable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .SPEAKER: return "MacBook Air 4-Speaker Array"
-        case .WIRED_HEADPHONES: return "3.5mm High-Impedance Jack"
-        case .BLUETOOTH: return "AirPods / Bluetooth Audio"
-        case .USB_DAC: return "USB-C / Thunderbolt DAC"
+        case .SPEAKER: return "Built-in Speakers"
+        case .WIRED_HEADPHONES: return "3.5mm Wired Headphones"
+        case .BLUETOOTH: return "Bluetooth Headphones"
+        case .USB_DAC: return "USB DAC"
         }
     }
 
@@ -294,22 +351,41 @@ public struct EqPreset: Codable, Equatable, Identifiable {
         self.limiterEnabled = limiterEnabled
         self.stageMode = stageMode
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ("custom_" + String(UUID().uuidString.prefix(8)).lowercased())
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Custom Preset"
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? "Custom 10-band EQ curve"
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "Custom"
+        isBuiltIn = try c.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? false
+        bands = try c.decodeIfPresent([EqBandConfig].self, forKey: .bands) ?? PersistedDspConfig.defaultFlatBands()
+        preampDb = try c.decodeIfPresent(Double.self, forKey: .preampDb) ?? 0.0
+        autoPreamp = try c.decodeIfPresent(Bool.self, forKey: .autoPreamp) ?? true
+        bassBoostPercent = try c.decodeIfPresent(Double.self, forKey: .bassBoostPercent) ?? 0.0
+        virtualizerPercent = try c.decodeIfPresent(Double.self, forKey: .virtualizerPercent) ?? 0.0
+        limiterEnabled = try c.decodeIfPresent(Bool.self, forKey: .limiterEnabled) ?? true
+        stageMode = try c.decodeIfPresent(EqStageMode.self, forKey: .stageMode) ?? .DUAL_PRE_POST
+    }
 }
 
 public struct ConnectedMacOutput: Equatable {
     public var profile: MacOutputProfile
     public var deviceName: String
+    public var deviceUID: String
     public var sampleRateHz: Double
     public var isVirtualLoopback: Bool
 
     public init(
         profile: MacOutputProfile = .SPEAKER,
         deviceName: String = "MacBook Air Speakers",
+        deviceUID: String = "BuiltInSpeakerDevice",
         sampleRateHz: Double = 48000.0,
         isVirtualLoopback: Bool = false
     ) {
         self.profile = profile
         self.deviceName = deviceName
+        self.deviceUID = deviceUID
         self.sampleRateHz = sampleRateHz
         self.isVirtualLoopback = isVirtualLoopback
     }
@@ -356,6 +432,7 @@ public struct AutoEqHeadphoneProfile: Identifiable, Codable, Equatable {
     public let category: String
     public let preampDb: Double
     public let bandGainsDb: [Double]
+    public let bandQs: [Double]
 
     public var displayName: String { "\(brand) \(model)" }
 
@@ -365,7 +442,8 @@ public struct AutoEqHeadphoneProfile: Identifiable, Codable, Equatable {
         model: String,
         category: String,
         preampDb: Double = 0.0,
-        bandGainsDb: [Double]
+        bandGainsDb: [Double],
+        bandQs: [Double] = Array(repeating: DspConstants.defaultQFactor, count: 10)
     ) {
         self.id = id
         self.brand = brand
@@ -373,6 +451,27 @@ public struct AutoEqHeadphoneProfile: Identifiable, Codable, Equatable {
         self.category = category
         self.preampDb = preampDb
         self.bandGainsDb = bandGainsDb
+        self.bandQs = bandQs.count == 10 ? bandQs : Array(repeating: DspConstants.defaultQFactor, count: 10)
+    }
+}
+
+public struct BluetoothDeviceBinding: Codable, Equatable, Identifiable {
+    public var id: String { deviceKey }
+    public var deviceKey: String
+    public var deviceName: String
+    public var presetId: String
+    public var autoEqProfileId: String?
+
+    public init(
+        deviceKey: String,
+        deviceName: String,
+        presetId: String,
+        autoEqProfileId: String? = nil
+    ) {
+        self.deviceKey = deviceKey
+        self.deviceName = deviceName
+        self.presetId = presetId
+        self.autoEqProfileId = autoEqProfileId
     }
 }
 
@@ -382,20 +481,67 @@ public struct AudioAppProcessInfo: Identifiable, Equatable {
     public let bundleId: String
     public let name: String
     public let isRunningOutput: Bool
+    public let isRunningInput: Bool
 
     public init(
         id: UInt32,
         pid: pid_t,
         bundleId: String,
         name: String,
-        isRunningOutput: Bool
+        isRunningOutput: Bool,
+        isRunningInput: Bool = false
     ) {
         self.id = id
         self.pid = pid
         self.bundleId = bundleId
         self.name = name
         self.isRunningOutput = isRunningOutput
+        self.isRunningInput = isRunningInput
     }
+}
+
+public struct KnownMacAppCatalogItem: Identifiable, Equatable {
+    public var id: String { bundleId }
+    public let bundleId: String
+    public let displayName: String
+    public let sfSymbol: String
+    public let suggestedPresetId: String
+    public let isCallApp: Bool
+
+    public static let popularApps: [KnownMacAppCatalogItem] = [
+        KnownMacAppCatalogItem(bundleId: "com.spotify.client", displayName: "Spotify", sfSymbol: "music.note.list", suggestedPresetId: "harman_over_ear_2018", isCallApp: false),
+        KnownMacAppCatalogItem(bundleId: "com.apple.Music", displayName: "Apple Music", sfSymbol: "music.quarternote.3", suggestedPresetId: "harman_over_ear_2018", isCallApp: false),
+        KnownMacAppCatalogItem(bundleId: "com.apple.Safari", displayName: "Safari", sfSymbol: "safari.fill", suggestedPresetId: "pop_modern_radio", isCallApp: false),
+        KnownMacAppCatalogItem(bundleId: "com.google.Chrome", displayName: "Google Chrome", sfSymbol: "globe", suggestedPresetId: "pop_modern_radio", isCallApp: false),
+        KnownMacAppCatalogItem(bundleId: "org.videolan.vlc", displayName: "VLC Media Player", sfSymbol: "film.fill", suggestedPresetId: "dolby_cinema_pro", isCallApp: false),
+        KnownMacAppCatalogItem(bundleId: "us.zoom.xos", displayName: "Zoom", sfSymbol: "video.fill", suggestedPresetId: "call_voice_clarity", isCallApp: true),
+        KnownMacAppCatalogItem(bundleId: "com.apple.FaceTime", displayName: "FaceTime", sfSymbol: "phone.arrow.up.right.fill", suggestedPresetId: "call_voice_clarity", isCallApp: true),
+        KnownMacAppCatalogItem(bundleId: "com.microsoft.teams2", displayName: "Microsoft Teams", sfSymbol: "person.2.wave.2.fill", suggestedPresetId: "call_voice_clarity", isCallApp: true),
+        KnownMacAppCatalogItem(bundleId: "com.hnc.Discord", displayName: "Discord", sfSymbol: "headphones.circle.fill", suggestedPresetId: "competitive_gaming_fps", isCallApp: true),
+        KnownMacAppCatalogItem(bundleId: "com.apple.podcasts", displayName: "Apple Podcasts", sfSymbol: "mic.fill", suggestedPresetId: "podcast_clear_speech", isCallApp: false)
+    ]
+
+    public static let voipCallBundleIds: Set<String> = [
+        "us.zoom.xos",
+        "com.apple.FaceTime",
+        "com.microsoft.teams",
+        "com.microsoft.teams2",
+        "com.cisco.webexmeetingsapp",
+        "com.hnc.Discord",
+        "com.skype.skype",
+        "net.whatsapp.WhatsApp",
+        "com.tinyspeck.slackmacgap",
+        "ru.keepcoder.Telegram"
+    ]
+
+    public static let browserCallBundleIds: Set<String> = [
+        "com.apple.Safari",
+        "com.google.Chrome",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "company.thebrowser.Browser",
+        "org.mozilla.firefox"
+    ]
 }
 
 public struct PerAppAudioRule: Codable, Equatable, Identifiable {
@@ -540,6 +686,8 @@ public struct PersistedDspConfig: Codable, Equatable {
     public var permanentBackgroundMode: Bool
     public var launchAtLogin: Bool
     public var stealthNotificationMode: Bool
+    public var idleAutoSuspendEnabled: Bool
+    public var idleAutoSuspendMinutes: Int
     public var backgroundTheme: AppBackgroundTheme
     public var customBackgroundPrimaryArgb: Int64
     public var customBackgroundSecondaryArgb: Int64
@@ -560,19 +708,29 @@ public struct PersistedDspConfig: Codable, Equatable {
     public var edgeColorTheme: EdgeColorTheme
     public var edgeCustomColorArgb: Int64
     public var autoDeviceSwitch: Bool
+    public var bluetoothAutoPresetEnabled: Bool
+    public var bluetoothPresetBindings: [String: BluetoothDeviceBinding]
     public var autoGenrePresetMode: Bool
+    public var perAppAutoProfileSwitch: Bool
+    public var callClarityMode: MacCallClarityMode
     public var devicePresetMap: [String: String]
     public var customPresets: [EqPreset]
+    public var favoritePresetIds: [String]
     public var binaural3dEnabled: Bool
     public var binauralRoomSizePercent: Double
     public var binauralSurroundIntensityPercent: Double
     public var subBassPunchPercent: Double
     public var fidelityEnhancerPercent: Double
     public var nightModeEnabled: Bool
+    public var karaokeEnabled: Bool
+    public var karaokeVocalCutPercent: Double
+    public var volumeBoostPercent: Double
+    public var volumeBoostWarningAccepted: Bool
     public var autoEqProfileId: String?
     public var perAppRules: [String: PerAppAudioRule]
     public var deviceProfileMemory: [String: DeviceAudioMemory]
     public var globalHotkeys: GlobalHotkeyBindings
+    public var appLanguage: AppLanguage
     public var hasCompletedOnboarding: Bool
 
     public static func defaultFlatBands() -> [EqBandConfig] {
@@ -601,6 +759,8 @@ public struct PersistedDspConfig: Codable, Equatable {
         permanentBackgroundMode: Bool = true,
         launchAtLogin: Bool = false,
         stealthNotificationMode: Bool = true,
+        idleAutoSuspendEnabled: Bool = true,
+        idleAutoSuspendMinutes: Int = 15,
         backgroundTheme: AppBackgroundTheme = .FROSTED_TRANSLUCENT_GLASS,
         customBackgroundPrimaryArgb: Int64 = 0xFF0A101D,
         customBackgroundSecondaryArgb: Int64 = 0xFF1A0B2E,
@@ -621,7 +781,11 @@ public struct PersistedDspConfig: Codable, Equatable {
         edgeColorTheme: EdgeColorTheme = .ADAPTIVE_THEME,
         edgeCustomColorArgb: Int64 = 0xFF00E5FF,
         autoDeviceSwitch: Bool = true,
+        bluetoothAutoPresetEnabled: Bool = true,
+        bluetoothPresetBindings: [String: BluetoothDeviceBinding] = [:],
         autoGenrePresetMode: Bool = false,
+        perAppAutoProfileSwitch: Bool = true,
+        callClarityMode: MacCallClarityMode = .autoVoip,
         devicePresetMap: [String: String] = [
             MacOutputProfile.SPEAKER.rawValue: MacOutputProfile.SPEAKER.defaultPresetId,
             MacOutputProfile.WIRED_HEADPHONES.rawValue: MacOutputProfile.WIRED_HEADPHONES.defaultPresetId,
@@ -629,16 +793,27 @@ public struct PersistedDspConfig: Codable, Equatable {
             MacOutputProfile.USB_DAC.rawValue: MacOutputProfile.USB_DAC.defaultPresetId
         ],
         customPresets: [EqPreset] = [],
+        favoritePresetIds: [String] = [
+            "m4_air_speakers_master",
+            "bollywood_hindi_vocals",
+            "punchy_club_edm",
+            "competitive_gaming_fps"
+        ],
         binaural3dEnabled: Bool = false,
         binauralRoomSizePercent: Double = 40.0,
         binauralSurroundIntensityPercent: Double = 60.0,
         subBassPunchPercent: Double = 0.0,
         fidelityEnhancerPercent: Double = 0.0,
         nightModeEnabled: Bool = false,
+        karaokeEnabled: Bool = false,
+        karaokeVocalCutPercent: Double = 82.0,
+        volumeBoostPercent: Double = 100.0,
+        volumeBoostWarningAccepted: Bool = false,
         autoEqProfileId: String? = nil,
         perAppRules: [String: PerAppAudioRule] = [:],
         deviceProfileMemory: [String: DeviceAudioMemory] = [:],
         globalHotkeys: GlobalHotkeyBindings = GlobalHotkeyBindings(),
+        appLanguage: AppLanguage = .english,
         hasCompletedOnboarding: Bool = false
     ) {
         self.dspEnabled = dspEnabled
@@ -660,6 +835,8 @@ public struct PersistedDspConfig: Codable, Equatable {
         self.permanentBackgroundMode = permanentBackgroundMode
         self.launchAtLogin = launchAtLogin
         self.stealthNotificationMode = stealthNotificationMode
+        self.idleAutoSuspendEnabled = idleAutoSuspendEnabled
+        self.idleAutoSuspendMinutes = idleAutoSuspendMinutes
         self.backgroundTheme = backgroundTheme
         self.customBackgroundPrimaryArgb = customBackgroundPrimaryArgb
         self.customBackgroundSecondaryArgb = customBackgroundSecondaryArgb
@@ -680,19 +857,29 @@ public struct PersistedDspConfig: Codable, Equatable {
         self.edgeColorTheme = edgeColorTheme
         self.edgeCustomColorArgb = edgeCustomColorArgb
         self.autoDeviceSwitch = autoDeviceSwitch
+        self.bluetoothAutoPresetEnabled = bluetoothAutoPresetEnabled
+        self.bluetoothPresetBindings = bluetoothPresetBindings
         self.autoGenrePresetMode = autoGenrePresetMode
+        self.perAppAutoProfileSwitch = perAppAutoProfileSwitch
+        self.callClarityMode = callClarityMode
         self.devicePresetMap = devicePresetMap
         self.customPresets = customPresets
+        self.favoritePresetIds = favoritePresetIds
         self.binaural3dEnabled = binaural3dEnabled
         self.binauralRoomSizePercent = binauralRoomSizePercent
         self.binauralSurroundIntensityPercent = binauralSurroundIntensityPercent
         self.subBassPunchPercent = subBassPunchPercent
         self.fidelityEnhancerPercent = fidelityEnhancerPercent
         self.nightModeEnabled = nightModeEnabled
+        self.karaokeEnabled = karaokeEnabled
+        self.karaokeVocalCutPercent = karaokeVocalCutPercent
+        self.volumeBoostPercent = volumeBoostPercent
+        self.volumeBoostWarningAccepted = volumeBoostWarningAccepted
         self.autoEqProfileId = autoEqProfileId
         self.perAppRules = perAppRules
         self.deviceProfileMemory = deviceProfileMemory
         self.globalHotkeys = globalHotkeys
+        self.appLanguage = appLanguage
         self.hasCompletedOnboarding = hasCompletedOnboarding
     }
 
@@ -718,6 +905,8 @@ public struct PersistedDspConfig: Codable, Equatable {
         permanentBackgroundMode = try c.decodeIfPresent(Bool.self, forKey: .permanentBackgroundMode) ?? true
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         stealthNotificationMode = try c.decodeIfPresent(Bool.self, forKey: .stealthNotificationMode) ?? true
+        idleAutoSuspendEnabled = try c.decodeIfPresent(Bool.self, forKey: .idleAutoSuspendEnabled) ?? true
+        idleAutoSuspendMinutes = try c.decodeIfPresent(Int.self, forKey: .idleAutoSuspendMinutes) ?? 15
         backgroundTheme = try c.decodeIfPresent(AppBackgroundTheme.self, forKey: .backgroundTheme) ?? def.backgroundTheme
         customBackgroundPrimaryArgb = try c.decodeIfPresent(Int64.self, forKey: .customBackgroundPrimaryArgb) ?? def.customBackgroundPrimaryArgb
         customBackgroundSecondaryArgb = try c.decodeIfPresent(Int64.self, forKey: .customBackgroundSecondaryArgb) ?? def.customBackgroundSecondaryArgb
@@ -738,20 +927,110 @@ public struct PersistedDspConfig: Codable, Equatable {
         edgeColorTheme = try c.decodeIfPresent(EdgeColorTheme.self, forKey: .edgeColorTheme) ?? def.edgeColorTheme
         edgeCustomColorArgb = try c.decodeIfPresent(Int64.self, forKey: .edgeCustomColorArgb) ?? def.edgeCustomColorArgb
         autoDeviceSwitch = try c.decodeIfPresent(Bool.self, forKey: .autoDeviceSwitch) ?? def.autoDeviceSwitch
+        bluetoothAutoPresetEnabled = try c.decodeIfPresent(Bool.self, forKey: .bluetoothAutoPresetEnabled) ?? true
+        bluetoothPresetBindings = try c.decodeIfPresent([String: BluetoothDeviceBinding].self, forKey: .bluetoothPresetBindings) ?? [:]
         autoGenrePresetMode = try c.decodeIfPresent(Bool.self, forKey: .autoGenrePresetMode) ?? false
+        perAppAutoProfileSwitch = try c.decodeIfPresent(Bool.self, forKey: .perAppAutoProfileSwitch) ?? true
+        callClarityMode = try c.decodeIfPresent(MacCallClarityMode.self, forKey: .callClarityMode) ?? .autoVoip
         devicePresetMap = try c.decodeIfPresent([String: String].self, forKey: .devicePresetMap) ?? def.devicePresetMap
         customPresets = try c.decodeIfPresent([EqPreset].self, forKey: .customPresets) ?? []
+        favoritePresetIds = try c.decodeIfPresent([String].self, forKey: .favoritePresetIds) ?? def.favoritePresetIds
         binaural3dEnabled = try c.decodeIfPresent(Bool.self, forKey: .binaural3dEnabled) ?? false
         binauralRoomSizePercent = try c.decodeIfPresent(Double.self, forKey: .binauralRoomSizePercent) ?? 40.0
         binauralSurroundIntensityPercent = try c.decodeIfPresent(Double.self, forKey: .binauralSurroundIntensityPercent) ?? 60.0
         subBassPunchPercent = try c.decodeIfPresent(Double.self, forKey: .subBassPunchPercent) ?? 0.0
         fidelityEnhancerPercent = try c.decodeIfPresent(Double.self, forKey: .fidelityEnhancerPercent) ?? 0.0
         nightModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .nightModeEnabled) ?? false
+        karaokeEnabled = try c.decodeIfPresent(Bool.self, forKey: .karaokeEnabled) ?? false
+        karaokeVocalCutPercent = try c.decodeIfPresent(Double.self, forKey: .karaokeVocalCutPercent) ?? 82.0
+        volumeBoostPercent = try c.decodeIfPresent(Double.self, forKey: .volumeBoostPercent) ?? 100.0
+        volumeBoostWarningAccepted = try c.decodeIfPresent(Bool.self, forKey: .volumeBoostWarningAccepted) ?? false
         autoEqProfileId = try c.decodeIfPresent(String.self, forKey: .autoEqProfileId)
         perAppRules = try c.decodeIfPresent([String: PerAppAudioRule].self, forKey: .perAppRules) ?? [:]
         deviceProfileMemory = try c.decodeIfPresent([String: DeviceAudioMemory].self, forKey: .deviceProfileMemory) ?? [:]
         globalHotkeys = try c.decodeIfPresent(GlobalHotkeyBindings.self, forKey: .globalHotkeys) ?? GlobalHotkeyBindings()
+        appLanguage = try c.decodeIfPresent(AppLanguage.self, forKey: .appLanguage) ?? .english
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
+    }
+}
+
+/// Cross-platform `.eqpro` single-preset share wrapper (100% compatible with Android v3).
+public struct EquiliserPresetSharePayload: Codable, Equatable {
+    public var format: String
+    public var version: Int
+    public var exportedAtEpochMs: Int64
+    public var preset: EqPreset
+
+    public init(
+        format: String = "equiliser_pro_preset",
+        version: Int = 1,
+        exportedAtEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        preset: EqPreset
+    ) {
+        self.format = format
+        self.version = version
+        self.exportedAtEpochMs = exportedAtEpochMs
+        self.preset = preset
+    }
+}
+
+/// Community preset item matching `community_presets.json` and remote community repository.
+public struct CommunityPresetItem: Codable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var author: String
+    public var description: String
+    public var tags: [String]
+    public var upvotes: Int
+    public var downloads: Int
+    public var bands: [Double]
+    public var preampDb: Double
+    public var bassBoostPercent: Double
+    public var virtualizerPercent: Double
+    public var isUpvotedByUser: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, author, description, tags, upvotes, downloads, bands, preampDb, bassBoostPercent, virtualizerPercent
+    }
+
+    public init(
+        id: String,
+        name: String,
+        author: String,
+        description: String,
+        tags: [String] = [],
+        upvotes: Int = 0,
+        downloads: Int = 0,
+        bands: [Double] = [],
+        preampDb: Double = 0.0,
+        bassBoostPercent: Double = 0.0,
+        virtualizerPercent: Double = 0.0,
+        isUpvotedByUser: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.author = author
+        self.description = description
+        self.tags = tags
+        self.upvotes = upvotes
+        self.downloads = downloads
+        self.bands = bands
+        self.preampDb = preampDb
+        self.bassBoostPercent = bassBoostPercent
+        self.virtualizerPercent = virtualizerPercent
+        self.isUpvotedByUser = isUpvotedByUser
+    }
+}
+
+public struct CommunityPresetsFeed: Codable, Equatable {
+    public var schemaVersion: Int
+    public var updatedAt: String
+    public var presets: [CommunityPresetItem]
+
+    public init(schemaVersion: Int = 1, updatedAt: String = "2026-12-08", presets: [CommunityPresetItem] = []) {
+        self.schemaVersion = schemaVersion
+        self.updatedAt = updatedAt
+        self.presets = presets
     }
 }
 
@@ -763,6 +1042,9 @@ public struct EquiliserBackupPayload: Codable {
     public var autoGenrePresetMode: Bool?
     public var devicePresetMap: [String: String]
     public var customPresets: [EqPreset]
+    public var bluetoothBindings: [String: BluetoothDeviceBinding]?
+    public var perAppProfiles: [String: PerAppAudioRule]?
+    public var favoritePresetIds: [String]?
     public var currentConfig: PersistedDspConfig?
 
     public init(
@@ -773,6 +1055,9 @@ public struct EquiliserBackupPayload: Codable {
         autoGenrePresetMode: Bool? = false,
         devicePresetMap: [String: String],
         customPresets: [EqPreset],
+        bluetoothBindings: [String: BluetoothDeviceBinding]? = nil,
+        perAppProfiles: [String: PerAppAudioRule]? = nil,
+        favoritePresetIds: [String]? = nil,
         currentConfig: PersistedDspConfig?
     ) {
         self.version = version
@@ -782,6 +1067,9 @@ public struct EquiliserBackupPayload: Codable {
         self.autoGenrePresetMode = autoGenrePresetMode
         self.devicePresetMap = devicePresetMap
         self.customPresets = customPresets
+        self.bluetoothBindings = bluetoothBindings
+        self.perAppProfiles = perAppProfiles
+        self.favoritePresetIds = favoritePresetIds
         self.currentConfig = currentConfig
     }
 }

@@ -48,7 +48,7 @@ class EngagementPrefsManager(context: Context) {
 
     fun shouldShowWhatsNewForUpdate3(): Boolean {
         val lastSeen = prefs.getInt(KEY_LAST_SEEN_VERSION_CODE, 0)
-        return BuildConfig.VERSION_CODE == 3 && lastSeen < BuildConfig.VERSION_CODE
+        return BuildConfig.VERSION_CODE >= 3 && lastSeen < BuildConfig.VERSION_CODE
     }
 
     fun markWhatsNewSeen() {

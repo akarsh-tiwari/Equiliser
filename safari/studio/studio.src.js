@@ -1,4 +1,5 @@
 import {
+  RAMP_TIME_CONSTANT_SEC,
   BUILT_IN_PRESETS,
   BACKGROUND_THEMES,
   ISO_FREQUENCIES,
@@ -11,7 +12,7 @@ import {
   resolveThemePalette,
   compositeResponseCurve,
   effectivePreampDb,
-  parseAutoEqText,
+  parseIncomingPresetOrBackup,
   createBackupPayload,
   SmartAutoPresetTracker
 } from "../shared/dsp_core.mjs";
@@ -253,90 +254,92 @@ function initWebAudioGraph() {
 function syncAudioNodes() {
   if (!nodes || !audioCtx) return;
   const t = audioCtx.currentTime;
-  if (!cfg.dspEnabled) {
-    nodes.preamp.gain.setTargetAtTime(1, t, 0.015);
-    nodes.autoEqBands.forEach((b) => b.gain.setTargetAtTime(0, t, 0.015));
-    nodes.shelf.gain.setTargetAtTime(0, t, 0.015);
-    nodes.bands.forEach((b) => b.gain.setTargetAtTime(0, t, 0.015));
-    nodes.fidelityShelf.gain.setTargetAtTime(0, t, 0.015);
-    nodes.fidelityGain.gain.setTargetAtTime(0, t, 0.015);
-    nodes.subPunchGain.gain.setTargetAtTime(0, t, 0.015);
-    nodes.nightComp.threshold.setTargetAtTime(0, t, 0.015);
-    nodes.nightComp.ratio.setTargetAtTime(1, t, 0.015);
-    nodes.nightMakeup.gain.setTargetAtTime(1, t, 0.015);
-    nodes.lToL.gain.setTargetAtTime(1, t, 0.015);
-    nodes.rToL.gain.setTargetAtTime(0, t, 0.015);
-    nodes.lToR.gain.setTargetAtTime(0, t, 0.015);
-    nodes.rToR.gain.setTargetAtTime(1, t, 0.015);
-    nodes.crossGainL.gain.setTargetAtTime(0, t, 0.015);
-    nodes.crossGainR.gain.setTargetAtTime(0, t, 0.015);
-    nodes.roomGainL.gain.setTargetAtTime(0, t, 0.015);
-    nodes.roomGainR.gain.setTargetAtTime(0, t, 0.015);
+  const tau = RAMP_TIME_CONSTANT_SEC;
+  if (!cfg.dspEnabled || player.paused) {
+    nodes.preamp.gain.setTargetAtTime(1, t, tau);
+    nodes.autoEqBands.forEach((b) => b.gain.setTargetAtTime(0, t, tau));
+    nodes.shelf.gain.setTargetAtTime(0, t, tau);
+    nodes.bands.forEach((b) => b.gain.setTargetAtTime(0, t, tau));
+    nodes.fidelityShelf.gain.setTargetAtTime(0, t, tau);
+    nodes.fidelityGain.gain.setTargetAtTime(0, t, tau);
+    nodes.subPunchGain.gain.setTargetAtTime(0, t, tau);
+    nodes.nightComp.threshold.setTargetAtTime(0, t, tau);
+    nodes.nightComp.ratio.setTargetAtTime(1, t, tau);
+    nodes.nightMakeup.gain.setTargetAtTime(1, t, tau);
+    nodes.lToL.gain.setTargetAtTime(1, t, tau);
+    nodes.rToL.gain.setTargetAtTime(0, t, tau);
+    nodes.lToR.gain.setTargetAtTime(0, t, tau);
+    nodes.rToR.gain.setTargetAtTime(1, t, tau);
+    nodes.crossGainL.gain.setTargetAtTime(0, t, tau);
+    nodes.crossGainR.gain.setTargetAtTime(0, t, tau);
+    nodes.roomGainL.gain.setTargetAtTime(0, t, tau);
+    nodes.roomGainR.gain.setTargetAtTime(0, t, tau);
     if (nodes.panner && nodes.orbitDepthGain) {
-      nodes.panner.pan.setTargetAtTime(0, t, 0.015);
-      nodes.orbitDepthGain.gain.setTargetAtTime(0, t, 0.015);
+      nodes.panner.pan.setTargetAtTime(0, t, tau);
+      nodes.orbitDepthGain.gain.setTargetAtTime(0, t, tau);
     }
     return;
   }
 
   const autoProfile = getAutoEqProfile(cfg.autoEqProfileId);
   nodes.autoEqBands.forEach((ab, i) => {
-    ab.gain.setTargetAtTime(autoProfile ? (Number(autoProfile.bandGainsDb[i]) || 0) : 0, t, 0.015);
+    ab.Q.setTargetAtTime(autoProfile?.bandQs?.[i] ?? DEFAULT_Q, t, tau);
+    ab.gain.setTargetAtTime(autoProfile ? (Number(autoProfile.bandGainsDb[i]) || 0) : 0, t, tau);
   });
 
   const effDb = effectivePreampDb(cfg.preampDb, cfg.autoPreamp, cfg.bands, cfg.bassBoostPercent, cfg.autoEqProfileId);
-  nodes.preamp.gain.setTargetAtTime(Math.pow(10, effDb / 20), t, 0.015);
-  nodes.shelf.gain.setTargetAtTime((cfg.bassBoostPercent / 100) * 7.5, t, 0.015);
+  nodes.preamp.gain.setTargetAtTime(Math.pow(10, effDb / 20), t, tau);
+  nodes.shelf.gain.setTargetAtTime((cfg.bassBoostPercent / 100) * 7.5, t, tau);
   cfg.bands.forEach((b, i) => {
-    nodes.bands[i].Q.setTargetAtTime(b.qFactor, t, 0.015);
-    nodes.bands[i].gain.setTargetAtTime(b.gainDb, t, 0.015);
+    nodes.bands[i].Q.setTargetAtTime(b.qFactor, t, tau);
+    nodes.bands[i].gain.setTargetAtTime(b.gainDb, t, tau);
   });
 
   const fidNorm = (cfg.fidelityEnhancerPercent || 0) / 100;
-  nodes.fidelityShelf.gain.setTargetAtTime(fidNorm * 4.5, t, 0.015);
-  nodes.fidelityGain.gain.setTargetAtTime(fidNorm * 0.24, t, 0.015);
-  nodes.subPunchGain.gain.setTargetAtTime(((cfg.subBassPunchPercent || 0) / 100) * 0.38, t, 0.015);
+  nodes.fidelityShelf.gain.setTargetAtTime(fidNorm * 4.5, t, tau);
+  nodes.fidelityGain.gain.setTargetAtTime(fidNorm * 0.24, t, tau);
+  nodes.subPunchGain.gain.setTargetAtTime(((cfg.subBassPunchPercent || 0) / 100) * 0.38, t, tau);
 
   if (cfg.nightModeEnabled) {
-    nodes.nightComp.threshold.setTargetAtTime(-24, t, 0.015);
-    nodes.nightComp.ratio.setTargetAtTime(4, t, 0.015);
-    nodes.nightMakeup.gain.setTargetAtTime(1.95, t, 0.015);
+    nodes.nightComp.threshold.setTargetAtTime(-24, t, tau);
+    nodes.nightComp.ratio.setTargetAtTime(4, t, tau);
+    nodes.nightMakeup.gain.setTargetAtTime(1.95, t, tau);
   } else {
-    nodes.nightComp.threshold.setTargetAtTime(0, t, 0.015);
-    nodes.nightComp.ratio.setTargetAtTime(1, t, 0.015);
-    nodes.nightMakeup.gain.setTargetAtTime(1, t, 0.015);
+    nodes.nightComp.threshold.setTargetAtTime(0, t, tau);
+    nodes.nightComp.ratio.setTargetAtTime(1, t, tau);
+    nodes.nightMakeup.gain.setTargetAtTime(1, t, tau);
   }
 
   const surroundMix = cfg.binaural3dEnabled ? (cfg.binauralSurroundIntensityPercent ?? 60) / 100 : 0;
   const roomNorm = (cfg.binauralRoomSizePercent ?? 40) / 100;
   const w = Math.max(1 + (cfg.virtualizerPercent / 100) * 0.85, cfg.binaural3dEnabled ? 1.18 + surroundMix * 0.48 : 1);
-  nodes.lToL.gain.setTargetAtTime(0.5 * (1 + w), t, 0.015);
-  nodes.rToL.gain.setTargetAtTime(0.5 * (1 - w), t, 0.015);
-  nodes.lToR.gain.setTargetAtTime(0.5 * (1 - w), t, 0.015);
-  nodes.rToR.gain.setTargetAtTime(0.5 * (1 + w), t, 0.015);
+  nodes.lToL.gain.setTargetAtTime(0.5 * (1 + w), t, tau);
+  nodes.rToL.gain.setTargetAtTime(0.5 * (1 - w), t, tau);
+  nodes.lToR.gain.setTargetAtTime(0.5 * (1 - w), t, tau);
+  nodes.rToR.gain.setTargetAtTime(0.5 * (1 + w), t, tau);
 
-  nodes.crossGainL.gain.setTargetAtTime(0.22 * surroundMix, t, 0.015);
-  nodes.crossGainR.gain.setTargetAtTime(0.22 * surroundMix, t, 0.015);
+  nodes.crossGainL.gain.setTargetAtTime(0.22 * surroundMix, t, tau);
+  nodes.crossGainR.gain.setTargetAtTime(0.22 * surroundMix, t, tau);
   const roomSec = 0.003 + roomNorm * 0.021;
-  nodes.roomDelayL.delayTime.setTargetAtTime(roomSec, t, 0.02);
-  nodes.roomDelayR.delayTime.setTargetAtTime(Math.min(0.048, roomSec * 1.25), t, 0.02);
+  nodes.roomDelayL.delayTime.setTargetAtTime(roomSec, t, tau);
+  nodes.roomDelayR.delayTime.setTargetAtTime(Math.min(0.048, roomSec * 1.25), t, tau);
   const rg = 0.16 * (0.4 + 0.6 * roomNorm) * surroundMix;
-  nodes.roomGainL.gain.setTargetAtTime(rg, t, 0.015);
-  nodes.roomGainR.gain.setTargetAtTime(rg, t, 0.015);
+  nodes.roomGainL.gain.setTargetAtTime(rg, t, tau);
+  nodes.roomGainR.gain.setTargetAtTime(rg, t, tau);
 
   if (nodes.panner && nodes.orbitLfo && nodes.orbitDepthGain) {
     const bal = Math.max(-1, Math.min(1, (cfg.stereoBalance || 0) / 100));
-    nodes.panner.pan.setTargetAtTime(bal, t, 0.02);
+    nodes.panner.pan.setTargetAtTime(bal, t, tau);
     if (cfg.orbit3dEnabled) {
-      nodes.orbitLfo.frequency.setTargetAtTime(cfg.orbit3dSpeedHz || 0.14, t, 0.02);
-      nodes.orbitDepthGain.gain.setTargetAtTime(((cfg.orbit3dDepthPercent || 80) / 100) * (1 - Math.abs(bal) * 0.5), t, 0.02);
+      nodes.orbitLfo.frequency.setTargetAtTime(cfg.orbit3dSpeedHz || 0.14, t, tau);
+      nodes.orbitDepthGain.gain.setTargetAtTime(((cfg.orbit3dDepthPercent || 80) / 100) * (1 - Math.abs(bal) * 0.5), t, tau);
     } else {
-      nodes.orbitDepthGain.gain.setTargetAtTime(0, t, 0.02);
+      nodes.orbitDepthGain.gain.setTargetAtTime(0, t, tau);
     }
   }
 
-  nodes.limiter.threshold.setTargetAtTime(cfg.limiterEnabled ? -0.15 : 0, t, 0.015);
-  nodes.limiter.ratio.setTargetAtTime(cfg.limiterEnabled ? 20 : 1, t, 0.015);
+  nodes.limiter.threshold.setTargetAtTime(cfg.limiterEnabled ? -0.15 : 0, t, tau);
+  nodes.limiter.ratio.setTargetAtTime(cfg.limiterEnabled ? 20 : 1, t, tau);
 }
 
 function allPresets() {
@@ -580,9 +583,11 @@ document.addEventListener("visibilitychange", () => {
 player.addEventListener("play", () => {
   initWebAudioGraph();
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  syncAudioNodes();
   startVisLoop();
 });
 player.addEventListener("pause", () => {
+  syncAudioNodes();
   stopVisLoop();
   drawFrame();
 });
@@ -663,11 +668,13 @@ document.getElementById("visStyleSelect").onchange = (e) => {
 document.getElementById("autoEqFile").onchange = async (e) => {
   const f = e.target.files && e.target.files[0];
   if (!f) return;
-  const preset = parseAutoEqText(await f.text(), f.name);
-  cfg.customPresets.push(preset);
-  cfg.activePresetId = preset.id;
-  cfg.bands = preset.bands.map((b) => ({ ...b }));
-  syncAudioNodes(); renderControls(); drawFrame();
+  const parsed = parseIncomingPresetOrBackup(await f.text(), f.name);
+  if (parsed.kind === "preset") {
+    cfg.customPresets.push(parsed.preset);
+    cfg.activePresetId = parsed.preset.id;
+    cfg.bands = parsed.preset.bands.map((b) => ({ ...b }));
+    syncAudioNodes(); renderControls(); drawFrame();
+  }
 };
 document.getElementById("exportJson").onclick = () => {
   const blob = new Blob([JSON.stringify(createBackupPayload(cfg), null, 2)], { type: "application/json" });

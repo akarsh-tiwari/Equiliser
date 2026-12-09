@@ -1,5 +1,43 @@
 import SwiftUI
 
+/// 11-dimensional `VectorArithmetic` carrier (10 ISO band gains + sub-bass boost) enabling CoreAnimation / SwiftUI
+/// 60Hz & 120Hz ProMotion frame-by-frame interpolation of the parametric spline EQ curve.
+public struct AnimatableEqCurveVector: VectorArithmetic {
+    public var values: [Double]
+
+    public static var zero: AnimatableEqCurveVector {
+        AnimatableEqCurveVector(values: Array(repeating: 0.0, count: 11))
+    }
+
+    public init(values: [Double]) {
+        if values.count == 11 {
+            self.values = values
+        } else {
+            var padded = Array(values.prefix(11))
+            while padded.count < 11 { padded.append(0.0) }
+            self.values = padded
+        }
+    }
+
+    public static func + (lhs: AnimatableEqCurveVector, rhs: AnimatableEqCurveVector) -> AnimatableEqCurveVector {
+        AnimatableEqCurveVector(values: zip(lhs.values, rhs.values).map(+))
+    }
+
+    public static func - (lhs: AnimatableEqCurveVector, rhs: AnimatableEqCurveVector) -> AnimatableEqCurveVector {
+        AnimatableEqCurveVector(values: zip(lhs.values, rhs.values).map(-))
+    }
+
+    public mutating func scale(by rhs: Double) {
+        for i in 0..<values.count {
+            values[i] *= rhs
+        }
+    }
+
+    public var magnitudeSquared: Double {
+        values.reduce(0.0) { $0 + $1 * $1 }
+    }
+}
+
 public struct MacPaletteColors {
     public let primary: Color
     public let secondary: Color
@@ -41,6 +79,132 @@ public struct MacPaletteColors {
     }
 }
 
+private struct AnimatedSplineEqCanvas: View, Animatable {
+    var vector: AnimatableEqCurveVector
+    let templateBands: [EqBandConfig]
+    let autoEqProfileId: String?
+    let dspEnabled: Bool
+    let selectedBandIndex: Int
+    let tokens: MacThemeTokens
+
+    var animatableData: AnimatableEqCurveVector {
+        get { vector }
+        set { vector = newValue }
+    }
+
+    var body: some View {
+        let interpolatedBands: [EqBandConfig] = DspConstants.isoFrequencies.enumerated().map { idx, hz in
+            let base = idx < templateBands.count ? templateBands[idx] : EqBandConfig(index: idx, frequencyHz: hz)
+            let animGain = idx < vector.values.count ? vector.values[idx] : base.gainDb
+            return EqBandConfig(
+                index: idx,
+                frequencyHz: hz,
+                gainDb: animGain,
+                qFactor: base.qFactor,
+                enabled: base.enabled
+            )
+        }
+        let animBass = vector.values.count > 10 ? vector.values[10] : 0.0
+        let curve = BiquadTransferMath.compositeResponseCurve(
+            bands: interpolatedBands,
+            bassBoostPercent: animBass,
+            pointCount: 96,
+            autoEqProfileId: autoEqProfileId
+        )
+
+        Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let midY = h * 0.5
+            let dbSpan = 16.0
+
+            // Horizontal dB reference lines (-12, -6, 0, +6, +12)
+            for db in [-12.0, -6.0, 0.0, 6.0, 12.0] {
+                let y = midY - CGFloat(db / dbSpan) * (h * 0.44)
+                var line = Path()
+                line.move(to: CGPoint(x: 0, y: y))
+                line.addLine(to: CGPoint(x: w, y: y))
+                let lineColor = tokens.isLight
+                    ? Color.black.opacity(db == 0 ? 0.22 : 0.08)
+                    : Color.white.opacity(db == 0 ? 0.18 : 0.07)
+                ctx.stroke(line, with: .color(lineColor), lineWidth: db == 0 ? 1.1 : 0.7)
+            }
+
+            guard curve.count >= 4 else { return }
+
+            let pts: [CGPoint] = curve.enumerated().map { i, pt in
+                let x = CGFloat(i) / CGFloat(max(curve.count - 1, 1)) * w
+                let g = dspEnabled ? min(max(pt.gainDb, -dbSpan), dbSpan) : 0.0
+                let y = midY - CGFloat(g / dbSpan) * (h * 0.44)
+                return CGPoint(x: x, y: y)
+            }
+
+            // Catmull-Rom to Cubic Bezier spline path for silky 60/120Hz curvature
+            var strokePath = Path()
+            var fillPath = Path()
+            strokePath.move(to: pts[0])
+            fillPath.move(to: CGPoint(x: pts[0].x, y: midY))
+            fillPath.addLine(to: pts[0])
+
+            for i in 0..<(pts.count - 1) {
+                let p0 = pts[max(i - 1, 0)]
+                let p1 = pts[i]
+                let p2 = pts[i + 1]
+                let p3 = pts[min(i + 2, pts.count - 1)]
+
+                let c1 = CGPoint(
+                    x: p1.x + (p2.x - p0.x) / 6.0,
+                    y: p1.y + (p2.y - p0.y) / 6.0
+                )
+                let c2 = CGPoint(
+                    x: p2.x - (p3.x - p1.x) / 6.0,
+                    y: p2.y - (p3.y - p1.y) / 6.0
+                )
+                strokePath.addCurve(to: p2, control1: c1, control2: c2)
+                fillPath.addCurve(to: p2, control1: c1, control2: c2)
+            }
+            fillPath.addLine(to: CGPoint(x: w, y: midY))
+            fillPath.closeSubpath()
+
+            let accentGrad = Gradient(colors: [tokens.accentPrimary, tokens.accentSecondary])
+            ctx.fill(
+                fillPath,
+                with: .linearGradient(
+                    Gradient(colors: [tokens.accentPrimary.opacity(0.25), tokens.accentSecondary.opacity(0.04)]),
+                    startPoint: CGPoint(x: 0, y: 0),
+                    endPoint: CGPoint(x: 0, y: h)
+                )
+            )
+            ctx.stroke(
+                strokePath,
+                with: .linearGradient(accentGrad, startPoint: .zero, endPoint: CGPoint(x: w, y: 0)),
+                style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+            )
+
+            // Animated band anchor nodes
+            let lnMin = log(20.0)
+            let lnMax = log(20000.0)
+            for band in interpolatedBands {
+                let normX = (log(band.frequencyHz) - lnMin) / (lnMax - lnMin)
+                let x = CGFloat(normX) * w
+                let g = dspEnabled ? min(max(band.gainDb, -dbSpan), dbSpan) : 0.0
+                let y = midY - CGFloat(g / dbSpan) * (h * 0.44)
+                let isSel = band.index == selectedBandIndex
+                if isSel {
+                    let halo = CGRect(x: x - 9, y: y - 9, width: 18, height: 18)
+                    ctx.fill(Path(ellipseIn: halo), with: .color(tokens.accentPrimary.opacity(0.24)))
+                }
+                let r: CGFloat = isSel ? 5.6 : 3.8
+                let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
+                ctx.fill(
+                    Path(ellipseIn: rect),
+                    with: .color(isSel ? tokens.textPrimary : tokens.accentPrimary)
+                )
+            }
+        }
+    }
+}
+
 public struct MacFrequencyResponseGraphView: View {
     public let bands: [EqBandConfig]
     public let bassBoostPercent: Double
@@ -51,6 +215,7 @@ public struct MacFrequencyResponseGraphView: View {
     public let dspEnabled: Bool
     public let selectedBandIndex: Int
     public let tokens: MacThemeTokens
+    public let headerTitle: String
     public let onSelectBand: (Int) -> Void
 
     public init(
@@ -63,6 +228,7 @@ public struct MacFrequencyResponseGraphView: View {
         dspEnabled: Bool,
         selectedBandIndex: Int,
         tokens: MacThemeTokens,
+        headerTitle: String = "64-BIT vDSP SPLINE FREQUENCY RESPONSE (150ms CROSSFADE)",
         onSelectBand: @escaping (Int) -> Void
     ) {
         self.bands = bands
@@ -74,20 +240,19 @@ public struct MacFrequencyResponseGraphView: View {
         self.dspEnabled = dspEnabled
         self.selectedBandIndex = selectedBandIndex
         self.tokens = tokens
+        self.headerTitle = headerTitle
         self.onSelectBand = onSelectBand
     }
 
     public var body: some View {
-        let curve = BiquadTransferMath.compositeResponseCurve(
-            bands: bands,
-            bassBoostPercent: bassBoostPercent,
-            pointCount: 160,
-            autoEqProfileId: autoEqProfileId
-        )
+        let gains = (0..<10).map { idx in
+            idx < bands.count ? (dspEnabled ? bands[idx].gainDb : 0.0) : 0.0
+        }
+        let vector = AnimatableEqCurveVector(values: gains + [dspEnabled ? bassBoostPercent : 0.0])
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("64-BIT vDSP FREQUENCY RESPONSE", systemImage: "waveform.path.ecg")
+                Label(headerTitle, systemImage: "waveform.path.ecg")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
                     .foregroundStyle(tokens.textSecondary)
                 Spacer()
@@ -110,85 +275,16 @@ public struct MacFrequencyResponseGraphView: View {
                 }
             }
 
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                let midY = h * 0.5
-                let dbSpan = 16.0
-
-                // Horizontal dB reference lines (-12, -6, 0, +6, +12)
-                for db in [-12.0, -6.0, 0.0, 6.0, 12.0] {
-                    let y = midY - CGFloat(db / dbSpan) * (h * 0.44)
-                    var line = Path()
-                    line.move(to: CGPoint(x: 0, y: y))
-                    line.addLine(to: CGPoint(x: w, y: y))
-                    let lineColor = tokens.isLight
-                        ? Color.black.opacity(db == 0 ? 0.22 : 0.08)
-                        : Color.white.opacity(db == 0 ? 0.18 : 0.07)
-                    ctx.stroke(
-                        line,
-                        with: .color(lineColor),
-                        lineWidth: db == 0 ? 1.1 : 0.7
-                    )
-                }
-
-                guard !curve.isEmpty else { return }
-
-                var strokePath = Path()
-                var fillPath = Path()
-                for (i, pt) in curve.enumerated() {
-                    let x = CGFloat(i) / CGFloat(max(curve.count - 1, 1)) * w
-                    let g = dspEnabled ? min(max(pt.gainDb, -dbSpan), dbSpan) : 0.0
-                    let y = midY - CGFloat(g / dbSpan) * (h * 0.44)
-                    if i == 0 {
-                        strokePath.move(to: CGPoint(x: x, y: y))
-                        fillPath.move(to: CGPoint(x: x, y: midY))
-                        fillPath.addLine(to: CGPoint(x: x, y: y))
-                    } else {
-                        strokePath.addLine(to: CGPoint(x: x, y: y))
-                        fillPath.addLine(to: CGPoint(x: x, y: y))
-                    }
-                }
-                fillPath.addLine(to: CGPoint(x: w, y: midY))
-                fillPath.closeSubpath()
-
-                let accentGrad = Gradient(colors: [
-                    tokens.accentPrimary,
-                    tokens.accentSecondary
-                ])
-                ctx.fill(
-                    fillPath,
-                    with: .linearGradient(
-                        Gradient(colors: [tokens.accentPrimary.opacity(0.24), tokens.accentSecondary.opacity(0.04)]),
-                        startPoint: CGPoint(x: 0, y: 0),
-                        endPoint: CGPoint(x: 0, y: h)
-                    )
-                )
-                ctx.stroke(
-                    strokePath,
-                    with: .linearGradient(accentGrad, startPoint: .zero, endPoint: CGPoint(x: w, y: 0)),
-                    style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round)
-                )
-
-                // Band anchor nodes
-                let lnMin = log(20.0)
-                let lnMax = log(20000.0)
-                for band in bands {
-                    let normX = (log(band.frequencyHz) - lnMin) / (lnMax - lnMin)
-                    let x = CGFloat(normX) * w
-                    let g = dspEnabled ? min(max(band.gainDb, -dbSpan), dbSpan) : 0.0
-                    let y = midY - CGFloat(g / dbSpan) * (h * 0.44)
-                    let isSel = band.index == selectedBandIndex
-                    let r: CGFloat = isSel ? 5.5 : 3.6
-                    let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-                    ctx.fill(
-                        Path(ellipseIn: rect),
-                        with: .color(isSel ? tokens.textPrimary : tokens.accentPrimary)
-                    )
-                }
-            }
-            .frame(height: 132)
-            .drawingGroup()
+            AnimatedSplineEqCanvas(
+                vector: vector,
+                templateBands: bands,
+                autoEqProfileId: autoEqProfileId,
+                dspEnabled: dspEnabled,
+                selectedBandIndex: selectedBandIndex,
+                tokens: tokens
+            )
+            .frame(height: 136)
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: vector.values)
         }
         .padding(14)
         .background(
@@ -432,7 +528,6 @@ public struct MacEdgeGlowBorderView: View {
                     Color(hue: hue4, saturation: 0.95, brightness: 1.0)
                 ]
 
-                // Subtle moving ambient base ribbon around all 4 sides (properly scaled by visibleOpacity)
                 ctx.stroke(
                     perimeterPath,
                     with: .conicGradient(
@@ -449,7 +544,6 @@ public struct MacEdgeGlowBorderView: View {
                     style: StrokeStyle(lineWidth: max(1.5, lineW * 0.55), lineCap: .butt, lineJoin: .round)
                 )
 
-                // Enforce minimum segment length (>= 0.012) to avoid zero-length rounded-cap dots at wrap boundaries
                 let runnerLen = min(max(0.11 + vocal * 0.11 + bass * 0.09, 0.10), 0.22)
                 let minSegLen = 0.012
                 let haloStyle = StrokeStyle(lineWidth: lineW * 2.0, lineCap: .round, lineJoin: .round)

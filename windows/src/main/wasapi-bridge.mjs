@@ -50,6 +50,7 @@ export class WasapiBridge {
       {
         id: "default-windows-output",
         name: "Windows Default Audio Output (WASAPI)",
+        endpointType: "SPEAKER",
         isDefault: true
       }
     ];
@@ -110,6 +111,8 @@ export class WasapiBridge {
       vocalEnergy: 0,
       rmsDbfs: -90,
       isPlaying: false,
+      idleSuspended: false,
+      crossfading: false,
       sampleRate: 48000,
       channels: 2,
       apoActive: false

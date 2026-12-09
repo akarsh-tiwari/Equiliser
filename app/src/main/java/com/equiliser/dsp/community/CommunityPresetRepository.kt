@@ -2,6 +2,7 @@ package com.equiliser.dsp.community
 
 import android.content.Context
 import android.content.Intent
+import com.equiliser.dsp.BuildConfig
 import com.equiliser.dsp.model.DspConstants
 import com.equiliser.dsp.model.EqBandConfig
 import com.equiliser.dsp.model.EqPreset
@@ -160,7 +161,7 @@ class CommunityPresetRepository(private val appContext: Context) {
                 id = "comm_user_" + UUID.randomUUID().toString().take(8),
                 name = name.trim().ifBlank { "My Equiliser Pro Curve" },
                 author = author.trim().ifBlank { "@EquiliserUser" },
-                description = "Submitted from Equiliser Pro v1.0.3",
+                description = "Submitted from Equiliser Pro v${BuildConfig.VERSION_NAME}",
                 tags = listOf("Community", "10-Band"),
                 upvotes = 1,
                 downloads = 1,

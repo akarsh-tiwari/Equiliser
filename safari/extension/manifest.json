@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Equiliser DSP for Safari (Apple Silicon)",
-  "short_name": "Equiliser DSP",
-  "version": "2.3.0",
-  "description": "Apple Silicon M-Series optimized 10-band Parametric EQ, Sub-Bass Shelf, -0.1 dBFS Limiter, M/S Spatial Widener & ProMotion Visualizer for Safari.",
+  "name": "Equiliser Pro for Safari (Apple Silicon)",
+  "short_name": "Equiliser Pro",
+  "version": "3",
+  "description": "Version 3: Apple Silicon 64-bit 10-band Parametric EQ, 50 AutoEq Headphone Profiles, Per-Website EQ, Auto Call Clarity, Karaoke Vocal Remover, Safe Booster & Sleep Timer.",
   "permissions": [
     "storage",
     "activeTab"
@@ -16,14 +16,14 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Equiliser DSP (M-Series)",
+    "default_title": "Equiliser Pro — Version 3",
     "default_popup": "popup.html"
   },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
       "js": ["content_dsp.js"],
-      "run_at": "document_idle",
+      "run_at": "document_start",
       "all_frames": true
     }
   ],

@@ -24,15 +24,23 @@ public enum MacBuiltInPresets {
         "crystal_vocals": "podcast_clear_speech",
         "acoustic_soundstage": "acoustic_ghazal_unplugged",
         "cinema_gaming": "dolby_cinema_pro",
-        "night_loudness": "lofi_chill_fletcher"
+        "night_loudness": "lofi_chill_fletcher",
+        "bollywood": "bollywood_hindi_vocals",
+        "rock": "rock_metal_clarity",
+        "pop": "pop_modern_radio",
+        "classical": "classical_orchestral_hall",
+        "hip_hop": "hip_hop_808_boom",
+        "edm": "punchy_club_edm",
+        "gaming": "competitive_gaming_fps",
+        "podcast": "podcast_clear_speech"
     ]
 
     public static let all: [EqPreset] = [
-        // Apple MacBook Air M4 (4-Speaker Studio Reference)
+        // 1. Apple MacBook Air M4 (4-Speaker Studio Reference)
         EqPreset(
             id: "m4_air_speakers_master",
             name: "MacBook Air M4 (4-Speaker Studio)",
-            subtitle: "Calibrated for M4 Air 4-speaker array: controlled 62 Hz warmth, -1.8 dB @ 250 Hz desk-reflection cut & holographic vocal clarity",
+            subtitle: "Calibrated for MacBook 4/6-speaker array: controlled 62 Hz warmth, -1.8 dB @ 250 Hz desk-reflection cut & vocal clarity",
             category: "Apple Silicon",
             isBuiltIn: true,
             bands: bands(
@@ -41,29 +49,29 @@ public enum MacBuiltInPresets {
             ),
             preampDb: 0.0,
             autoPreamp: true,
-            bassBoostPercent: 10,
-            virtualizerPercent: 22,
+            bassBoostPercent: 14,
+            virtualizerPercent: 28,
             limiterEnabled: true,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Harman Over-Ear 2018 Reference
+        // 2. Harman Over-Ear 2018 Reference
         EqPreset(
             id: "harman_over_ear_2018",
             name: "Harman Over-Ear 2018 Reference",
-            subtitle: "Gold-standard audiophile target for M4 3.5mm high-impedance jack: clean sub-bass shelf, zero 250 Hz mud & silky highs",
+            subtitle: "Gold-standard audiophile target for high-impedance headphones: clean sub-bass shelf, zero 250 Hz mud & silky highs",
             category: "Audiophile",
             isBuiltIn: true,
             bands: bands(
                 gains: [4.2, 3.6, 0.8, -1.0, 0.0, 0.7, 2.6, 2.8, 1.2, 2.0],
                 qs: [0.85, 1.05, 1.40, 1.65, 1.41, 1.35, 1.18, 1.28, 1.55, 0.90]
             ),
-            bassBoostPercent: 12,
-            virtualizerPercent: 0,
+            bassBoostPercent: 14,
+            virtualizerPercent: 10,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Harman IE (In-Ear / TWS Master)
+        // 3. Harman IE (In-Ear / TWS Master)
         EqPreset(
             id: "harman_ie_tws",
             name: "Harman IE (In-Ear / TWS Master)",
@@ -74,12 +82,12 @@ public enum MacBuiltInPresets {
                 gains: [2.8, 1.0, -2.6, -2.8, 0.4, 1.8, 3.2, 2.9, -1.8, 1.6],
                 qs: [0.95, 1.25, 1.30, 1.40, 1.41, 1.30, 1.20, 1.35, 2.30, 1.05]
             ),
-            bassBoostPercent: 6,
-            virtualizerPercent: 14,
+            bassBoostPercent: 8,
+            virtualizerPercent: 16,
             stageMode: .POST_EQ_ONLY
         ),
 
-        // Crinacle IEF Neutral + Sub-Bass Boost
+        // 4. Crinacle IEF Neutral + Sub-Bass Boost
         EqPreset(
             id: "crinacle_ief_sub",
             name: "Crinacle IEF Neutral + Sub-Bass Boost",
@@ -90,12 +98,12 @@ public enum MacBuiltInPresets {
                 gains: [5.0, 3.8, 0.4, -0.4, 0.0, 0.2, 1.6, 1.8, 0.4, 1.2],
                 qs: [0.82, 1.05, 1.60, 1.75, 1.41, 1.41, 1.30, 1.40, 1.65, 1.00]
             ),
-            bassBoostPercent: 20,
+            bassBoostPercent: 22,
             virtualizerPercent: 0,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Sony WH-1000XM5 Warm Signature
+        // 5. Sony WH-1000XM5 Warm Signature
         EqPreset(
             id: "sony_xm5_warm",
             name: "Sony WH-1000XM5 Warm Signature",
@@ -106,12 +114,12 @@ public enum MacBuiltInPresets {
                 gains: [4.0, 4.4, 2.6, 1.0, -0.4, 0.6, 1.8, 1.2, -0.8, 0.6],
                 qs: [0.90, 1.00, 1.20, 1.35, 1.41, 1.35, 1.25, 1.40, 1.60, 1.00]
             ),
-            bassBoostPercent: 18,
-            virtualizerPercent: 18,
+            bassBoostPercent: 20,
+            virtualizerPercent: 22,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Apple AirPods Pro 2 Adaptive Curve
+        // 6. Apple AirPods Pro 2 Adaptive Curve
         EqPreset(
             id: "airpods_pro_2_adaptive",
             name: "Apple AirPods Pro 2 Adaptive Curve",
@@ -122,12 +130,12 @@ public enum MacBuiltInPresets {
                 gains: [3.0, 2.4, 0.2, -1.2, 0.5, 1.6, 2.8, 2.4, 1.0, 2.2],
                 qs: [0.95, 1.15, 1.45, 1.60, 1.35, 1.25, 1.20, 1.35, 1.50, 0.95]
             ),
-            bassBoostPercent: 8,
-            virtualizerPercent: 15,
+            bassBoostPercent: 10,
+            virtualizerPercent: 18,
             stageMode: .POST_EQ_ONLY
         ),
 
-        // Sennheiser HD600 / HD800S Soundstage
+        // 7. Sennheiser HD600 / HD800S Soundstage
         EqPreset(
             id: "sennheiser_hd600_800s",
             name: "Sennheiser HD600 / HD800S Soundstage",
@@ -138,12 +146,12 @@ public enum MacBuiltInPresets {
                 gains: [2.4, 1.8, 0.4, 0.0, 0.8, 1.4, 2.2, 2.6, 3.0, 3.4],
                 qs: [0.90, 1.15, 1.41, 1.41, 1.25, 1.20, 1.25, 1.30, 1.20, 0.88]
             ),
-            bassBoostPercent: 5,
-            virtualizerPercent: 38,
+            bassBoostPercent: 6,
+            virtualizerPercent: 45,
             stageMode: .POST_EQ_ONLY
         ),
 
-        // Dolby Atmos Cinema Pro
+        // 8. Dolby Atmos Cinema Pro
         EqPreset(
             id: "dolby_cinema_pro",
             name: "Dolby Atmos Cinema Pro (Spatial)",
@@ -154,12 +162,12 @@ public enum MacBuiltInPresets {
                 gains: [5.4, 4.0, -1.6, -1.8, 0.6, 2.4, 3.5, 3.8, 2.8, 2.4],
                 qs: [0.88, 1.08, 1.55, 1.65, 1.40, 1.25, 1.20, 1.22, 1.35, 1.00]
             ),
-            bassBoostPercent: 25,
-            virtualizerPercent: 52,
+            bassBoostPercent: 28,
+            virtualizerPercent: 58,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Pure Sub-Bass Cannon (Clean 808s)
+        // 9. Pure Sub-Bass Cannon (Clean 808s)
         EqPreset(
             id: "sub_bass_cannon_808",
             name: "Pure Sub-Bass Cannon (Clean 808s)",
@@ -170,82 +178,178 @@ public enum MacBuiltInPresets {
                 gains: [7.5, 5.5, 1.0, -2.5, -0.8, 0.5, 1.6, 2.0, 1.6, 1.4],
                 qs: [0.82, 1.02, 1.45, 1.85, 1.50, 1.41, 1.35, 1.35, 1.40, 1.05]
             ),
-            bassBoostPercent: 35,
-            virtualizerPercent: 10,
+            bassBoostPercent: 42,
+            virtualizerPercent: 14,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Punchy Club & EDM Festival
+        // 10. EDM — Festival Drop & Wide Synth
         EqPreset(
             id: "punchy_club_edm",
-            name: "Punchy Club & EDM Festival",
+            name: "EDM (Festival Drop & Wide Synth)",
             subtitle: "Visceral 62 Hz chest slam, clean vocal drop, sparkling 8–16 kHz hi-hats & wide festival stereo",
-            category: "Bass & Club",
+            category: "Genres",
             isBuiltIn: true,
             bands: bands(
                 gains: [5.8, 6.2, 2.2, -1.8, -1.0, 0.8, 2.2, 3.0, 3.8, 3.6],
                 qs: [0.90, 1.12, 1.35, 1.75, 1.45, 1.40, 1.30, 1.25, 1.20, 0.92]
             ),
-            bassBoostPercent: 26,
-            virtualizerPercent: 32,
+            bassBoostPercent: 32,
+            virtualizerPercent: 40,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Bollywood & Hindi Vocals Master
+        // 11. Hip-Hop — Deep 808 & Crisp Flow
+        EqPreset(
+            id: "hip_hop_808_boom",
+            name: "Hip-Hop (Deep 808 & Crisp Flow)",
+            subtitle: "Authoritative 31–62 Hz 808 sub-bass slam, -2.4 dB @ 250 Hz anti-mud cut & razor-sharp vocal articulation",
+            category: "Genres",
+            isBuiltIn: true,
+            bands: bands(
+                gains: [6.4, 5.2, 1.2, -2.4, -0.6, 1.2, 2.4, 2.8, 2.2, 2.4],
+                qs: [0.84, 1.05, 1.40, 1.80, 1.45, 1.30, 1.25, 1.30, 1.40, 0.95]
+            ),
+            bassBoostPercent: 38,
+            virtualizerPercent: 20,
+            stageMode: .DUAL_PRE_POST
+        ),
+
+        // 12. Bollywood — Lush Vocals & Tabla
         EqPreset(
             id: "bollywood_hindi_vocals",
-            name: "Bollywood & Hindi Vocals Master",
+            name: "Bollywood (Lush Vocals & Tabla)",
             subtitle: "Silky lead vocals forward (1.5–3.5 kHz), punchy tabla/dholak transients & lush harmonium/strings",
-            category: "Genre & Vocal",
+            category: "Genres",
             isBuiltIn: true,
             bands: bands(
                 gains: [3.2, 3.8, 1.4, -1.4, 0.8, 2.4, 3.6, 3.2, 1.8, 2.6],
                 qs: [0.95, 1.15, 1.35, 1.70, 1.35, 1.20, 1.15, 1.25, 1.45, 0.95]
             ),
-            bassBoostPercent: 14,
+            bassBoostPercent: 18,
+            virtualizerPercent: 26,
+            stageMode: .DUAL_PRE_POST
+        ),
+
+        // 13. Pop — Modern Punch & Vocal Air
+        EqPreset(
+            id: "pop_modern_radio",
+            name: "Pop (Modern Punch & Vocal Air)",
+            subtitle: "Tight 62 Hz rhythm groove, clean lower-mids, vibrant 2–4 kHz hook presence & sparkling 16 kHz studio sheen",
+            category: "Genres",
+            isBuiltIn: true,
+            bands: bands(
+                gains: [2.8, 3.6, 1.0, -1.6, 0.4, 1.8, 2.8, 3.0, 2.0, 3.2],
+                qs: [0.95, 1.12, 1.40, 1.65, 1.40, 1.25, 1.20, 1.25, 1.45, 0.90]
+            ),
+            bassBoostPercent: 16,
+            virtualizerPercent: 24,
+            stageMode: .DUAL_PRE_POST
+        ),
+
+        // 14. Rock — Guitar Crunch & Tight Kick
+        EqPreset(
+            id: "rock_metal_clarity",
+            name: "Rock (Guitar Crunch & Tight Kick)",
+            subtitle: "Tightens fast double-kick drums, adds 1–4 kHz electric guitar crunch & controls cymbal glare",
+            category: "Genres",
+            isBuiltIn: true,
+            bands: bands(
+                gains: [3.8, 4.2, 0.8, -2.2, -0.6, 2.0, 3.4, 3.2, 1.0, 2.4],
+                qs: [0.92, 1.15, 1.45, 1.85, 1.50, 1.30, 1.22, 1.30, 1.90, 0.95]
+            ),
+            bassBoostPercent: 16,
             virtualizerPercent: 22,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Acoustic, Ghazal & Unplugged
+        // 15. Classical — Concert Hall & Strings
+        EqPreset(
+            id: "classical_orchestral_hall",
+            name: "Classical (Concert Hall & Strings)",
+            subtitle: "Natural cello/contrabass body, uncolored acoustic timbre & airy 8–16 kHz symphonic hall decay",
+            category: "Genres",
+            isBuiltIn: true,
+            bands: bands(
+                gains: [2.0, 2.4, 1.0, 0.0, 0.4, 0.8, 1.6, 2.0, 2.6, 3.4],
+                qs: [0.90, 1.10, 1.35, 1.41, 1.30, 1.25, 1.25, 1.25, 1.15, 0.85]
+            ),
+            bassBoostPercent: 4,
+            virtualizerPercent: 48,
+            stageMode: .POST_EQ_ONLY
+        ),
+
+        // 16. Acoustic, Ghazal & Unplugged
         EqPreset(
             id: "acoustic_ghazal_unplugged",
             name: "Acoustic, Ghazal & Unplugged",
             subtitle: "Intimate wood/tabla resonance, airy 8–16 kHz string shimmer & zero artificial bass bloat",
-            category: "Genre & Vocal",
+            category: "Genres",
             isBuiltIn: true,
             bands: bands(
                 gains: [1.2, 2.0, 1.4, 0.4, 0.8, 1.6, 2.4, 2.6, 3.6, 3.8],
                 qs: [1.00, 1.15, 1.30, 1.41, 1.35, 1.25, 1.25, 1.25, 1.12, 0.88]
             ),
-            bassBoostPercent: 4,
-            virtualizerPercent: 30,
+            bassBoostPercent: 5,
+            virtualizerPercent: 32,
             stageMode: .POST_EQ_ONLY
         ),
 
-        // Lo-Fi Chill & Late Night (Fletcher-Munson)
+        // 17. Lo-Fi Chill & Late Night (Fletcher-Munson)
         EqPreset(
             id: "lofi_chill_fletcher",
             name: "Lo-Fi Chill & Late Night (Fletcher-Munson)",
             subtitle: "Cozy equal-loudness low-volume warmth with plush sub-bass & soft rolled-off upper treble",
-            category: "Cinema & Spatial",
+            category: "Genres",
             isBuiltIn: true,
             bands: bands(
                 gains: [4.8, 3.8, 2.0, 0.4, -0.8, -1.4, -1.0, -0.4, 1.4, 1.8],
                 qs: [0.88, 1.05, 1.25, 1.40, 1.40, 1.30, 1.35, 1.45, 1.30, 1.00]
             ),
             preampDb: -1.0,
-            bassBoostPercent: 16,
-            virtualizerPercent: 16,
+            bassBoostPercent: 18,
+            virtualizerPercent: 18,
             stageMode: .DUAL_PRE_POST
         ),
 
-        // Podcast & Clear Speech
+        // 18. Gaming (Footsteps & Directional Spatial)
+        EqPreset(
+            id: "competitive_gaming_fps",
+            name: "Gaming (Footsteps & Directional)",
+            subtitle: "Tames booming 62–125 Hz explosions & sharpens 2–8 kHz footsteps, reloads & spatial cues",
+            category: "Gaming & Podcast",
+            isBuiltIn: true,
+            bands: bands(
+                gains: [-2.5, -3.5, -3.0, -1.2, 0.8, 2.2, 4.2, 4.6, 3.8, 1.8],
+                qs: [1.00, 1.20, 1.35, 1.50, 1.40, 1.30, 1.18, 1.20, 1.30, 1.15]
+            ),
+            bassBoostPercent: 0,
+            virtualizerPercent: 56,
+            stageMode: .POST_EQ_ONLY
+        ),
+
+        // 19. Gaming RPG (3D Open-World Spatial)
+        EqPreset(
+            id: "gaming_immersive_rpg",
+            name: "Gaming RPG (3D Open-World Spatial)",
+            subtitle: "Cinematic sub-bass weight paired with wide 3D binaural staging & clear character dialogue",
+            category: "Gaming & Podcast",
+            isBuiltIn: true,
+            bands: bands(
+                gains: [4.2, 3.2, -1.0, -1.6, 0.4, 1.8, 3.2, 3.4, 2.8, 2.6],
+                qs: [0.90, 1.10, 1.45, 1.65, 1.40, 1.25, 1.20, 1.25, 1.35, 0.95]
+            ),
+            bassBoostPercent: 20,
+            virtualizerPercent: 58,
+            stageMode: .DUAL_PRE_POST
+        ),
+
+        // 20. Podcast (Crisp Vocal Clarity)
         EqPreset(
             id: "podcast_clear_speech",
-            name: "Podcast & Clear Speech",
-            subtitle: "Cuts 31–125 Hz AC/traffic rumble and elevates 2–4 kHz consonant intelligibility",
-            category: "Genre & Vocal",
+            name: "Podcast (Crisp Vocal Clarity)",
+            subtitle: "Cuts 31–125 Hz AC/traffic rumble and elevates 1–4 kHz consonant intelligibility",
+            category: "Gaming & Podcast",
             isBuiltIn: true,
             bands: bands(
                 gains: [-6.5, -4.5, -2.2, -0.8, 1.4, 3.4, 4.2, 3.8, 0.8, -0.6],
@@ -257,39 +361,24 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // Competitive Gaming (Footsteps & Directional)
+        // 21. Audiobook & Talk (Warm Broadcast)
         EqPreset(
-            id: "competitive_gaming_fps",
-            name: "Competitive Gaming (Footsteps & Directional)",
-            subtitle: "Tames booming 62–125 Hz explosions & sharpens 2–8 kHz footsteps, reloads & spatial cues",
-            category: "Cinema & Spatial",
+            id: "audiobook_warm_voice",
+            name: "Audiobook & Talk (Warm Broadcast)",
+            subtitle: "Smooth FM-broadcast chest warmth at 125 Hz, crisp diction & de-essed 8 kHz for long-session comfort",
+            category: "Gaming & Podcast",
             isBuiltIn: true,
             bands: bands(
-                gains: [-2.5, -3.5, -3.0, -1.2, 0.8, 2.2, 4.2, 4.6, 3.8, 1.8],
-                qs: [1.00, 1.20, 1.35, 1.50, 1.40, 1.30, 1.18, 1.20, 1.30, 1.15]
+                gains: [-5.0, -2.5, 1.2, 0.4, 1.0, 2.4, 3.2, 2.4, -1.6, -1.2],
+                qs: [0.88, 1.10, 1.30, 1.45, 1.35, 1.25, 1.20, 1.35, 2.10, 1.15]
             ),
+            preampDb: 0.5,
             bassBoostPercent: 0,
-            virtualizerPercent: 48,
+            virtualizerPercent: 0,
             stageMode: .POST_EQ_ONLY
         ),
 
-        // Rock & Metal Clarity
-        EqPreset(
-            id: "rock_metal_clarity",
-            name: "Rock & Metal Clarity",
-            subtitle: "Tightens fast double-kick drums, adds 1–4 kHz electric guitar crunch & controls cymbal glare",
-            category: "Genre & Vocal",
-            isBuiltIn: true,
-            bands: bands(
-                gains: [3.8, 4.2, 0.8, -2.2, -0.6, 2.0, 3.4, 3.2, 1.0, 2.4],
-                qs: [0.92, 1.15, 1.45, 1.85, 1.50, 1.30, 1.22, 1.30, 1.90, 0.95]
-            ),
-            bassBoostPercent: 14,
-            virtualizerPercent: 18,
-            stageMode: .DUAL_PRE_POST
-        ),
-
-        // Studio Flat Reference (0.0 dB)
+        // 22. Studio Flat Reference (0.0 dB)
         EqPreset(
             id: "studio_flat",
             name: "Studio Flat Reference (0.0 dB)",
@@ -302,7 +391,7 @@ public enum MacBuiltInPresets {
             stageMode: .POST_EQ_ONLY
         ),
 
-        // Call Clarity & Voice Boost (Automatic during Cellular / VoIP calls)
+        // 23. Call Clarity & Voice Boost (Automatic during Zoom / FaceTime / Meet / Teams)
         EqPreset(
             id: "call_voice_clarity",
             name: "Call Clarity & Voice Boost",

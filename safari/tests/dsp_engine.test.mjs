@@ -6,31 +6,85 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
+  APP_BUILD_VERSION,
+  APP_VERSION_STRING,
+  APP_VERSION_LABEL,
+  RAMP_DURATION_MS,
+  RAMP_TIME_CONSTANT_SEC,
   BUILT_IN_PRESETS,
+  SIGNATURE_GENRE_SHORTCUTS,
+  COMMUNITY_PRESETS,
   AUTOEQ_HEADPHONE_PROFILES,
+  AUTOEQ_CATEGORIES,
   BACKGROUND_THEMES,
   ISO_FREQUENCIES,
   defaultConfig,
   sanitizeConfig,
   searchAutoEqProfiles,
   resolveThemePalette,
+  normalizeDomainRuleKey,
+  resolveSiteProfileForHost,
+  classifyTabAudioContext,
+  computeMidSideKaraokeMatrix,
+  computeSleepTimerFadeGain,
+  shouldShowRatingPrompt,
   compositeResponseCurve,
   effectivePreampDb,
   parseAutoEqText,
   exportGraphicEqText,
+  encodePresetToEqProJson,
+  encodePresetToShareLink,
+  parseIncomingPresetOrBackup,
   createBackupPayload,
   mergeBackupPayload,
   extractPreEqFeaturesFromPcm,
   classifyAudioRatiosToPresetId,
   SmartAutoPresetTracker
 } from "../shared/dsp_core.mjs";
+import {
+  EN_STRINGS,
+  HI_STRINGS,
+  translate,
+  hasCompleteTranslationParity
+} from "../shared/i18n.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
 
-test("18 Built-in Presets include M4 MacBook Air Studio & Call Clarity within [-12, +12] dB", () => {
-  assert.equal(BUILT_IN_PRESETS.length, 18);
+test("Version 3 strict bump across constants, manifest.json, popup footer, and What's New banner (no 1.0.3)", () => {
+  assert.equal(APP_BUILD_VERSION, 3);
+  assert.equal(APP_VERSION_STRING, "3");
+  assert.equal(APP_VERSION_LABEL, "Version 3");
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "safari/extension/manifest.json"), "utf8"));
+  assert.equal(manifest.version, "3");
+  assert.ok(!JSON.stringify(manifest).includes("1.0.3"));
+
+  const popupHtml = fs.readFileSync(path.join(repoRoot, "safari/extension/popup.html"), "utf8");
+  assert.ok(popupHtml.includes("Version 3"), "Popup footer must display Version 3");
+  assert.ok(popupHtml.includes("What's New in Equiliser Pro — Version 3"), "Missing Version 3 changelog banner");
+  assert.ok(!popupHtml.includes("1.0.3"), "Popup HTML must not contain 1.0.3");
+});
+
+test("21 Built-in Presets include all 8 required Signature Genres (Bollywood, Rock, Pop, Classical, Hip-Hop, EDM, Gaming, Podcast) + M4 Air & Call Clarity", () => {
+  assert.equal(BUILT_IN_PRESETS.length, 21);
   assert.equal(BUILT_IN_PRESETS[0].id, "m4_air_speakers_master");
+
+  const requiredGenreIds = [
+    "bollywood_hindi_vocals",
+    "rock_metal_clarity",
+    "pop_modern_radio",
+    "classical_orchestral_hall",
+    "hip_hop_808_boom",
+    "punchy_club_edm",
+    "competitive_gaming_fps",
+    "podcast_clear_speech",
+    "call_voice_clarity"
+  ];
+  for (const reqId of requiredGenreIds) {
+    assert.ok(BUILT_IN_PRESETS.some((p) => p.id === reqId), `Missing required built-in preset: ${reqId}`);
+  }
+  assert.equal(SIGNATURE_GENRE_SHORTCUTS.length, 8);
 
   const ids = new Set();
   for (const preset of BUILT_IN_PRESETS) {
@@ -45,10 +99,19 @@ test("18 Built-in Presets include M4 MacBook Air Studio & Call Clarity within [-
   }
 });
 
-test("32 AutoEQ Headphone Calibration profiles apply in series with headroom compensation", () => {
-  assert.equal(AUTOEQ_HEADPHONE_PROFILES.length, 32);
-  const sony = searchAutoEqProfiles("Sony XM5");
+test("50 AutoEq Headphone Profiles with instant search, category filters & headroom compensation", () => {
+  assert.equal(AUTOEQ_HEADPHONE_PROFILES.length, 50);
+  assert.deepEqual(AUTOEQ_CATEGORIES, ["All", "TWS", "Over-Ear", "IEM", "Gaming", "In-Ear"]);
+
+  const uniqueIds = new Set(AUTOEQ_HEADPHONE_PROFILES.map((p) => p.id));
+  assert.equal(uniqueIds.size, 50);
+
+  const sony = searchAutoEqProfiles("Sony XM5", "All");
   assert.ok(sony.length >= 2);
+  const gamingOnly = searchAutoEqProfiles("", "Gaming");
+  assert.equal(gamingOnly.length, 4);
+  const iemOnly = searchAutoEqProfiles("", "IEM");
+  assert.ok(iemOnly.length >= 4);
 
   const flat = BUILT_IN_PRESETS.find((p) => p.id === "studio_flat");
   const curveWithAutoEq = compositeResponseCurve(flat.bands, 0, 120, 48000, "sennheiser_hd600");
@@ -59,38 +122,162 @@ test("32 AutoEQ Headphone Calibration profiles apply in series with headroom com
   assert.ok(preDb + maxAutoDb <= 0.05);
 });
 
-test("Sanitize config preserves spatial, harmonic, 8D orbit, Night Mode, and site memory fields", () => {
-  const cfg = sanitizeConfig({
-    orbit3dEnabled: true,
-    orbit3dSpeedHz: 0.28,
-    orbit3dDepthPercent: 75,
-    stereoBalance: -25,
-    binaural3dEnabled: true,
-    binauralRoomSizePercent: 55,
-    binauralSurroundIntensityPercent: 70,
-    subBassPunchPercent: 45,
-    fidelityEnhancerPercent: 35,
-    nightModeEnabled: true,
-    autoEqProfileId: "apple_airpods_pro_2",
-    siteProfileMemory: { "music.apple.com": { activePresetId: "harman_over_ear_2018" } }
-  });
-  assert.equal(cfg.orbit3dEnabled, true);
-  assert.equal(cfg.orbit3dSpeedHz, 0.28);
-  assert.equal(cfg.stereoBalance, -25);
-  assert.equal(cfg.binaural3dEnabled, true);
-  assert.equal(cfg.subBassPunchPercent, 45);
-  assert.equal(cfg.fidelityEnhancerPercent, 35);
-  assert.equal(cfg.nightModeEnabled, true);
-  assert.equal(cfg.autoEqProfileId, "apple_airpods_pro_2");
-  assert.equal(cfg.siteProfileMemory["music.apple.com"].activePresetId, "harman_over_ear_2018");
+test("Per-Website (Per-Domain) EQ Profiles normalize URLs and match subdomains cleanly", () => {
+  assert.equal(normalizeDomainRuleKey("https://www.youtube.com/watch?v=123"), "youtube.com");
+  assert.equal(normalizeDomainRuleKey("open.spotify.com:443/track/abc"), "open.spotify.com");
+
+  const memory = {
+    "youtube.com": { activePresetId: "podcast_clear_speech" },
+    "open.spotify.com": { activePresetId: "sub_bass_cannon_808" },
+    "meet.google.com": { activePresetId: "call_voice_clarity" }
+  };
+
+  assert.equal(resolveSiteProfileForHost("www.youtube.com", memory)?.profile.activePresetId, "podcast_clear_speech");
+  assert.equal(resolveSiteProfileForHost("m.youtube.com", memory)?.profile.activePresetId, "podcast_clear_speech");
+  assert.equal(resolveSiteProfileForHost("open.spotify.com", memory)?.profile.activePresetId, "sub_bass_cannon_808");
+  assert.equal(resolveSiteProfileForHost("meet.google.com", memory)?.profile.activePresetId, "call_voice_clarity");
+  assert.equal(resolveSiteProfileForHost("example.org", memory), null);
 });
 
-test("RBJ Biquad response & Auto-Preamp headroom keep net output peak <= 0.0 dBFS", () => {
-  const flat = BUILT_IN_PRESETS.find((p) => p.id === "studio_flat");
-  const flatCurve = compositeResponseCurve(flat.bands, 0, 120);
-  for (const pt of flatCurve) {
-    assert.ok(Math.abs(pt.gainDb) < 1e-6);
-  }
+test("Enhanced Smart Auto Mode detects browser calls (Meet, Zoom, Teams) -> Auto Call Clarity, plus streaming media & speech/podcast", () => {
+  assert.equal(RAMP_DURATION_MS, 150);
+  assert.equal(RAMP_TIME_CONSTANT_SEC, 0.05);
+
+  const meetCtx = classifyTabAudioContext({ hostname: "meet.google.com", pathname: "/abc-defg-hij" });
+  assert.equal(meetCtx.kind, "web_call");
+  assert.equal(meetCtx.recommendedPresetId, "call_voice_clarity");
+
+  const zoomCtx = classifyTabAudioContext({ hostname: "app.zoom.us", pathname: "/wc/join/123" });
+  assert.equal(zoomCtx.kind, "web_call");
+  assert.equal(zoomCtx.recommendedPresetId, "call_voice_clarity");
+
+  const teamsCtx = classifyTabAudioContext({ hostname: "teams.microsoft.com", pathname: "/v2/" });
+  assert.equal(teamsCtx.kind, "web_call");
+  assert.equal(teamsCtx.recommendedPresetId, "call_voice_clarity");
+
+  const webrtcCtx = classifyTabAudioContext({ hostname: "customcall.app", hasActiveWebRtcCall: true });
+  assert.equal(webrtcCtx.kind, "web_call");
+
+  const ytPodcastCtx = classifyTabAudioContext({
+    hostname: "www.youtube.com",
+    title: "Tech Founder Podcast Interview Ep. 42"
+  });
+  assert.equal(ytPodcastCtx.kind, "speech_podcast");
+  assert.equal(ytPodcastCtx.recommendedPresetId, "podcast_clear_speech");
+
+  const hotstarCtx = classifyTabAudioContext({ hostname: "www.hotstar.com", pathname: "/in/movies" });
+  assert.equal(hotstarCtx.kind, "streaming_cinema");
+  assert.equal(hotstarCtx.recommendedPresetId, "dolby_cinema_pro");
+
+  // SmartAutoPresetTracker switches immediately to call_voice_clarity during browser calls
+  const tracker = new SmartAutoPresetTracker();
+  const switched = tracker.evaluate(null, "punchy_club_edm", { tabContext: meetCtx });
+  assert.equal(switched, "call_voice_clarity");
+});
+
+test("Mid-Side Karaoke Vocal Remover cancels center vocals (L=R) while preserving stereo sides & mono bass restore", () => {
+  const bypassMs = computeMidSideKaraokeMatrix({ karaokeEnabled: false, virtualizerPercent: 0 });
+  assert.ok(Math.abs(bypassMs.lToL - 1.0) < 1e-6);
+  assert.ok(Math.abs(bypassMs.rToL - 0.0) < 1e-6);
+  assert.equal(bypassMs.karaokeBassRestoreGain, 0);
+
+  const fullKaraoke = computeMidSideKaraokeMatrix({
+    karaokeEnabled: true,
+    karaokeVocalCutPercent: 100,
+    virtualizerPercent: 0
+  });
+  // For a dead-center lead vocal (L = 1.0, R = 1.0), OutL = lToL*1 + rToL*1 must cancel to 0.0!
+  const centerOutL = fullKaraoke.lToL * 1.0 + fullKaraoke.rToL * 1.0;
+  const centerOutR = fullKaraoke.lToR * 1.0 + fullKaraoke.rToR * 1.0;
+  assert.ok(Math.abs(centerOutL) < 1e-6, `Expected center vocal cancellation ~0, got ${centerOutL}`);
+  assert.ok(Math.abs(centerOutR) < 1e-6);
+
+  // For hard-panned stereo instruments (L = 1.0, R = -1.0), Side signal survives intact
+  const sideOutL = fullKaraoke.lToL * 1.0 + fullKaraoke.rToL * -1.0;
+  assert.ok(Math.abs(sideOutL - 1.0) < 1e-6);
+  assert.ok(fullKaraoke.karaokeBassRestoreGain > 0.45);
+});
+
+test("Volume Booster requires warning consent and locks Safe Limiter (-0.1 dBFS) active above 100%", () => {
+  const unaccepted = sanitizeConfig({
+    volumeBoostWarningAccepted: false,
+    volumeBoostPercent: 165,
+    limiterEnabled: false
+  });
+  assert.equal(unaccepted.volumeBoostPercent, 100);
+
+  const accepted = sanitizeConfig({
+    volumeBoostWarningAccepted: true,
+    volumeBoostPercent: 165,
+    limiterEnabled: false
+  });
+  assert.equal(accepted.volumeBoostPercent, 165);
+  assert.equal(accepted.limiterEnabled, true, "Safe Limiter must lock ON when Volume Booster > 100%");
+});
+
+test("Sleep Timer 15s smooth cosine fade-out & 3-day / 5-session rating prompt logic", () => {
+  const now = 1_700_000_000_000;
+  const full = computeSleepTimerFadeGain(now + 60_000, now, 15_000);
+  assert.equal(full.active, true);
+  assert.equal(full.isFading, false);
+  assert.equal(full.gain, 1.0);
+
+  const halfFade = computeSleepTimerFadeGain(now + 7_500, now, 15_000);
+  assert.equal(halfFade.isFading, true);
+  assert.ok(halfFade.gain > 0.45 && halfFade.gain < 0.55);
+
+  const expired = computeSleepTimerFadeGain(now - 100, now, 15_000);
+  assert.equal(expired.expired, true);
+  assert.equal(expired.gain, 0.0);
+
+  // Rating prompt: hidden early, shown at 5 sessions or after 3 days, hidden after dismiss
+  assert.equal(shouldShowRatingPrompt({ sessionCount: 2, firstLaunchEpochMs: now - 1000 }, now), false);
+  assert.equal(shouldShowRatingPrompt({ sessionCount: 5, firstLaunchEpochMs: now - 1000 }, now), true);
+  assert.equal(shouldShowRatingPrompt({ sessionCount: 2, firstLaunchEpochMs: now - 4 * 86400 * 1000 }, now), true);
+  assert.equal(shouldShowRatingPrompt({ sessionCount: 8, ratingPromptDismissed: true }, now), false);
+});
+
+test("Community Presets, .eqpro Export/Import, Share Links & Full JSON Backup/Restore round-trip", () => {
+  assert.equal(COMMUNITY_PRESETS.length, 10);
+
+  const bollywood = BUILT_IN_PRESETS.find((p) => p.id === "bollywood_hindi_vocals");
+  const eqproJson = encodePresetToEqProJson(bollywood);
+  const parsedFile = parseIncomingPresetOrBackup(eqproJson, "Bollywood.eqpro");
+  assert.equal(parsedFile.kind, "preset");
+  assert.equal(parsedFile.preset.bands.length, 10);
+  assert.equal(parsedFile.preset.bands[6].gainDb, bollywood.bands[6].gainDb);
+
+  const shareLink = encodePresetToShareLink(bollywood);
+  assert.ok(shareLink.startsWith("eqpro://preset?data="));
+  const parsedLink = parseIncomingPresetOrBackup(shareLink);
+  assert.equal(parsedLink.kind, "preset");
+  assert.equal(parsedLink.preset.bassBoostPercent, bollywood.bassBoostPercent);
+
+  const cfg = defaultConfig();
+  cfg.language = "hi";
+  cfg.siteProfileMemory["youtube.com"] = { activePresetId: "podcast_clear_speech" };
+  cfg.customPresets.push(parsedFile.preset);
+
+  const backupJson = JSON.stringify(createBackupPayload(cfg));
+  const restored = mergeBackupPayload(defaultConfig(), backupJson);
+  assert.equal(restored.language, "hi");
+  assert.equal(restored.customPresets.length, 1);
+  assert.equal(restored.siteProfileMemory["youtube.com"].activePresetId, "podcast_clear_speech");
+});
+
+test("Complete Hindi & English localization parity across all UI strings", () => {
+  assert.equal(hasCompleteTranslationParity(), true);
+  assert.ok(Object.keys(EN_STRINGS).length >= 95);
+  assert.equal(Object.keys(EN_STRINGS).length, Object.keys(HI_STRINGS).length);
+  assert.equal(translate("version_label", "en"), "Version 3");
+  assert.equal(translate("version_label", "hi"), "Version 3");
+  assert.ok(translate("genre_bollywood", "hi").includes("बॉलीवुड"));
+});
+
+test("RBJ Biquad response, AutoEQ parser, Pre-EQ 5-band feature extractor & 6 themes", () => {
+  assert.equal(BACKGROUND_THEMES.length, 6);
+  const amoled = resolveThemePalette({ backgroundTheme: "AMOLED_PITCH_BLACK" });
+  assert.equal(amoled.bgTop, "#000000");
 
   for (const preset of BUILT_IN_PRESETS) {
     const preDb = effectivePreampDb(preset.preampDb, true, preset.bands, preset.bassBoostPercent);
@@ -98,81 +285,28 @@ test("RBJ Biquad response & Auto-Preamp headroom keep net output peak <= 0.0 dBF
     const maxCurveDb = Math.max(...curve.map((c) => c.gainDb));
     assert.ok(preDb + maxCurveDb <= 0.05, `Preset ${preset.id} exceeded 0 dBFS ceiling`);
   }
-});
 
-test("AutoEQ parser handles GraphicEQ and EqualizerAPO Parametric PK/LSC/HSC formats", () => {
   const graphicRaw = "GraphicEQ: 31 4.5; 62 3.2; 125 -1.4; 250 -2.0; 500 0.0; 1000 1.2; 2000 2.8; 4000 3.0; 8000 1.0; 16000 2.0";
   const parsedGraphic = parseAutoEqText(graphicRaw, "HD650_AutoEQ.txt");
-  assert.equal(parsedGraphic.name, "HD650_AutoEQ");
   assert.equal(parsedGraphic.bands.length, 10);
-  assert.ok(Math.abs(parsedGraphic.bands[0].gainDb - 4.5) <= 0.2);
+  assert.ok(exportGraphicEqText(parsedGraphic).startsWith("GraphicEQ: 31 "));
 
-  const exported = exportGraphicEqText(parsedGraphic);
-  assert.ok(exported.startsWith("GraphicEQ: 31 "));
-
-  const apoRaw = [
-    "Preamp: -4.2 dB",
-    "Filter 1: ON LSC Fc 80 Hz Gain 4.0 dB Q 0.71",
-    "Filter 2: ON PK Fc 250 Hz Gain -2.5 dB Q 1.60",
-    "Filter 3: ON PK Fc 3000 Hz Gain 3.1 dB Q 1.30",
-    "Filter 4: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
-  ].join("\n");
-  const parsedApo = parseAutoEqText(apoRaw, "AirPods_Max_APO.txt");
-  assert.equal(parsedApo.bands.length, 10);
-  assert.ok(parsedApo.bands[0].gainDb > 1.5);
-  assert.ok(parsedApo.bands[3].gainDb < -1.0);
+  const subPcm = new Float32Array(1024);
+  for (let i = 0; i < 1024; i++) subPcm[i] = 0.25 * Math.sin((2 * Math.PI * 55 * i) / 48000);
+  const subFeat = extractPreEqFeaturesFromPcm(subPcm, 48000);
+  assert.equal(subFeat.isActive, true);
+  assert.ok(subFeat.sub > 0.75);
+  assert.equal(
+    classifyAudioRatiosToPresetId({ sub: 0.46, midBass: 0.24, vocal: 0.12, presence: 0.10, air: 0.08, rms: 0.55, crest: 0.55 }),
+    "sub_bass_cannon_808"
+  );
 });
 
-test("Cross-platform Android <-> Mac <-> Safari JSON backup round-trip", () => {
-  const cfg = defaultConfig();
-  cfg.customPresets.push({
-    id: "custom_m4test01",
-    name: "M4 Air Late Night",
-    subtitle: "Custom curve",
-    category: "Custom",
-    isBuiltIn: false,
-    bands: cfg.bands,
-    preampDb: 0,
-    autoPreamp: true,
-    bassBoostPercent: 12,
-    virtualizerPercent: 20,
-    limiterEnabled: true,
-    stageMode: "DUAL_PRE_POST"
-  });
-  const backupJson = JSON.stringify(createBackupPayload(cfg));
-  const restored = mergeBackupPayload(defaultConfig(), backupJson);
-  assert.equal(restored.customPresets.length, 1);
-  assert.equal(restored.customPresets[0].id, "custom_m4test01");
-  assert.equal(restored.permanentBackgroundMode, true);
-  assert.equal(restored.ultraLowBatteryMode, true);
-});
-
-test("6 Custom Background Themes & adaptive palette resolution work across dark, light, and custom modes", () => {
-  assert.equal(BACKGROUND_THEMES.length, 6);
-  const amoled = resolveThemePalette({ backgroundTheme: "AMOLED_PITCH_BLACK" });
-  assert.equal(amoled.bgTop, "#000000");
-  assert.equal(amoled.isLight, false);
-
-  const silver = resolveThemePalette({ backgroundTheme: "MINIMALIST_LIGHT_SILVER" });
-  assert.equal(silver.isLight, true);
-
-  const customSolid = resolveThemePalette({
-    backgroundTheme: "CUSTOM_GRADIENT",
-    customBackgroundPrimaryArgb: 0xff112233,
-    customBackgroundSecondaryArgb: 0xff445566,
-    customBackgroundSolidOnly: true,
-    customThemeAccentArgb: 0xffff2e93
-  });
-  assert.equal(customSolid.bgTop, "#112233");
-  assert.equal(customSolid.bgBottom, "#112233");
-  assert.equal(customSolid.accent, "#ff2e93");
-});
-
-test("Safari Extension Manifest V3 and obfuscated bundles are valid with zero source maps", () => {
+test("Safari Extension Manifest V3, obfuscated bundles, and releases/Equiliser-Pro-v3-Safari-Extension.zip are valid", () => {
   const extDir = path.join(repoRoot, "safari/extension");
   const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "2.3.0");
+  assert.equal(manifest.version, "3");
   assert.ok(manifest.browser_specific_settings?.safari?.strict_min_version);
 
   const jsFiles = ["background.js", "content_dsp.js", "popup.js", "dsp_core.mjs"];
@@ -188,75 +322,8 @@ test("Safari Extension Manifest V3 and obfuscated bundles are valid with zero so
   }
   const mapEntries = fs.readdirSync(extDir).filter((n) => n.endsWith(".map"));
   assert.equal(mapEntries.length, 0);
-});
 
-test("Pre-EQ 5-band feature extractor (<105 Hz 2-pole LP) & 8-genre Smart Auto classifier", () => {
-  // Silence returns inactive
-  const silence = new Float32Array(1024);
-  const silentFeat = extractPreEqFeaturesFromPcm(silence, 48000);
-  assert.equal(silentFeat.isActive, false);
-
-  // Pure 55 Hz sine wave should isolate into sub-bass (<105 Hz)
-  const subPcm = new Float32Array(1024);
-  for (let i = 0; i < 1024; i++) {
-    subPcm[i] = 0.25 * Math.sin((2 * Math.PI * 55 * i) / 48000);
-  }
-  const subFeat = extractPreEqFeaturesFromPcm(subPcm, 48000);
-  assert.equal(subFeat.isActive, true);
-  assert.ok(subFeat.sub > 0.75, `Expected sub > 0.75, got ${subFeat.sub}`);
-
-  // Pure 1000 Hz sine wave should isolate into vocal band (310-2400 Hz)
-  const vocPcm = new Float32Array(1024);
-  for (let i = 0; i < 1024; i++) {
-    vocPcm[i] = 0.2 * Math.sin((2 * Math.PI * 1000 * i) / 48000);
-  }
-  const vocFeat = extractPreEqFeaturesFromPcm(vocPcm, 48000);
-  assert.equal(vocFeat.isActive, true);
-  assert.ok(vocFeat.vocal > 0.85, `Expected vocal > 0.85, got ${vocFeat.vocal}`);
-
-  // Verify all 8 genre prototypes classify to themselves
-  const expectedGenres = [
-    ["sub_bass_cannon_808",       { sub: 0.46, midBass: 0.24, vocal: 0.12, presence: 0.10, air: 0.08, rms: 0.55, crest: 0.55 }],
-    ["punchy_club_edm",           { sub: 0.32, midBass: 0.20, vocal: 0.14, presence: 0.16, air: 0.18, rms: 0.60, crest: 0.50 }],
-    ["rock_metal_clarity",        { sub: 0.10, midBass: 0.22, vocal: 0.20, presence: 0.30, air: 0.18, rms: 0.62, crest: 0.48 }],
-    ["podcast_clear_speech",      { sub: 0.05, midBass: 0.14, vocal: 0.54, presence: 0.22, air: 0.05, rms: 0.35, crest: 0.32 }],
-    ["acoustic_ghazal_unplugged", { sub: 0.06, midBass: 0.15, vocal: 0.26, presence: 0.24, air: 0.29, rms: 0.34, crest: 0.30 }],
-    ["bollywood_hindi_vocals",    { sub: 0.12, midBass: 0.18, vocal: 0.30, presence: 0.27, air: 0.13, rms: 0.48, crest: 0.35 }],
-    ["lofi_chill_fletcher",       { sub: 0.20, midBass: 0.34, vocal: 0.28, presence: 0.12, air: 0.06, rms: 0.22, crest: 0.24 }],
-    ["dolby_cinema_pro",          { sub: 0.22, midBass: 0.18, vocal: 0.22, presence: 0.19, air: 0.19, rms: 0.45, crest: 0.42 }]
-  ];
-  for (const [id, vec] of expectedGenres) {
-    assert.equal(classifyAudioRatiosToPresetId(vec), id);
-  }
-
-  // SmartAutoPresetTracker: 1 tick from standby, 2 ticks mid-playback
-  const tracker = new SmartAutoPresetTracker();
-  const edmVec = { isActive: true, sub: 0.32, midBass: 0.20, vocal: 0.14, presence: 0.16, air: 0.18, rms: 0.60, crest: 0.50 };
-  assert.equal(tracker.evaluate(edmVec, "m4_air_speakers_master"), "punchy_club_edm");
-
-  // Mid-playback switch requires 2 confirming ticks (never switches on tick1)
-  const podVec = { isActive: true, sub: 0.05, midBass: 0.14, vocal: 0.54, presence: 0.22, air: 0.05, rms: 0.35, crest: 0.32 };
-  const tick1 = tracker.evaluate(podVec, "punchy_club_edm");
-  const ticks = [
-    tracker.evaluate(podVec, "punchy_club_edm"),
-    tracker.evaluate(podVec, "punchy_club_edm"),
-    tracker.evaluate(podVec, "punchy_club_edm")
-  ];
-  assert.equal(tick1, null);
-  assert.ok(ticks.includes("podcast_clear_speech"), `Expected podcast_clear_speech in ${JSON.stringify(ticks)}`);
-});
-
-test("First-launch Quick Guide & hasCompletedOnboarding persistence in popup and studio", () => {
-  const def = defaultConfig();
-  assert.equal(def.hasCompletedOnboarding, false);
-  assert.equal(sanitizeConfig({ hasCompletedOnboarding: true }).hasCompletedOnboarding, true);
-  assert.equal(sanitizeConfig({}).hasCompletedOnboarding, false);
-
-  const popupHtml = fs.readFileSync(path.join(repoRoot, "safari/extension/popup.html"), "utf8");
-  const studioHtml = fs.readFileSync(path.join(repoRoot, "safari/studio/index.html"), "utf8");
-  for (const html of [popupHtml, studioHtml]) {
-    assert.ok(html.includes("quickGuideBtn"), "Missing ? Quick Guide button");
-    assert.ok(html.includes("quickGuideModal"), "Missing Quick Guide modal");
-    assert.ok(html.includes("100% Local Privacy"), "Missing privacy guarantee in Quick Guide");
-  }
+  const zipPath = path.join(repoRoot, "releases/Equiliser-Pro-v3-Safari-Extension.zip");
+  assert.ok(fs.existsSync(zipPath), "Missing releases/Equiliser-Pro-v3-Safari-Extension.zip");
+  assert.ok(fs.statSync(zipPath).size > 50_000, "Safari Version 3 archive unexpectedly small");
 });

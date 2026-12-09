@@ -50,7 +50,12 @@ struct EquiliserMenuBarApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Equiliser Pro", systemImage: "slider.vertical.3") {
+        MenuBarExtra(
+            "Equiliser Pro — Version 3",
+            systemImage: viewModel.isAutoCallActive
+                ? "phone.wave.2.fill"
+                : (viewModel.config.dspEnabled ? "slider.vertical.3" : "slider.horizontal.2.square")
+        ) {
             MenuBarPopoverView(viewModel: viewModel)
         }
         .menuBarExtraStyle(.window)

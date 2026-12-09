@@ -18,6 +18,9 @@ export class VisualizerRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
+    this.smoothBins = new Float32Array(32);
+    this.peakBins = new Float32Array(32);
+    this.smoothBass = 0;
     this.particles = Array.from({ length: 36 }, (_, i) => ({
       angle: (i / 36) * Math.PI * 2,
       radius: 0.15 + (i % 5) * 0.08,
@@ -34,20 +37,24 @@ export class VisualizerRenderer {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  render(frame, style, paletteColors, paused) {
+  render(frame, style, paletteColors, paused, idleLabel = "") {
     const rect = this.canvas.getBoundingClientRect();
     const w = rect.width || this.canvas.clientWidth || 600;
-    const h = rect.height || this.canvas.clientHeight || 160;
+    const h = rect.height || this.canvas.clientHeight || 150;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
 
-    const bins = Array.isArray(frame?.bins) && frame.bins.length ? frame.bins : new Array(32).fill(0);
+    const rawBins = Array.isArray(frame?.bins) && frame.bins.length ? frame.bins : new Array(32).fill(0);
     const [c1, c2] = paletteColors;
     const grad = ctx.createLinearGradient(0, 0, w, 0);
     grad.addColorStop(0, c1);
     grad.addColorStop(1, c2);
 
     if (paused || !frame?.isPlaying) {
+      for (let i = 0; i < 32; i++) {
+        this.smoothBins[i] *= 0.72;
+        this.peakBins[i] *= 0.72;
+      }
       ctx.save();
       ctx.strokeStyle = c1;
       ctx.globalAlpha = 0.28;
@@ -59,53 +66,73 @@ export class VisualizerRenderer {
       ctx.fillStyle = "#8E9BAE";
       ctx.font = "600 11px Segoe UI, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(paused ? "Visualizer paused (Power Saver)" : "Idle — waiting for Windows audio playback", w * 0.5, h * 0.5 - 10);
+      const msg = idleLabel || (paused ? "Visualizer paused (Power Saver)" : "Idle — waiting for Windows audio playback");
+      ctx.fillText(msg, w * 0.5, h * 0.5 - 10);
       ctx.restore();
       return;
     }
 
+    for (let i = 0; i < 32; i++) {
+      const target = Math.max(0, Math.min(1, Number(rawBins[i]) || 0));
+      const alpha = target > this.smoothBins[i] ? 0.52 : 0.24;
+      this.smoothBins[i] += alpha * (target - this.smoothBins[i]);
+      if (this.smoothBins[i] >= this.peakBins[i]) {
+        this.peakBins[i] = this.smoothBins[i];
+      } else {
+        this.peakBins[i] = Math.max(0, this.peakBins[i] - 0.012);
+      }
+    }
+    this.smoothBass += 0.35 * ((frame.bassEnergy || 0) - this.smoothBass);
+
     switch (style) {
       case "CIRCULAR_HALO":
-        this.drawCircularHalo(ctx, w, h, bins, c1, c2, frame.bassEnergy || 0);
+        this.drawCircularHalo(ctx, w, h, this.smoothBins, c1, c2, this.smoothBass);
         break;
       case "SUB_BASS_EARTHQUAKE":
-        this.drawBassQuake(ctx, w, h, bins, grad, frame.bassEnergy || 0);
+        this.drawBassQuake(ctx, w, h, this.smoothBins, grad, this.smoothBass);
         break;
       case "BEZIER_FLUID_WAVE":
-        this.drawBezierWave(ctx, w, h, bins, grad, c1);
+        this.drawBezierWave(ctx, w, h, this.smoothBins, grad, c1);
         break;
       case "MIRROR_SYMMETRICAL":
-        this.drawMirrorBars(ctx, w, h, bins, grad);
+        this.drawMirrorBars(ctx, w, h, this.smoothBins, grad);
         break;
       case "PARTICLE_STARBURST":
-        this.drawStarburst(ctx, w, h, bins, c1, c2, frame.bassEnergy || 0);
+        this.drawStarburst(ctx, w, h, this.smoothBins, c1, c2, this.smoothBass);
         break;
       case "RETRO_LED_VU":
-        this.drawRetroLed(ctx, w, h, bins, c1, c2);
+        this.drawRetroLed(ctx, w, h, this.smoothBins, c1, c2);
         break;
       case "MINIMAL_VOCAL_LINE":
-        this.drawMinimalVocalLine(ctx, w, h, bins, grad);
+        this.drawMinimalVocalLine(ctx, w, h, this.smoothBins, grad);
         break;
       case "CLASSIC_BARS":
       default:
-        this.drawClassicBars(ctx, w, h, bins, grad);
+        this.drawClassicBars(ctx, w, h, this.smoothBins, this.peakBins, grad, c2);
         break;
     }
   }
 
-  drawClassicBars(ctx, w, h, bins, grad) {
+  drawClassicBars(ctx, w, h, bins, peaks, grad, peakColor) {
     const n = bins.length;
     const gap = 4;
     const barW = Math.max(3, (w - gap * (n + 1)) / n);
     ctx.fillStyle = grad;
     for (let i = 0; i < n; i++) {
       const val = Math.max(0.03, Math.min(1, bins[i]));
-      const bh = val * (h - 20);
+      const bh = val * (h - 22);
       const x = gap + i * (barW + gap);
       const y = h - 10 - bh;
       ctx.beginPath();
       ctx.roundRect(x, y, barW, bh, 3);
       ctx.fill();
+    }
+    ctx.fillStyle = peakColor;
+    for (let i = 0; i < n; i++) {
+      const ph = Math.max(0.04, Math.min(1, peaks[i])) * (h - 22);
+      const x = gap + i * (barW + gap);
+      const py = Math.max(4, h - 12 - ph);
+      ctx.fillRect(x, py, barW, 2);
     }
   }
 

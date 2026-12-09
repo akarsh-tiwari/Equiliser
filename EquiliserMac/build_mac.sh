@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_NAME="Equiliser Pro"
 EXEC_NAME="EquiliserMenuBar"
 BUILD_ROOT="$SCRIPT_DIR/build"
@@ -10,9 +11,9 @@ CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 DMG_STAGING="$BUILD_ROOT/dmg_staging"
-DMG_OUT="$BUILD_ROOT/Equiliser-Pro-v1.0.0-macOS-M4.dmg"
+DMG_OUT="$BUILD_ROOT/Equiliser-Pro-v3-macOS-MenuBar.dmg"
 
-echo "Building Equiliser Pro Menu Bar companion for Apple Silicon (arm64)..."
+echo "Building Equiliser Pro Menu Bar companion (Version 3) for Apple Silicon (arm64)..."
 cd "$SCRIPT_DIR"
 swift build -c release --arch arm64 -Xswiftc -O -Xswiftc -whole-module-optimization -Xswiftc -gnone -Xlinker -dead_strip
 
@@ -30,7 +31,7 @@ strip -S -x "$MACOS_DIR/$EXEC_NAME"
 chmod 755 "$MACOS_DIR/$EXEC_NAME"
 cp "$SCRIPT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
-ICON_SRC="$(cd "$SCRIPT_DIR/.." && pwd)/docs/assets/app-icon.png"
+ICON_SRC="$REPO_ROOT/docs/assets/app-icon.png"
 if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     ICONSET_DIR="$BUILD_ROOT/AppIcon.iconset"
     rm -rf "$ICONSET_DIR"
@@ -56,10 +57,14 @@ fi
 
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
+if [[ -f "$REPO_ROOT/macos/Resources/GATEKEEPER_INSTRUCTIONS.txt" ]]; then
+    cp "$REPO_ROOT/macos/Resources/GATEKEEPER_INSTRUCTIONS.txt" "$DMG_STAGING/README - Gatekeeper & First Launch.txt"
+fi
 
-hdiutil create -volname "$APP_NAME M4" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_OUT"
+hdiutil create -volname "$APP_NAME Version 3" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_OUT"
 rm -rf "$DMG_STAGING"
 
-echo "Successfully built:"
+echo "Successfully built Equiliser Pro Menu Bar (Version 3):"
 echo "  App Bundle: $APP_BUNDLE"
 echo "  Disk Image: $DMG_OUT"
+echo "  Gatekeeper Note: Control-click -> Open or run: xattr -cr \"/Applications/$APP_NAME.app\""

@@ -19,9 +19,18 @@ private struct VisualEffectBackground: NSViewRepresentable {
     }
 }
 
+private final class PopoverLocalState: ObservableObject {
+    @Published var autoEqQuery: String = ""
+    @Published var autoEqCategory: String = "All"
+    @Published var customPresetDraft: String = ""
+    @Published var customSleepDraft: String = "25"
+    @Published var onboardingStep: Int = 0
+}
+
 public struct MenuBarPopoverView: View {
     @ObservedObject var viewModel: MenuBarViewModel
     @ObservedObject var dspEngine: M4AudioDspEngine
+    @StateObject private var local = PopoverLocalState()
 
     public init(viewModel: MenuBarViewModel) {
         self.viewModel = viewModel
@@ -30,6 +39,7 @@ public struct MenuBarPopoverView: View {
 
     public var body: some View {
         let theme = viewModel.config.theme
+        let lang = viewModel.config.language
         let textPrimary = theme.isLight ? Color.black : Color.white
         let textMuted = theme.isLight ? Color.black.opacity(0.60) : Color.white.opacity(0.65)
         let cardBg = theme.isLight ? Color.black.opacity(0.05) : Color.white.opacity(0.06)
@@ -38,17 +48,58 @@ public struct MenuBarPopoverView: View {
             VisualEffectBackground(material: theme.isLight ? .headerView : .hudWindow)
             theme.surfaceTint
 
-            VStack(spacing: 10) {
-                headerRow(theme: theme, textPrimary: textPrimary, textMuted: textMuted)
-                presetAndCallBar(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
-                frequencyResponseCanvas(theme: theme, cardBg: cardBg)
-                bandSlidersRow(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
-                dynamicsRow(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
-                footerRow(theme: theme, textPrimary: textPrimary, textMuted: textMuted)
+            VStack(spacing: 9) {
+                headerRow(theme: theme, lang: lang, textPrimary: textPrimary, textMuted: textMuted)
+                tabBar(theme: theme, lang: lang, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+
+                if viewModel.showOnboarding {
+                    onboardingCard(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                } else if viewModel.showWhatsNewV3 {
+                    whatsNewCard(theme: theme, lang: lang, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                } else {
+                    switch viewModel.activeTab {
+                    case .eq:
+                        presetAndCallBar(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                        frequencyResponseSplineCanvas(theme: theme, cardBg: cardBg)
+                        bandSlidersRow(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                        quickSlidersAndToolsRow(theme: theme, lang: lang, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                    case .autoEqBt:
+                        autoEqAndBluetoothTab(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                    case .perAppCalls:
+                        perAppAndCallsTab(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                    case .communityShare:
+                        communityAndShareTab(theme: theme, textPrimary: textPrimary, textMuted: textMuted, cardBg: cardBg)
+                    }
+                }
+
+                if viewModel.showRatingPrompt {
+                    HStack(spacing: 6) {
+                        Text("Enjoying Equiliser Pro?")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(textPrimary)
+                        Spacer()
+                        Button("Rate 5★") { viewModel.dismissRating(permanently: true) }
+                            .controlSize(.mini)
+                        Button("Later") { viewModel.dismissRating(permanently: false) }
+                            .controlSize(.mini)
+                    }
+                    .padding(6)
+                    .background(cardBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                footerRow(theme: theme, lang: lang, textPrimary: textPrimary, textMuted: textMuted)
             }
-            .padding(14)
+            .padding(13)
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: viewModel.activeTab)
         }
-        .frame(width: 390, height: 530)
+        .frame(width: 420, height: 610)
+        .alert("High Volume Booster Safety Warning", isPresented: $viewModel.showVolumeWarning) {
+            Button("Enable with -0.1 dBFS Safe Limiter") { viewModel.confirmVolumeWarning() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Boosting above 100% increases loudness above macOS reference level. Safe Limiter (-0.1 dBFS) stays locked ON.")
+        }
         .onAppear {
             viewModel.setPopoverVisible(true)
         }
@@ -58,24 +109,34 @@ public struct MenuBarPopoverView: View {
     }
 
     @ViewBuilder
-    private func headerRow(theme: MenuBarTheme, textPrimary: Color, textMuted: Color) -> some View {
+    private func headerRow(theme: MenuBarTheme, lang: MenuBarLanguage, textPrimary: Color, textMuted: Color) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("EQUILISER PRO")
+                    Text(MenuBarL10n.tr("title", lang))
                         .font(.system(size: 14, weight: .heavy, design: .rounded))
                         .foregroundColor(textPrimary)
 
-                    Text("M4 SILICON")
-                        .font(.system(size: 9, weight: .bold))
+                    Text(MenuBarDspConstants.versionDisplay)
+                        .font(.system(size: 9.5, weight: .bold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(theme.accentPrimary.opacity(0.18))
                         .foregroundColor(theme.accentPrimary)
                         .clipShape(Capsule())
+
+                    if viewModel.isAutoCallActive {
+                        Text("CALL CLARITY")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(theme.accentSecondary.opacity(0.22))
+                            .foregroundColor(theme.accentSecondary)
+                            .clipShape(Capsule())
+                    }
                 }
-                Text(dspEngine.activeOutputDevice)
-                    .font(.system(size: 11, weight: .medium))
+                Text("\(dspEngine.activeOutputDevice) • \(dspEngine.activeRouteKind.rawValue)")
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundColor(textMuted)
                     .lineLimit(1)
             }
@@ -83,123 +144,112 @@ public struct MenuBarPopoverView: View {
             Spacer()
 
             Button {
+                viewModel.toggleLanguage()
+            } label: {
+                Text(lang == .english ? "EN | हिं" : "हिं | EN")
+                    .font(.system(size: 10, weight: .bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(theme.accentPrimary.opacity(0.16))
+                    .foregroundColor(theme.accentPrimary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
                 viewModel.config.dspEnabled.toggle()
             } label: {
                 Image(systemName: "power.circle.fill")
-                    .font(.system(size: 26))
+                    .font(.system(size: 25))
                     .foregroundColor(viewModel.config.dspEnabled ? theme.accentSecondary : textMuted)
             }
             .buttonStyle(.plain)
-            .help(viewModel.config.dspEnabled ? "DSP Enabled" : "DSP Bypassed")
+        }
+    }
+
+    @ViewBuilder
+    private func tabBar(theme: MenuBarTheme, lang: MenuBarLanguage, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
+        HStack(spacing: 4) {
+            ForEach(MenuBarPopoverTab.allCases) { tab in
+                let sel = viewModel.activeTab == tab
+                Button {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.80)) {
+                        viewModel.activeTab = tab
+                    }
+                } label: {
+                    Text(tab.label(lang))
+                        .font(.system(size: 10.5, weight: sel ? .bold : .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(sel ? theme.accentPrimary.opacity(0.22) : cardBg)
+                        .foregroundColor(sel ? theme.accentPrimary : textMuted)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
     @ViewBuilder
     private func presetAndCallBar(theme: MenuBarTheme, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(viewModel.allPresets) { preset in
-                        Button {
-                            viewModel.selectPreset(id: preset.id)
-                        } label: {
-                            if preset.id == viewModel.config.activePresetId {
-                                Label(preset.name, systemImage: "checkmark")
-                            } else {
-                                Text(preset.name)
-                            }
+        HStack(spacing: 6) {
+            Menu {
+                ForEach(viewModel.allPresets) { preset in
+                    Button {
+                        viewModel.selectPreset(id: preset.id)
+                    } label: {
+                        if preset.id == viewModel.config.activePresetId {
+                            Label(preset.name, systemImage: "checkmark")
+                        } else {
+                            Text(preset.name)
                         }
                     }
-                } label: {
-                    HStack {
-                        Text(viewModel.activePreset?.name ?? "Custom EQ Curve")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(theme.accentPrimary)
-                            .lineLimit(1)
-                        Spacer()
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(textMuted)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(cardBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
-
-                Button {
-                    viewModel.toggleAutoGenreMode()
-                } label: {
-                    Label("Auto", systemImage: "sparkles")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(viewModel.config.autoGenrePresetMode ? .black : textPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(viewModel.config.autoGenrePresetMode ? theme.accentPrimary : cardBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+            } label: {
+                HStack {
+                    Text(viewModel.activePreset?.name ?? "Custom EQ Curve")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(theme.accentPrimary)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(textMuted)
                 }
-                .buttonStyle(.plain)
-                .help("Smart Auto Preset Mode (adapts to playing song)")
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
 
-                Button("Flat") {
-                    viewModel.resetFlat()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button {
-                    viewModel.config.callClarityMode = viewModel.config.callClarityMode == .alwaysOn ? .off : .alwaysOn
-                } label: {
-                    Label(
-                        viewModel.config.callClarityMode == .alwaysOn ? "Call Boost" : "Voice",
-                        systemImage: "phone.wave.2.fill"
-                    )
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(viewModel.config.callClarityMode == .alwaysOn ? .black : textPrimary)
+            Button {
+                viewModel.toggleAutoGenreMode()
+            } label: {
+                Label("Auto", systemImage: "sparkles")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(viewModel.config.autoGenrePresetMode ? .black : textPrimary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(viewModel.config.callClarityMode == .alwaysOn ? theme.accentSecondary : cardBg)
+                    .background(viewModel.config.autoGenrePresetMode ? theme.accentPrimary : cardBg)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
             }
+            .buttonStyle(.plain)
 
-            // Compact Theme Switcher Strip
-            HStack(spacing: 4) {
-                ForEach(MenuBarTheme.allCases) { item in
-                    let selected = item == viewModel.config.theme
-                    Button {
-                        viewModel.config.theme = item
-                    } label: {
-                        Circle()
-                            .fill(item.accentPrimary)
-                            .frame(width: 12, height: 12)
-                            .overlay(
-                                Circle().stroke(selected ? textPrimary : Color.clear, lineWidth: 1.8)
-                            )
-                            .padding(3)
-                    }
-                    .buttonStyle(.plain)
-                    .help(item.title)
-                }
-
-                Spacer()
-
-                Text(String(format: "Preamp %+.1f dB", viewModel.config.effectivePreampDb()))
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(theme.accentSecondary)
+            Button("Flat") {
+                viewModel.resetFlat()
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
     }
 
     @ViewBuilder
-    private func frequencyResponseCanvas(theme: MenuBarTheme, cardBg: Color) -> some View {
+    private func frequencyResponseSplineCanvas(theme: MenuBarTheme, cardBg: Color) -> some View {
         Canvas { ctx, size in
             let w = size.width
             let h = size.height
             let midY = h / 2.0
 
-            // Spectrum bars behind curve (active only while popover is open)
             let bins = dspEngine.spectrumLevels
             if !bins.isEmpty {
                 let barW = (w - CGFloat(bins.count - 1) * 3) / CGFloat(bins.count)
@@ -211,32 +261,42 @@ public struct MenuBarPopoverView: View {
                 }
             }
 
-            // 0 dB center grid line
             var zeroLine = Path()
             zeroLine.move(to: CGPoint(x: 0, y: midY))
             zeroLine.addLine(to: CGPoint(x: w, y: midY))
             ctx.stroke(zeroLine, with: .color(Color.gray.opacity(0.32)), lineWidth: 1)
 
-            // Composite RBJ parametric response curve
-            let steps = 80
+            let steps = 64
             let minLog = log10(20.0)
             let maxLog = log10(20000.0)
-            var curve = Path()
+            var pts: [CGPoint] = []
             for s in 0...steps {
                 let frac = Double(s) / Double(steps)
                 let hz = pow(10.0, minLog + frac * (maxLog - minLog))
                 let db = M4AudioDspEngine.evaluateResponseDb(
                     hz: hz,
                     bands: viewModel.config.bands,
-                    bassBoostPercent: viewModel.config.bassBoostPercent
+                    bassBoostPercent: viewModel.config.bassBoostPercent,
+                    autoEqProfileId: viewModel.config.autoEqProfileId
                 )
                 let clampedDb = max(-14.0, min(14.0, db))
-                let x = CGFloat(frac) * w
-                let y = midY - CGFloat(clampedDb / 14.0) * (h * 0.44)
-                if s == 0 {
-                    curve.move(to: CGPoint(x: x, y: y))
-                } else {
-                    curve.addLine(to: CGPoint(x: x, y: y))
+                pts.append(CGPoint(
+                    x: CGFloat(frac) * w,
+                    y: midY - CGFloat(clampedDb / 14.0) * (h * 0.44)
+                ))
+            }
+
+            var curve = Path()
+            if pts.count >= 4 {
+                curve.move(to: pts[0])
+                for i in 0..<(pts.count - 1) {
+                    let p0 = pts[max(i - 1, 0)]
+                    let p1 = pts[i]
+                    let p2 = pts[i + 1]
+                    let p3 = pts[min(i + 2, pts.count - 1)]
+                    let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6.0, y: p1.y + (p2.y - p0.y) / 6.0)
+                    let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6.0, y: p2.y - (p3.y - p1.y) / 6.0)
+                    curve.addCurve(to: p2, control1: c1, control2: c2)
                 }
             }
 
@@ -272,7 +332,7 @@ public struct MenuBarPopoverView: View {
                         ),
                         accent: theme.accentPrimary
                     )
-                    .frame(height: 120)
+                    .frame(height: 112)
 
                     Text(MenuBarDspConstants.isoShortLabels[band.index])
                         .font(.system(size: 9, weight: .semibold))
@@ -288,12 +348,13 @@ public struct MenuBarPopoverView: View {
     }
 
     @ViewBuilder
-    private func dynamicsRow(theme: MenuBarTheme, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
+    private func quickSlidersAndToolsRow(theme: MenuBarTheme, lang: MenuBarLanguage, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
         VStack(spacing: 6) {
             HStack {
-                Text("Sub-Bass Shelf")
-                    .font(.system(size: 11, weight: .medium))
+                Text(MenuBarL10n.tr("bass_boost", lang))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(textPrimary)
+                    .frame(width: 78, alignment: .leading)
                 Slider(value: $viewModel.config.bassBoostPercent, in: 0...100)
                     .tint(theme.accentPrimary)
                 Text("\(Int(viewModel.config.bassBoostPercent))%")
@@ -303,39 +364,355 @@ public struct MenuBarPopoverView: View {
             }
 
             HStack {
-                Toggle("Auto-Preamp", isOn: $viewModel.config.autoPreamp)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11))
+                Text(MenuBarL10n.tr("preamp", lang))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(textPrimary)
+                    .frame(width: 78, alignment: .leading)
+                Slider(value: $viewModel.config.preampDb, in: -15...15)
+                    .tint(theme.accentSecondary)
+                Text(String(format: "%+.1f", viewModel.config.effectivePreampDb()))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(theme.accentSecondary)
+                    .frame(width: 34, alignment: .trailing)
+            }
+
+            HStack {
+                Text(MenuBarL10n.tr("booster", lang))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(textPrimary)
+                    .frame(width: 78, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { viewModel.config.volumeBoostPercent },
+                        set: { viewModel.requestVolumeBoost($0) }
+                    ),
+                    in: 100...200
+                )
+                Text("\(Int(viewModel.config.volumeBoostPercent))%")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(viewModel.config.volumeBoostPercent > 100.5 ? .orange : textMuted)
+                    .frame(width: 34, alignment: .trailing)
+            }
+
+            HStack(spacing: 8) {
+                Toggle(MenuBarL10n.tr("karaoke", lang), isOn: $viewModel.config.karaokeEnabled)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(textPrimary)
+
                 Spacer()
-                Toggle("8D Orbit", isOn: $viewModel.config.orbit3dEnabled)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11))
-                    .foregroundColor(textPrimary)
-                Spacer()
-                Toggle("-0.1 Limiter", isOn: $viewModel.config.limiterEnabled)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11))
-                    .foregroundColor(textPrimary)
+
+                Menu {
+                    Button("15 min") { viewModel.startSleepTimer(minutes: 15) }
+                    Button("30 min") { viewModel.startSleepTimer(minutes: 30) }
+                    Button("60 min") { viewModel.startSleepTimer(minutes: 60) }
+                    if viewModel.sleepRemainingSec > 0 {
+                        Divider()
+                        Button("Cancel") { viewModel.cancelSleepTimer() }
+                    }
+                } label: {
+                    Label(
+                        viewModel.sleepRemainingSec > 0 ? "\(viewModel.sleepRemainingSec / 60)m \(viewModel.sleepRemainingSec % 60)s" : MenuBarL10n.tr("sleep", lang),
+                        systemImage: "moon.zzz.fill"
+                    )
+                    .font(.system(size: 10.5, weight: .semibold))
+                }
             }
         }
-        .padding(10)
+        .padding(9)
         .background(cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     @ViewBuilder
-    private func footerRow(theme: MenuBarTheme, textPrimary: Color, textMuted: Color) -> some View {
-        VStack(spacing: 6) {
+    private func autoEqAndBluetoothTab(theme: MenuBarTheme, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search 50 AutoEQ (Sony XM5, AirPods Pro 2/3, Buds2 Pro, boAt…)", text: $local.autoEqQuery)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+
+            HStack(spacing: 4) {
+                ForEach(["All", "TWS", "Over-Ear", "IEM", "In-Ear", "Neckband"], id: \.self) { cat in
+                    Button(cat) {
+                        local.autoEqCategory = cat
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: local.autoEqCategory == cat ? .bold : .regular))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(local.autoEqCategory == cat ? theme.accentPrimary.opacity(0.22) : cardBg)
+                    .foregroundColor(local.autoEqCategory == cat ? theme.accentPrimary : textMuted)
+                    .clipShape(Capsule())
+                }
+            }
+
+            let filtered = SharedPresets.autoEqCatalog.filter { p in
+                let catOk = local.autoEqCategory == "All" || p.category == local.autoEqCategory
+                let q = local.autoEqQuery.trimmingCharacters(in: .whitespaces).lowercased()
+                let qOk = q.isEmpty || p.displayName.lowercased().contains(q)
+                return catOk && qOk
+            }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(filtered) { prof in
+                        let sel = viewModel.config.autoEqProfileId == prof.id
+                        Button {
+                            viewModel.config.autoEqProfileId = sel ? nil : prof.id
+                        } label: {
+                            HStack {
+                                Text(prof.displayName)
+                                    .font(.system(size: 11, weight: sel ? .bold : .regular))
+                                    .foregroundColor(sel ? theme.accentPrimary : textPrimary)
+                                Spacer()
+                                Text(prof.category)
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(textMuted)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(sel ? theme.accentPrimary.opacity(0.16) : cardBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(height: 225)
+
+            Toggle("Bluetooth Auto-Preset & Revert on Disconnect", isOn: $viewModel.config.bluetoothAutoPresetEnabled)
+                .font(.system(size: 11))
+                .foregroundColor(textPrimary)
+
+            Button("Bind Current Preset to '\(dspEngine.activeOutputDevice)'") {
+                viewModel.bindCurrentPresetToBluetooth()
+            }
+            .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    private func perAppAndCallsTab(theme: MenuBarTheme, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Call Clarity", selection: $viewModel.config.callClarityMode) {
+                ForEach(CallClarityMode.allCases) { m in
+                    Text(m.label).tag(m)
+                }
+            }
+            .font(.system(size: 11))
+
+            Text("Per-App EQ Bindings (Spotify, Apple Music, Safari, Chrome, VLC, Zoom, FaceTime)")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundColor(textMuted)
+
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach([
+                        ("com.spotify.client", "Spotify"),
+                        ("com.apple.Music", "Apple Music"),
+                        ("com.apple.Safari", "Safari"),
+                        ("com.google.Chrome", "Google Chrome"),
+                        ("org.videolan.vlc", "VLC"),
+                        ("us.zoom.xos", "Zoom"),
+                        ("com.apple.FaceTime", "FaceTime")
+                    ], id: \.0) { item in
+                        HStack {
+                            Text(item.1)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(textPrimary)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { viewModel.config.perAppPresetMap[item.0] ?? "__global__" },
+                                set: { val in
+                                    if val == "__global__" {
+                                        viewModel.config.perAppPresetMap.removeValue(forKey: item.0)
+                                    } else {
+                                        viewModel.config.perAppPresetMap[item.0] = val
+                                    }
+                                }
+                            )) {
+                                Text("Global EQ").tag("__global__")
+                                ForEach(viewModel.allPresets) { p in
+                                    Text(p.name).tag(p.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 190)
+                        }
+                        .padding(6)
+                        .background(cardBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            .frame(height: 265)
+
+            Toggle("15-Min Smart Idle Auto-Suspend (MacBook Battery Saver)", isOn: $viewModel.config.idleAutoSuspendEnabled)
+                .font(.system(size: 10.5))
+                .foregroundColor(textPrimary)
+        }
+    }
+
+    @ViewBuilder
+    private func communityAndShareTab(theme: MenuBarTheme, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                TextField("Custom Preset Name", text: $local.customPresetDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                Button("Save") {
+                    viewModel.saveCustomPreset(name: local.customPresetDraft)
+                    local.customPresetDraft = ""
+                }
+                .controlSize(.small)
+            }
+
+            if !viewModel.config.customPresets.isEmpty {
+                ForEach(viewModel.config.customPresets.prefix(3)) { cp in
+                    HStack {
+                        Text(cp.name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(textPrimary)
+                        Spacer()
+                        Button("Update") {
+                            viewModel.updateCustomPreset(id: cp.id, newName: local.customPresetDraft.isEmpty ? cp.name : local.customPresetDraft)
+                        }
+                        .controlSize(.mini)
+                        Button("Delete") {
+                            viewModel.deleteCustomPreset(id: cp.id)
+                        }
+                        .controlSize(.mini)
+                    }
+                    .padding(5)
+                    .background(cardBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+
+            Text("Community Presets Hub")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundColor(textMuted)
+
+            ScrollView {
+                VStack(spacing: 5) {
+                    ForEach(viewModel.communityItems) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(textPrimary)
+                                Text(item.author)
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(theme.accentPrimary)
+                            }
+                            Spacer()
+                            Button("Apply") {
+                                viewModel.applyCommunityItem(item)
+                            }
+                            .controlSize(.mini)
+                        }
+                        .padding(6)
+                        .background(cardBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+            }
+            .frame(height: 155)
+
+            HStack {
+                Button("Share .eqpro") { viewModel.exportEqProPreset() }
+                    .controlSize(.small)
+                Button("Import .eqpro/JSON") { viewModel.importJsonPresetBackup() }
+                    .controlSize(.small)
+                Button("Backup JSON") { viewModel.exportJsonPresetBackup() }
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func onboardingCard(theme: MenuBarTheme, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("STEP \(local.onboardingStep + 1) OF 3 • EQUILISER PRO VERSION 3")
+                .font(.system(size: 10, weight: .heavy))
+                .foregroundColor(theme.accentPrimary)
+            if local.onboardingStep == 0 {
+                Text("Welcome to Equiliser Pro — Version 3")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(textPrimary)
+                Text("10-band spline EQ with 150ms click-free crossfade, 50 AutoEq headphone profiles, Karaoke Vocal Remover & Hindi/English UI.")
+                    .font(.system(size: 11))
+                    .foregroundColor(textMuted)
+            } else if local.onboardingStep == 1 {
+                Text("Try Live Presets Instantly")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(textPrimary)
+                HStack {
+                    Button("Flat") { viewModel.selectPreset(id: "studio_flat") }
+                    Button("Bollywood") { viewModel.selectPreset(id: "bollywood_hindi_vocals") }
+                    Button("808 Bass") { viewModel.selectPreset(id: "sub_bass_cannon_808") }
+                }
+            } else {
+                Text("Menu Bar Persistence & Smart Battery Saver")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(textPrimary)
+                Toggle("15-Min Idle Auto-Suspend", isOn: $viewModel.config.idleAutoSuspendEnabled)
+                    .foregroundColor(textPrimary)
+                Toggle("Bluetooth Auto-Preset", isOn: $viewModel.config.bluetoothAutoPresetEnabled)
+                    .foregroundColor(textPrimary)
+            }
+            HStack {
+                if local.onboardingStep > 0 {
+                    Button("Back") { local.onboardingStep -= 1 }
+                }
+                Spacer()
+                if local.onboardingStep < 2 {
+                    Button("Next") { local.onboardingStep += 1 }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("Start Equiliser Pro") { viewModel.completeOnboarding() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(12)
+        .background(cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private func whatsNewCard(theme: MenuBarTheme, lang: MenuBarLanguage, textPrimary: Color, textMuted: Color, cardBg: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(MenuBarL10n.tr("whats_new", lang))
+                .font(.system(size: 13.5, weight: .heavy))
+                .foregroundColor(textPrimary)
+            Text("• Menu Bar persistence + 15-min silence battery auto-suspend\n• 150ms zero-click EQ crossfades & Smart Auto Mode\n• 50 AutoEq headphone profiles + Bluetooth Auto-Preset\n• Per-App EQ bindings & Auto Call Clarity (1–4 kHz)\n• Sleep Timer (15s fade), Karaoke Vocal Remover, Safe Booster & .eqpro share\n• 60/120Hz Spline animations & instant English / हिंदी switcher")
+                .font(.system(size: 10.5))
+                .foregroundColor(textMuted)
+            HStack {
+                Spacer()
+                Button("Got It") { viewModel.showWhatsNewV3 = false }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .background(cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private func footerRow(theme: MenuBarTheme, lang: MenuBarLanguage, textPrimary: Color, textMuted: Color) -> some View {
+        VStack(spacing: 4) {
             if let banner = viewModel.statusBanner {
                 Text(banner)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundColor(theme.accentSecondary)
                     .lineLimit(1)
             }
             HStack {
                 Toggle(
-                    "Launch at Login",
+                    MenuBarL10n.tr("launch_login", lang),
                     isOn: Binding(
                         get: { viewModel.launchAtLogin },
                         set: { viewModel.toggleLaunchAtLogin($0) }
@@ -343,20 +720,18 @@ public struct MenuBarPopoverView: View {
                 )
                 .toggleStyle(.switch)
                 .controlSize(.mini)
-                .font(.system(size: 11))
+                .font(.system(size: 10.5))
                 .foregroundColor(textMuted)
 
                 Spacer()
 
-                Button("Import") { viewModel.importJsonPresetBackup() }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11))
+                Button("What's New • \(MenuBarDspConstants.versionDisplay)") {
+                    viewModel.showWhatsNewV3.toggle()
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 10, weight: .semibold))
 
-                Button("Export") { viewModel.exportJsonPresetBackup() }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11))
-
-                Button("Quit") {
+                Button(MenuBarL10n.tr("quit", lang)) {
                     NSApplication.shared.terminate(nil)
                 }
                 .buttonStyle(.bordered)
@@ -393,6 +768,7 @@ private struct MenuBarVerticalFader: View {
                     .shadow(color: accent.opacity(0.5), radius: 3)
                     .position(x: geo.size.width / 2, y: thumbY)
             }
+            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: value)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
