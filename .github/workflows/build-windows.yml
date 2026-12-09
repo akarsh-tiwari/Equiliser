@@ -34,15 +34,15 @@ jobs:
       - name: Build Windows Setup, Portable EXE & MSI
         run: npm run dist:win
 
-      - name: Upload All Installers to GitHub Release v1.0.0
+      - name: Upload All Installers to GitHub Release v3
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: Equiliser Pro v1.0.0
+          tag_name: v3
+          name: Equiliser Pro v3
           files: |
-            windows/dist/Equiliser-Setup-1.0.0.exe
+            windows/dist/Equiliser-Setup-v3.exe
             windows/dist/Equiliser.exe
-            windows/dist/Equiliser-1.0.0.msi
-            releases/Equiliser-Pro-v1.0.0-macOS.dmg
-            releases/Equiliser-Pro-v1.0.0-Android-Signed.apk
-            releases/Equiliser-Pro-v1.0.0-Safari-Extension.zip
+            windows/dist/Equiliser-v3.msi
+            releases/Equiliser-Pro-v3-macOS.dmg
+            releases/Equiliser-Pro-v3-Android-Signed.apk
+            releases/Equiliser-Pro-v3-Safari-Extension.zip

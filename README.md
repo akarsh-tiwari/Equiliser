@@ -81,6 +81,31 @@ Windows installers are built on the Windows CI runner. The workflow publishes `E
 - **Does Equiliser record my microphone or save audio?** **Never.** Equiliser Pro declares zero microphone permission on macOS (`NSMicrophoneUsageDescription` is omitted), writes zero audio files to disk, and sends zero telemetry. DSP runs locally in real-time RAM.
 - **Why does a small indicator dot appear next to the macOS clock / Control Center?** macOS displays a system status badge while an app uses **CoreAudio Process Tap** to enhance system audio. It is not microphone recording. See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) for the full disclosure.
 
+## Why Every Permission Is Requested (Complete Transparency)
+
+| Permission | Platform | Exact Technical Reason |
+|---|---|---|
+| **System Audio Recording Only** (CoreAudio Process Tap) | macOS | Required by Apple's driverless audio architecture to read the digital audio stream leaving apps (Spotify, Safari, YouTube), apply 10-band EQ/DSP in real time, and route it to your speakers/headphones. Zero audio is written to disk. |
+| **Bluetooth / Nearby Devices** | macOS & Android | Used strictly to detect when your headphones/earbuds (e.g., Sony XM5, AirPods, boAt, OnePlus Buds) connect or disconnect so the matching **AutoEq / Bluetooth Auto-Preset** applies automatically. |
+| **Notifications & Foreground Service (`mediaPlayback`)** | Android | Required by Android OS to keep the DSP audio engine alive in the background without being killed when you lock your screen or close the UI, and to show Quick Controls / Sleep Timer status. |
+| **Usage Access / Active Audio Session Detection** *(Optional)* | Android / Desktop | Used locally on-device to see which app is currently playing audio (e.g., switching to Bass Boost on Spotify, Footsteps on BGMI, or Call Clarity during a phone/Zoom call) for **Per-App EQ & Auto Call Clarity**. |
+| **Ignore Battery Optimizations** *(Optional)* | Android | Prevents aggressive OEM battery savers (Xiaomi, Samsung, Motorola, Realme) from shutting down background EQ audio processing. |
+
+## 100% Privacy & Zero Data Theft Guarantee (Offline-First Architecture)
+
+- **Zero Data Collection:** Equiliser Pro collects **ZERO** personal data, **ZERO** telemetry, **ZERO** analytics, and **ZERO** audio recordings.
+- **100% Offline DSP Engine:** All audio processing happens locally on your device's CPU/DSP in real time. No audio packets, keystrokes, app lists, or device identifiers are ever transmitted to any server.
+- **Open-Source Verifiable:** Full source code for macOS, Windows, Android, and Safari is public in this repository—anyone can audit the code to verify there are no trackers, ad SDKs, or hidden network calls. See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) for details.
+
+## Comparison: Why Equiliser Pro v3 Beats Other EQ Apps
+
+| Feature | Equiliser Pro v3 | Wavelet | Boom 3D | eqMac | FxSound |
+|---|---|---|---|---|---|
+| **Price & Licensing** | **100% Free & Open Source** (all 10 bands, AutoEq & DSP unlocked) | Freemium (Pro features paid) | Paid license / subscription | Freemium (eqMac Pro paid) | Free (closed source, Windows-only) |
+| **Driverless macOS Architecture** | **Native CoreAudio Process Tap** (no kexts, no virtual driver reboot) | N/A (Android only) | Virtual audio driver install | Virtual audio driver install | N/A (Windows only) |
+| **True Cross-Platform Suite** | **macOS, Windows (WASAPI C++), Android (9–17+), Safari** + portable `.eqpro` sharing | Android only | macOS & Windows | macOS only | Windows only |
+| **Smart Automation & Extras** | **Enhanced Smart Auto Mode**, Bluetooth Auto-Preset, Per-App/Per-Site EQ, Auto Call Clarity, 50+ built-in AutoEq profiles, Karaoke/Vocal Remover, Safety-Limited Volume Booster, Sleep Timer, Hindi + English UI | AutoEq + basic EQ | 3D surround & presets | Basic EQ & spatial (Pro) | Presets & basic EQ |
+
 ## Feature Showcase
 
 | Android Call Clarity & Preview | 5 Core + 3 Studio Visualizers | Edge Glow Customizer | macOS Menu Bar Popover |
